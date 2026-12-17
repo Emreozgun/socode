@@ -721,6 +721,14 @@ fn main() {
         .map(|s| (s.id, s.cwd.clone()))
         .collect::<Vec<_>>();
     let workspace = workspace::Workspace::restore(saved.as_deref(), &metadata, &cwd);
+    // Browser users deleted in an earlier run leave their data until now,
+    // before Chromium or a store can hold any of it open.
+    if let Some(data) = db.data_dir() {
+        let keys = workspace.browse.retired_storage_keys();
+        for path in modes::remove_retired_user_data(data, &keys) {
+            eprintln!("Removed a deleted browser user's {}", path.display());
+        }
+    }
     let mut projects = workspace.projects;
     if !projects.contains(&workspace.project) {
         projects.push(workspace.project);

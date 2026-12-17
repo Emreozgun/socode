@@ -58,6 +58,8 @@ pub(crate) mod history_view;
 pub(crate) mod import;
 pub(crate) mod new_tab;
 pub(crate) mod passwords;
+/// Signing in as the browser user: Google's bar, and its email to fill.
+mod sign_in;
 mod suggest;
 /// Protected media sites in WebKit instead of Chromium.
 pub(crate) mod webkit;
@@ -668,6 +670,8 @@ pub(crate) struct BrowserPage {
     history: history::Recorder,
     /// Saving and filling the site's passwords.
     passwords: page_passwords::PagePasswords,
+    /// The browser user's email, and the offer to sign in with it.
+    sign_in: sign_in::PageSignIn,
     /// The shell's other tabs and the project's processes; the shell sets it.
     pub(crate) links: Option<new_tab::ShellLinks>,
     /// A blank tab's page.
@@ -793,6 +797,7 @@ impl BrowserPage {
             discarded: None,
             history: Default::default(),
             passwords: Default::default(),
+            sign_in: Default::default(),
             links: None,
             new_tab: Default::default(),
             suggest: Default::default(),
@@ -949,6 +954,7 @@ impl BrowserPage {
                 self.sync_zoom(cx);
                 self.sites_follow_address(&url);
                 self.passwords_follow_address(&url);
+                self.sign_in_follow_address(&url, cx);
                 self.record_visit(&url, cx);
                 // Chromium committed it: it was allowed to load.
                 self.url_from_app = true;
@@ -1002,6 +1008,7 @@ impl BrowserPage {
                     self.snapshot_when_settled(cx);
                     self.restore_scroll();
                     self.load_ended(cx);
+                    self.check_sign_in(cx);
                 }
             }
             BrowserEvent::Progress(progress) => self.progress = progress,
@@ -1513,9 +1520,9 @@ impl BrowserPage {
     }
 
     /// What the sidebar's address field always shows: the agent using the
-    /// page, "Not secure", "Fill as …" while a
-    /// sign-in field has the focus, the picker while it is up, and
-    /// the downloads while one is coming.
+    /// page, "Not secure", the picker while it is up, and the downloads
+    /// while one is coming. "Fill as …" is not among them: it shows under
+    /// the focused sign-in field, in the page (`browser_passwords.rs`).
     pub(crate) fn address_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let presence = self.presence_bar(cx);
         let unsafe_ = matches!(
@@ -1524,7 +1531,6 @@ impl BrowserPage {
         )
         .then(|| self.site_button(cx))
         .flatten();
-        let fill = self.password_fill_button(cx);
         let ready = self.host.view.borrow().is_some();
         let grab = self
             .picking()
@@ -1532,12 +1538,7 @@ impl BrowserPage {
         let downloads = (self.downloads_shown_in_field())
             .then(|| self.downloads_button(cx))
             .flatten();
-        if presence.is_none()
-            && unsafe_.is_none()
-            && fill.is_none()
-            && grab.is_none()
-            && downloads.is_none()
-        {
+        if presence.is_none() && unsafe_.is_none() && grab.is_none() && downloads.is_none() {
             return None;
         }
         Some(
@@ -1546,7 +1547,6 @@ impl BrowserPage {
                 .items_center()
                 .gap(px(2.))
                 .children(unsafe_)
-                .children(fill)
                 .children(grab)
                 .children(downloads)
                 .children(presence)
@@ -2371,6 +2371,7 @@ impl Render for BrowserPage {
             .children(self.permission_bar(cx))
             .children(self.webkit_bar(cx))
             .children(self.password_bar(cx))
+            .children(self.sign_in_bar(cx))
             .children(self.passkey_bar(cx))
             .when_some(self.failure.clone(), |d, failure| {
                 d.child(

@@ -827,7 +827,7 @@ impl Shell {
             window.request_animation_frame();
         }
         let (cover, outline) = drop.painted(reduce);
-        let tint = self.workspace.browse.tint.swatch();
+        let tint = self.workspace.browse.active_tint().swatch();
         let armed = drop.placement.is_some();
         let at = |d: Div, b: Bounds<Pixels>| {
             d.absolute()

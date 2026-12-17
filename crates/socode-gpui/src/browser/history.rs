@@ -41,6 +41,18 @@ pub(crate) fn store_name(profile: &Profile) -> Option<String> {
     }
 }
 
+/// The store a browser user's visits go to: its engine profile's
+/// (`default` for the first user, else the user's storage key).
+pub(crate) fn user_store(profile: socode_browser::UserProfileId) -> String {
+    store_name(&crate::modes::user_engine_profile(profile))
+        .unwrap_or_else(|| socode_core::browser::history::DEFAULT_PROFILE.to_owned())
+}
+
+/// The project key Browser mode's own tabs keep their visits under.
+pub(crate) fn browse_project() -> String {
+    socode_core::files::path_key(crate::shell::modes::BROWSE_HISTORY_PROJECT)
+}
+
 /// Where a page's visits go.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PageHistory {
@@ -48,6 +60,15 @@ pub(crate) struct PageHistory {
     pub project: String,
     /// The profile's store.
     pub store: String,
+}
+
+impl PageHistory {
+    /// The store the page's suggestions and lists read: a Browser mode
+    /// tab reads its own user's only (one user's history is not another's
+    /// to see), a project's page every store, as it always has.
+    pub(crate) fn read_store(&self) -> Option<&str> {
+        (self.project == browse_project()).then_some(self.store.as_str())
+    }
 }
 
 /// A page's history bookkeeping.
