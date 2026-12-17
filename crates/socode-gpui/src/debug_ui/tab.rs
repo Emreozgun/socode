@@ -3,20 +3,20 @@
 //! breakpoints, variables, console), stacked when the dock is narrow. The
 //! tab reads the session's model and draws; `columns.rs` holds the columns.
 use super::{
-    Tip,
+    Tip, evaluate_dialog,
     model::{Control, Model, VarPath},
 };
 use crate::{
     code_shell::dock::{self, DockPlacement, DockTab, DockTabHandle, TabClosed},
     input::{self, Input},
-    popover::AnchorSlot,
+    popover::{Anchor, AnchorSlot, Menu, menu_popover},
     right_panel::icon_action,
     theme::*,
 };
 use gpui::{
-    AnyElement, App, Context, CursorStyle, Entity, Focusable, MouseButton, MouseMoveEvent, Role,
-    ScrollStrategy, SharedString, Subscription, Task, UniformListScrollHandle, Window, div,
-    prelude::*, px, relative, rgb,
+    AnyElement, App, Context, CursorStyle, Entity, Focusable, MouseButton, MouseMoveEvent, Pixels,
+    Point, Role, ScrollStrategy, SharedString, Subscription, Task, UniformListScrollHandle, Window,
+    div, prelude::*, px, relative, rgb,
 };
 use socode_core::code::dap::SessionState;
 use std::rc::Rc;
@@ -96,11 +96,12 @@ impl Controls {
 }
 impl Render for Controls {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (running, driver) = {
+        let (running, driver, can_evaluate) = {
             let model = self.model.read(cx);
             (
                 model.selected().state() == SessionState::Running,
                 model.driven_by(),
+                model.can_evaluate(),
             )
         };
         let restart = if cfg!(target_os = "macos") {
@@ -108,6 +109,11 @@ impl Render for Controls {
         } else {
             "Restart (Ctrl+Shift+F5)"
         };
+        let evaluate_tip: SharedString = format!(
+            "Evaluate expression ({})",
+            evaluate_dialog::shortcut_label()
+        )
+        .into();
         div()
             .id("debug-controls")
             .debug_selector(|| "debug-controls".into())
@@ -193,6 +199,16 @@ impl Render for Controls {
             ))
             .child(self.button(Control::Restart, "debug-restart", restart, "rotate-ccw", cx))
             .child(self.button(Control::Stop, "debug-stop", "Stop (Shift+F5)", "square", cx))
+            .child(
+                icon_action("debug-evaluate", evaluate_tip.clone(), "code", can_evaluate)
+                    .debug_selector(|| "debug-evaluate".into())
+                    .tooltip(move |_, cx| cx.new(|_| Tip(evaluate_tip.clone())).into())
+                    .when(can_evaluate, |button| {
+                        button.on_click(cx.listener(|this, _, window, cx| {
+                            evaluate_dialog::open(this.model.clone(), window, cx);
+                        }))
+                    }),
+            )
     }
 }
 
@@ -202,6 +218,13 @@ pub(super) struct Editing {
     pub(super) parent: i64,
     pub(super) name: String,
     pub(super) field: Entity<Input>,
+    pub(super) _events: Subscription,
+}
+
+/// A right-click context menu open over a variable or console row.
+pub(super) struct RowContextMenu {
+    pub(super) menu: Entity<Menu>,
+    pub(super) position: Point<Pixels>,
     pub(super) _events: Subscription,
 }
 
@@ -216,6 +239,7 @@ pub(super) struct DebugTab {
     bounds: AnchorSlot,
     pub(super) stack_scroll: UniformListScrollHandle,
     pub(super) variable_scroll: UniformListScrollHandle,
+    pub(super) watch_scroll: UniformListScrollHandle,
     pub(super) console_scroll: UniformListScrollHandle,
     /// How many console lines were there at the last draw, to follow new ones.
     console_seen: usize,
@@ -223,6 +247,9 @@ pub(super) struct DebugTab {
     /// Which earlier expression the arrow keys have brought back.
     pub(super) recalled: Option<usize>,
     pub(super) editing: Option<Editing>,
+    pub(super) adding_watch: Option<(Entity<Input>, Subscription)>,
+    pub(super) editing_watch: Option<(usize, Entity<Input>, Subscription)>,
+    pub(super) context_menu: Option<RowContextMenu>,
     _breakpoints: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -249,11 +276,15 @@ impl DebugTab {
         });
         let subscriptions = vec![
             cx.observe(&model, |this, model, cx| {
-                let lines = model.read(cx).console.len();
+                let (lines, total_rows) = {
+                    let model = model.read(cx);
+                    (model.console.len(), model.console_rows.len())
+                };
                 if lines != this.console_seen {
                     this.console_seen = lines;
-                    if lines > 0 {
-                        (this.console_scroll).scroll_to_item(lines - 1, ScrollStrategy::Nearest);
+                    if total_rows > 0 {
+                        (this.console_scroll)
+                            .scroll_to_item(total_rows - 1, ScrollStrategy::Nearest);
                     }
                 }
                 // A variable being edited belongs to the stop it was shown
@@ -279,11 +310,15 @@ impl DebugTab {
             bounds: AnchorSlot::default(),
             stack_scroll: UniformListScrollHandle::new(),
             variable_scroll: UniformListScrollHandle::new(),
+            watch_scroll: UniformListScrollHandle::new(),
             console_scroll: UniformListScrollHandle::new(),
             console_seen: 0,
             input,
             recalled: None,
             editing: None,
+            adding_watch: None,
+            editing_watch: None,
+            context_menu: None,
             _breakpoints: breakpoints,
             _subscriptions: subscriptions,
         }
@@ -451,6 +486,11 @@ impl Render for DebugTab {
                     .child(self.pane(0, stack, cx))
                     .child(self.pane(1, variables, cx))
                     .child(self.pane(2, console, cx)),
+            )
+            .children(
+                self.context_menu
+                    .as_ref()
+                    .map(|open| menu_popover(&open.menu, Anchor::Point(open.position), cx).gap(0.)),
             )
     }
 }

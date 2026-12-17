@@ -7,6 +7,7 @@ use gpui::{App, Context, IntoElement, Render, SharedString, Window, div, prelude
 
 mod breakpoints;
 mod columns;
+mod evaluate_dialog;
 mod hover;
 mod keys;
 mod launch;
@@ -15,15 +16,25 @@ mod model;
 pub(crate) mod probe;
 mod sessions;
 mod tab;
+mod tree;
 mod values;
+mod watches;
 
 #[cfg(test)]
 mod real_tests;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use keys::EvaluateExpression;
+
+/// Whether `project` currently has a paused debug session the user can evaluate in.
+pub(crate) fn has_paused_session(project: &str, cx: &App) -> bool {
+    sessions::paused_for_project(project, cx).is_some()
+}
+
 pub(crate) fn init(cx: &mut App) {
     breakpoints::init(cx);
+    watches::init(cx);
     sessions::init(cx);
     launch::init(cx);
     // After code insight's registration, whose hover this one wraps.
