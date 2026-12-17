@@ -48,6 +48,7 @@ pub(crate) fn register(cx: &mut App) {
     crate::run_ui::init(cx);
     crate::debug_ui::init(cx);
     crate::scratches::init(cx);
+    crate::github_account::register(cx);
 }
 
 /// The shell's hook, once a frame: remembers the window and tells the
