@@ -25,9 +25,12 @@ pub use cache::Cache;
 pub use config::{ProjectIntegrations, TrackerBinding};
 pub use roles::{BoardRoles, Role};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Provider {
+    /// The first one SOCode supported, so the one a setting without a
+    /// provider meant.
+    #[default]
     Monday,
     Linear,
 }

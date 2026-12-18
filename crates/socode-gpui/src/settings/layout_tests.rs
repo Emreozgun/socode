@@ -701,3 +701,98 @@ fn sprint_source_role_overrides_and_the_branch_prefix_round_trip(cx: &mut TestAp
     let file = std::fs::read_to_string(ProjectIntegrations::path(project.path())).unwrap();
     assert!(!file.contains("YCY"), "{file}");
 }
+
+#[gpui::test]
+fn a_project_can_work_from_a_linear_team_beside_its_monday_board(cx: &mut TestAppContext) {
+    use socode_core::integrations::{
+        BoardSchema, Column, ProjectIntegrations, Provider, StatusOption, TrackerBinding,
+    };
+    let project = tempfile::tempdir().unwrap();
+    let path = project.path().to_string_lossy().into_owned();
+    let mut config = ProjectIntegrations::default();
+    config.set_binding(
+        Provider::Monday,
+        Some(TrackerBinding {
+            board: "9".into(),
+            board_name: "Sprint".into(),
+            ..Default::default()
+        }),
+    );
+    config.save(project.path()).unwrap();
+    let window = window(Section::Integrations, cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    window
+        .update(visual, |view, _, cx| {
+            view.selected_project = path.clone();
+            view.ctx.projects = vec![(path.clone(), "acme".into())];
+            view.integrations.monday = Some(socode_core::inbox::Status {
+                connected: true,
+                ..Default::default()
+            });
+            view.ctx
+                .inbox_connections
+                .insert("linear".into(), (true, "Connected".into()));
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(
+        visual
+            .debug_bounds("settings-select-project-tracker")
+            .is_some()
+    );
+    window
+        .update(visual, |view, _, cx| {
+            assert_eq!(view.integrations.provider, Provider::Monday);
+            assert_eq!(view.integrations.draft.board, "9");
+            view.choose_provider(Provider::Linear, cx);
+            assert!(view.integrations.saved.is_none() && view.integrations.draft.board.is_empty());
+            view.integrations.teams = Some(Ok(vec![socode_core::inbox::OptionRow {
+                id: "t1".into(),
+                name: "Engineering".into(),
+                key: "ENG".into(),
+            }]));
+            view.choose_monday_board("t1".into(), cx);
+            view.integrations.schema = Some(BoardSchema {
+                id: "t1".into(),
+                name: "Engineering".into(),
+                columns: vec![Column {
+                    id: "status".into(),
+                    title: "Status".into(),
+                    kind: "status".into(),
+                }],
+                statuses: vec![(
+                    "status".into(),
+                    vec![StatusOption {
+                        label: "Done".into(),
+                        color: None,
+                        done: true,
+                    }],
+                )],
+                ..Default::default()
+            });
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(
+        visual
+            .debug_bounds("settings-select-monday-sprint-source")
+            .is_none(),
+        "a team's sprints are its cycles"
+    );
+    window
+        .update(visual, |view, _, cx| {
+            assert_eq!(view.integrations.draft.board_name, "Engineering");
+            view.save_monday_binding(false, cx);
+            assert!(matches!(&view.integrations.notice, Some(Ok(_))));
+            // Back to monday.com: its binding is still there.
+            view.choose_provider(Provider::Monday, cx);
+            assert_eq!(view.integrations.draft.board, "9");
+        })
+        .unwrap();
+    let saved = ProjectIntegrations::load(project.path());
+    let (provider, binding) = saved.binding().unwrap();
+    assert_eq!((provider, binding.board.as_str()), (Provider::Linear, "t1"));
+    assert_eq!(saved.binding_of(Provider::Monday).unwrap().board, "9");
+}

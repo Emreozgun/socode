@@ -59,8 +59,8 @@ link), so the roles, lanes and summary work unchanged.
   there (or SOCode finding a key it saved before) saves it for the board
   too.
 
-Binding a project to a team is done in `.socode/integrations.json` for now:
-`{"linear": {"board": "<team id>", "boardName": "Engineering"}}`.
+A project is bound to a team in Settings → Integrations (Project board,
+Tracker: Linear), saved as `{"linear": {"board": "<team id>", ...}}`.
 
 ## Sprint sources (monday.com)
 
@@ -336,7 +336,15 @@ note (`Notes::open_note`, past the project scope when needed).
 
 ## Settings → Integrations
 
-The project binding section adds, under the status mapping:
+The **Project board** section picks the **Tracker** first (monday.com or
+Linear; one not connected says so), then that tracker's board or team, the
+status mapping and the PR write-back. Each tracker keeps its own binding in
+the project's file, so switching back finds the old one; saving one makes
+the project work from it (`ProjectIntegrations::set_binding`). A project
+opens on its tracker, else the first one connected.
+
+For monday.com the section adds, under the status mapping (a Linear
+team's sprints are its cycles, so it has none of these):
 
 - **Sprint source:** Auto (detected), monday dev Sprints board (with the
   Sprints board picker; the bound board is the Tasks board and its sprint

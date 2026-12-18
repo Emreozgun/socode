@@ -1,6 +1,7 @@
 //! Settings → Integrations: the work trackers and code hosts the Inbox reads.
-//! For monday.com also the boards the Inbox follows, and the board a project
-//! works from (`.socode/integrations.json`, committed so the team shares it).
+//! For monday.com also the boards the Inbox follows; and the tracker and
+//! board (a Linear team) a project works from (`.socode/integrations.json`,
+//! committed so the team shares it).
 use crate::{
     input::{self, Input},
     settings::{
@@ -11,7 +12,7 @@ use crate::{
 };
 use gpui::{AnyElement, Context, Entity, SharedString, Task, div, prelude::*, px, rgb};
 use socode_core::{
-    inbox::{OptionRow, Status, monday},
+    inbox::{OptionRow, Status, linear, monday},
     integrations::{
         BoardRoles, BoardSchema, ProjectIntegrations, Provider, Role, StatusKey, TrackerBinding,
         sprint::SprintSource, start::StartPrefs,
@@ -103,6 +104,11 @@ pub(in crate::settings) struct IntegrationsState {
     pub(in crate::settings) boards: Vec<OptionRow>,
     pub(in crate::settings) boards_loading: bool,
     pub(in crate::settings) boards_error: Option<String>,
+    /// The tracker `saved` and `draft` are of.
+    pub(in crate::settings) provider: Provider,
+    /// The Linear teams, once asked for.
+    pub(in crate::settings) teams: Option<Result<Vec<OptionRow>, String>>,
+    pub(in crate::settings) teams_loading: bool,
     /// The project `saved` and `draft` belong to.
     pub(in crate::settings) project: Option<String>,
     pub(in crate::settings) saved: Option<TrackerBinding>,
@@ -115,6 +121,7 @@ pub(in crate::settings) struct IntegrationsState {
     pub(in crate::settings) notice: Option<Result<String, String>>,
     load: Option<Task<()>>,
     schema_task: Option<Task<()>>,
+    teams_task: Option<Task<()>>,
 }
 
 /// Who a token signed in as: email, team and site.
@@ -164,6 +171,94 @@ impl SettingsView {
             Some(status) => status.connected,
             None => (self.ctx.inbox_connections.get("monday")).is_some_and(|(on, _)| *on),
         }
+    }
+
+    /// Whether `provider` has a token here.
+    pub(in crate::settings) fn tracker_connected(&self, provider: Provider) -> bool {
+        match provider {
+            Provider::Monday => self.monday_connected(),
+            Provider::Linear => {
+                (self.ctx.inbox_connections.get(provider.id())).is_some_and(|(on, _)| *on)
+            }
+        }
+    }
+
+    /// The boards (Linear: teams) the project board can be picked from.
+    fn project_boards(&self) -> Vec<OptionRow> {
+        match self.integrations.provider {
+            Provider::Monday => self.integrations.boards.clone(),
+            Provider::Linear => match &self.integrations.teams {
+                Some(Ok(teams)) => teams.clone(),
+                _ => Vec::new(),
+            },
+        }
+    }
+
+    /// The Linear teams, once.
+    fn load_teams(&mut self, cx: &mut Context<Self>) {
+        let state = &self.integrations;
+        if state.provider != Provider::Linear
+            || state.teams.is_some()
+            || state.teams_loading
+            || !self.tracker_connected(Provider::Linear)
+        {
+            return;
+        }
+        let Some(dir) = self.app_data_dir() else {
+            return;
+        };
+        self.integrations.teams_loading = true;
+        let work = cx.background_executor().spawn(async move {
+            linear::linear_list_teams(dir).map(|teams| {
+                (teams.into_iter())
+                    .map(|t| OptionRow {
+                        id: t.id,
+                        name: t.name,
+                        key: t.key,
+                    })
+                    .collect::<Vec<_>>()
+            })
+        });
+        self.integrations.teams_task = Some(cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.integrations.teams_loading = false;
+                this.integrations.teams = Some(result);
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// The tracker select moved: that provider's binding, if the project
+    /// has one, else a new draft.
+    pub(in crate::settings) fn choose_provider(
+        &mut self,
+        provider: Provider,
+        cx: &mut Context<Self>,
+    ) {
+        if self.integrations.provider == provider {
+            return;
+        }
+        let saved = (!self.selected_project.is_empty())
+            .then(|| {
+                ProjectIntegrations::load(Path::new(&self.selected_project))
+                    .binding_of(provider)
+                    .cloned()
+            })
+            .flatten();
+        let state = &mut self.integrations;
+        state.provider = provider;
+        state.draft = saved.clone().unwrap_or_default();
+        state.saved = saved;
+        state.schema = None;
+        state.schema_loading = false;
+        state.schema_error = None;
+        state.schema_task = None;
+        state.notice = None;
+        self.load_teams(cx);
+        self.load_monday_schema(cx);
+        cx.notify();
     }
 
     /// The per-user branch prefix field, filled from the saved choices.
@@ -256,8 +351,9 @@ impl SettingsView {
     /// The draft board's columns and labels, unless already here.
     fn load_monday_schema(&mut self, cx: &mut Context<Self>) {
         let board = self.integrations.draft.board.clone();
+        let provider = self.integrations.provider;
         if board.is_empty()
-            || !self.monday_connected()
+            || !self.tracker_connected(provider)
             || (self.integrations.schema.as_ref()).is_some_and(|s| s.id == board)
         {
             return;
@@ -268,9 +364,14 @@ impl SettingsView {
         self.integrations.schema_loading = true;
         self.integrations.schema_error = None;
         let id = board.clone();
-        let work = cx
-            .background_executor()
-            .spawn(async move { monday::monday_board(dir, &id, false).map(|s| s.schema) });
+        let work = cx.background_executor().spawn(async move {
+            match provider {
+                Provider::Monday => monday::monday_board(dir, &id, false).map(|s| s.schema),
+                Provider::Linear => socode_core::integrations::connect(provider)
+                    .and_then(|client| client.schema(&id))
+                    .map_err(|e| e.to_string()),
+            }
+        });
         self.integrations.schema_task = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -295,13 +396,17 @@ impl SettingsView {
             return;
         }
         self.integrations.project = Some(self.selected_project.clone());
-        let saved = if self.selected_project.is_empty() {
-            None
-        } else {
-            ProjectIntegrations::load(Path::new(&self.selected_project))
-                .binding_of(Provider::Monday)
-                .cloned()
-        };
+        let config = (!self.selected_project.is_empty())
+            .then(|| ProjectIntegrations::load(Path::new(&self.selected_project)))
+            .unwrap_or_default();
+        // The project's tracker, else the first one connected.
+        let provider = config.provider().unwrap_or_else(|| {
+            (Provider::ALL.into_iter())
+                .find(|p| self.tracker_connected(*p))
+                .unwrap_or(Provider::Monday)
+        });
+        let saved = config.binding_of(provider).cloned();
+        self.integrations.provider = provider;
         let state = &mut self.integrations;
         state.draft = saved.clone().unwrap_or_default();
         state.saved = saved;
@@ -310,6 +415,7 @@ impl SettingsView {
         state.schema_error = None;
         state.schema_task = None;
         state.notice = None;
+        self.load_teams(cx);
         self.load_monday_schema(cx);
     }
 
@@ -330,14 +436,14 @@ impl SettingsView {
         board: String,
         cx: &mut Context<Self>,
     ) {
-        let state = &mut self.integrations;
-        if state.draft.board == board {
+        if self.integrations.draft.board == board {
             return;
         }
-        let board_name = (state.boards.iter())
+        let board_name = (self.project_boards().iter())
             .find(|b| b.id == board)
             .map(|b| b.name.clone())
             .unwrap_or_default();
+        let state = &mut self.integrations;
         // Columns and labels belong to the board they came from.
         state.draft = TrackerBinding {
             board,
@@ -376,7 +482,7 @@ impl SettingsView {
         let mut config = ProjectIntegrations::load(&project);
         let binding = (!remove && !self.integrations.draft.board.is_empty())
             .then(|| self.integrations.draft.clone());
-        config.set_binding(Provider::Monday, binding.clone());
+        config.set_binding(self.integrations.provider, binding.clone());
         let state = &mut self.integrations;
         match config.save(&project) {
             Ok(()) => {
@@ -400,8 +506,11 @@ impl SettingsView {
 
     pub(super) fn integrations_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut page = vec![self.monday_group(cx)];
-        if self.monday_connected() {
+        if Provider::ALL.iter().any(|p| self.tracker_connected(*p)) {
             self.sync_monday_project(cx);
+            // A tracker connected since: its teams and the board's columns.
+            self.load_teams(cx);
+            self.load_monday_schema(cx);
             page.push(self.monday_project_group(cx));
         }
         for (id, title, description, label, hint) in [
@@ -645,19 +754,71 @@ impl SettingsView {
                 Some("monday-project"),
                 false,
                 "Project board",
-                Some("The monday.com board a project works from.".into()),
+                Some("The tracker and board a project works from.".into()),
                 picker,
                 vec![note("Open a project to choose the board it works from.")],
             );
         }
-        let draft = self.integrations.draft.clone();
-        let mut board_options = vec![(String::new(), "Choose a board".into(), None)];
-        board_options.extend(
-            (self.integrations.boards.iter()).map(|b| (b.id.clone(), board_label(b), None)),
+        let provider = self.integrations.provider;
+        let trackers = (Provider::ALL.into_iter())
+            .map(|p| {
+                let label = if self.tracker_connected(p) {
+                    p.label().to_owned()
+                } else {
+                    format!("{} · not connected", p.label())
+                };
+                (p.id().to_owned(), SharedString::from(label), None)
+            })
+            .collect();
+        let tracker = self.select(
+            "project-tracker",
+            "Tracker",
+            provider.id(),
+            trackers,
+            None,
+            cx,
+            |this, id, cx| {
+                if let Some(provider) = Provider::ALL.into_iter().find(|p| p.id() == id) {
+                    this.choose_provider(provider, cx);
+                }
+            },
         );
+        let mut rows = vec![self.row(
+            Some("project-tracker"),
+            true,
+            "Tracker",
+            Some(
+                "Where the project's sprint lives. Each tracker keeps its own board here; the project works from the one chosen."
+                    .into(),
+            ),
+            vec![tracker],
+        )];
+        if !self.tracker_connected(provider) {
+            rows.push(note(match provider {
+                Provider::Monday => "Connect monday.com above to choose a board.",
+                Provider::Linear => "Connect Linear below to choose a team.",
+            }));
+            rows.push(self.monday_save_row(cx));
+            return self.group(
+                Some("monday-project"),
+                false,
+                "Project board",
+                Some(format!("The board {project} works from, and what its statuses mean.").into()),
+                picker,
+                rows,
+            );
+        }
+        let (noun, choose) = match provider {
+            Provider::Monday => ("Board", "Choose a board"),
+            Provider::Linear => ("Team", "Choose a team"),
+        };
+        let draft = self.integrations.draft.clone();
+        let mut board_options = vec![(String::new(), choose.into(), None)];
+        board_options
+            .extend((self.project_boards().iter()).map(|b| (b.id.clone(), board_label(b), None)));
         if !draft.board.is_empty() && !board_options.iter().any(|(id, _, _)| *id == draft.board) {
             let name = if draft.board_name.is_empty() {
-                format!("Board {}", draft.board)
+                format!("{noun} {}", draft.board)
             } else {
                 draft.board_name.clone()
             };
@@ -665,20 +826,31 @@ impl SettingsView {
         }
         let board = self.select(
             "monday-board",
-            "Board",
+            noun,
             &draft.board,
             board_options,
             None,
             cx,
             |this, board, cx| this.choose_monday_board(board, cx),
         );
-        let mut rows = vec![self.row(
+        rows.push(self.row(
             None,
-            true,
-            "Board",
-            Some("Items, statuses and assignees come from this board.".into()),
+            false,
+            noun,
+            Some(match provider {
+                Provider::Monday => "Items, statuses and assignees come from this board.".into(),
+                Provider::Linear => {
+                    "Issues, workflow states and cycles come from this team.".into()
+                }
+            }),
             vec![board],
-        )];
+        ));
+        if self.integrations.teams_loading {
+            rows.push(note("Reading the teams…"));
+        }
+        if let (Provider::Linear, Some(Err(error))) = (provider, self.integrations.teams.clone()) {
+            rows.push(error_line(error));
+        }
         if self.integrations.schema_loading {
             rows.push(note("Reading the board…"));
         }
@@ -695,8 +867,14 @@ impl SettingsView {
             false,
             "Project board",
             Some(
-                format!("The monday.com board {project} works from, and what its statuses mean.")
-                    .into(),
+                format!(
+                    "The {} {project} works from, and what its statuses mean.",
+                    match provider {
+                        Provider::Monday => "monday.com board",
+                        Provider::Linear => "Linear team",
+                    }
+                )
+                .into(),
             ),
             picker,
             rows,
@@ -843,7 +1021,12 @@ impl SettingsView {
             Some("Move an item to In review when its pull request opens, and to Done when it merges.".into()),
             vec![segmented],
         ));
-        rows.extend(self.monday_sprint_rows(schema, draft, cx));
+        match self.integrations.provider {
+            Provider::Monday => rows.extend(self.monday_sprint_rows(schema, draft, cx)),
+            Provider::Linear => rows.push(note(
+                "Sprints are the team's cycles; issues in no cycle are the backlog.",
+            )),
+        }
         rows
     }
 
