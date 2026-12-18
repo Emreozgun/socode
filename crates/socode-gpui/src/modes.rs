@@ -31,7 +31,9 @@ pub(crate) enum AppMode {
     Dev,
     /// The browser, with the user's own tabs and every project's pages.
     Browser,
-    /// The project's monday.com sprint as a kanban (docs/native/sprint-board.md).
+    /// The project's sprint as a kanban (docs/native/sprint-board.md). It
+    /// is on the bar only for projects with a sprint board
+    /// ([`ModeBar::for_project`]).
     Sprint,
     /// A plugin's mode (`plugin_views::surfaces`), saved as its
     /// `plugin:<key>/<id>` string.
@@ -89,8 +91,8 @@ pub(crate) struct ModeBar {
 }
 
 impl Default for ModeBar {
-    /// Dev and Browser. Sprint is opt-in ("Show Sprint" in the mode menu);
-    /// without it the board opens as a Dev tab (docs/native/sprint-board.md).
+    /// Dev and Browser. Sprint joins on its own in projects with a sprint
+    /// board ([`ModeBar::for_project`]).
     fn default() -> Self {
         Self {
             shown: AppMode::DEFAULT_BAR.to_vec(),
@@ -125,19 +127,6 @@ impl ModeBar {
             .collect()
     }
 
-    /// Moves `mode` one place left (`-1`) or right (`1`); false at an end.
-    pub(crate) fn shift(&mut self, mode: AppMode, step: isize) -> bool {
-        let Some(ix) = self.index(mode) else {
-            return false;
-        };
-        let to = ix as isize + step;
-        if to < 0 || to as usize >= self.shown.len() {
-            return false;
-        }
-        self.shown.swap(ix, to as usize);
-        true
-    }
-
     /// Puts `mode` at `to` (clamped), taking it from where it was.
     pub(crate) fn place(&mut self, mode: AppMode, to: usize) {
         let Some(from) = self.index(mode) else {
@@ -163,6 +152,40 @@ impl ModeBar {
         }
         self.shown.push(mode);
         true
+    }
+
+    /// The buttons for the project in front: Sprint only when `sprint`
+    /// (the project has a sprint board and did not hide the mode), in its
+    /// saved place, else last. `shown` keeps Sprint's place while a project
+    /// without one is in front.
+    pub(crate) fn for_project(&self, sprint: bool) -> Vec<AppMode> {
+        let mut modes: Vec<AppMode> = if sprint {
+            self.shown.clone()
+        } else {
+            (self.shown.iter().copied())
+                .filter(|m| *m != AppMode::Sprint)
+                .collect()
+        };
+        if sprint && !modes.contains(&AppMode::Sprint) && modes.len() < MAX_MODES {
+            modes.push(AppMode::Sprint);
+        }
+        if modes.is_empty() {
+            modes.push(AppMode::Dev);
+        }
+        modes
+    }
+
+    /// Puts `mode` where `bar[to]` is, `bar` being [`Self::for_project`]'s
+    /// list: a project's bar may leave Sprint out or add it.
+    pub(crate) fn place_among(&mut self, bar: &[AppMode], mode: AppMode, to: usize) {
+        if !self.shown.contains(&mode) && !self.show(mode) {
+            return;
+        }
+        let target = bar.get(to.min(bar.len().saturating_sub(1))).copied();
+        let at = target
+            .and_then(|t| self.index(t))
+            .unwrap_or(self.shown.len());
+        self.place(mode, at);
     }
 }
 
@@ -2047,9 +2070,9 @@ mod tests {
         assert_eq!(bar.hidden(), vec![AppMode::Browser, AppMode::Sprint]);
         assert!(bar.show(AppMode::Browser));
         assert_eq!(bar.shown, vec![AppMode::Dev, AppMode::Browser]);
-        assert!(bar.shift(AppMode::Browser, -1));
+        let shown = bar.for_project(false);
+        bar.place_among(&shown, AppMode::Browser, 0);
         assert_eq!(bar.shown, vec![AppMode::Browser, AppMode::Dev]);
-        assert!(!bar.shift(AppMode::Browser, -1));
         bar.place(AppMode::Browser, 9);
         assert_eq!(bar.shown, vec![AppMode::Dev, AppMode::Browser]);
         let mut empty = ModeBar { shown: Vec::new() };
@@ -2444,5 +2467,34 @@ mod tests {
         let (top, _) = BrowseTint::Violet.wash(0.5, false);
         assert!(top.a > 0. && top.a < 0.2);
         assert!(BrowseTint::Graphite.highlight(true).is_none());
+    }
+
+    #[test]
+    fn sprint_is_on_the_bar_only_for_projects_with_a_sprint_board() {
+        let mut bar = ModeBar::default();
+        assert_eq!(bar.for_project(false), vec![AppMode::Dev, AppMode::Browser]);
+        assert_eq!(
+            bar.for_project(true),
+            vec![AppMode::Dev, AppMode::Browser, AppMode::Sprint],
+            "a project with a sprint board gets it last"
+        );
+        // A saved place is kept, and left out where there is no board.
+        bar.shown = vec![AppMode::Sprint, AppMode::Dev, AppMode::Browser];
+        assert_eq!(bar.for_project(true)[0], AppMode::Sprint);
+        assert_eq!(bar.for_project(false), vec![AppMode::Dev, AppMode::Browser]);
+        // Moving on a project's bar moves the saved order.
+        let shown = bar.for_project(true);
+        bar.place_among(&shown, AppMode::Sprint, 2);
+        assert_eq!(
+            bar.shown,
+            vec![AppMode::Dev, AppMode::Browser, AppMode::Sprint]
+        );
+        let mut fresh = ModeBar::default();
+        let shown = fresh.for_project(true);
+        fresh.place_among(&shown, AppMode::Sprint, 0);
+        assert_eq!(
+            fresh.shown,
+            vec![AppMode::Sprint, AppMode::Dev, AppMode::Browser]
+        );
     }
 }

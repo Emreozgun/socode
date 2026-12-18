@@ -69,6 +69,10 @@ pub(crate) struct SprintPrefs {
     pub lanes: BTreeMap<String, LaneLayout>,
     /// The My sprint panel is in the right panel's strip.
     pub panel: bool,
+    /// Projects whose mode bar leaves Sprint out though they have a board
+    /// ("Hide Sprint" in the mode menu).
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub hidden: BTreeSet<String>,
 }
 
 /// A monday view pinned as a board's default: its id, and its name for

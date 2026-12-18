@@ -847,6 +847,9 @@ pub(crate) struct Shell {
     inbox: Option<Entity<crate::inbox::Inbox>>,
     /// Sprint mode's board (`crate::sprint_board`), made when first shown.
     sprint_board: Option<sprint_mode::SprintMode>,
+    /// Project path → whether its settings file binds a tracker board, read
+    /// once per project ([`Shell::project_has_sprint_board`]).
+    sprint_bindings: std::cell::RefCell<HashMap<String, bool>>,
     /// The My sprint panel (`crate::sprint_board::my_sprint`), a right
     /// panel tab, made when first shown.
     my_sprint: Option<sprint_mode::MySprintPanel>,
@@ -1279,6 +1282,7 @@ impl Shell {
             note_count: None,
             inbox: None,
             sprint_board: None,
+            sprint_bindings: Default::default(),
             my_sprint: None,
             start_card: None,
             send_kanban: None,
@@ -8061,6 +8065,7 @@ impl Render for Shell {
         self.sync_ui_scale(window, cx);
         crate::code_shell::frame(self, window, cx);
         self.sync_my_sprint(window, cx);
+        self.sync_sprint_mode(window, cx);
         if !self.pending_database_sends.is_empty() {
             let this = cx.entity();
             window.defer(cx, move |window, cx| {

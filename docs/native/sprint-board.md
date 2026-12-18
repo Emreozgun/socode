@@ -62,11 +62,18 @@ languages are mapped with the binding's per-board role overrides
 
 ## Where it opens
 
-Sprint mode is not on a new mode bar (docs/native/modes.md); the mode menu's
-"Show Sprint" adds it, and a bar that already holds it keeps it.
-`Shell::open_sprint_board` is the one entry point:
+Sprint mode is the project's (docs/native/modes.md). The mode bar shows it
+while the project in front has a sprint board, a binding in its
+`.socode/integrations.json` or a board picked for it, and leaves it out
+otherwise (`Shell::bar_modes`, `ModeBar::for_project`). "Hide Sprint" in
+the mode menu hides it for that project only (`SprintPrefs::hidden`);
+"Show Sprint" brings it back, or, in a project without a board, opens the
+board's Dev tab to pick one. The bar keeps Sprint's place for the projects
+that show it. When a project without it comes to the front in Sprint mode,
+the app goes to the bar's first mode. `Shell::open_sprint_board` is the one
+entry point:
 
-- **Sprint on the bar:** switches to Sprint mode.
+- **Sprint on the project's bar:** switches to Sprint mode.
 - **Otherwise:** Dev mode, and the board as a tab of the project in front
   (`AppView::Sprint`, a view pane like Notes or Database; one per project,
   so opening it again shows the open tab). It is saved and restored with

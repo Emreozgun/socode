@@ -185,6 +185,7 @@ impl Shell {
                 }
                 SettingsEvent::MondayBoards(boards) => this.set_monday_boards(boards.clone(), cx),
                 SettingsEvent::IntegrationsChanged => {
+                    this.sprint_bindings_changed(cx);
                     if let Some(inbox) = &this.inbox {
                         inbox.update(cx, |inbox, cx| inbox.refresh(cx));
                     }
