@@ -57,6 +57,9 @@ pub enum SprintSource {
     /// Jira: a scrum board's sprints; issues in no open sprint are the
     /// backlog.
     JiraBoard { board: String },
+    /// No sprints: the whole board as one kanban, without a backlog (a
+    /// GitHub project without an iteration field).
+    WholeBoard { provider: Provider, board: String },
 }
 
 impl SprintSource {
@@ -69,6 +72,7 @@ impl SprintSource {
             SprintSource::LinearCycles { .. } => Provider::Linear,
             SprintSource::GitHubIterations { .. } => Provider::GitHub,
             SprintSource::JiraBoard { .. } => Provider::Jira,
+            SprintSource::WholeBoard { provider, .. } => *provider,
         }
     }
 
@@ -88,7 +92,8 @@ impl SprintSource {
             } => boards.iter().any(|b| b == board) || backlog_board.as_deref() == Some(board),
             SprintSource::LinearCycles { team } => team == board,
             SprintSource::GitHubIterations { project, .. } => project == board,
-            SprintSource::JiraBoard { board: own } => own == board,
+            SprintSource::JiraBoard { board: own }
+            | SprintSource::WholeBoard { board: own, .. } => own == board,
         }
     }
 
@@ -100,6 +105,7 @@ impl SprintSource {
             SprintSource::LinearCycles { team } => Some(team),
             SprintSource::GitHubIterations { project, .. } => Some(project),
             SprintSource::JiraBoard { board } => Some(board),
+            SprintSource::WholeBoard { .. } => None,
         }
     }
 }
@@ -654,6 +660,58 @@ pub fn board_schema(
     }
 }
 
+/// The one "sprint" of a board without sprints: the board itself, running.
+pub fn whole_board_sprint(schema: &BoardSchema) -> Sprint {
+    Sprint {
+        id: WHOLE_BOARD.into(),
+        name: if schema.name.is_empty() {
+            "Board".into()
+        } else {
+            schema.name.clone()
+        },
+        board_id: schema.id.clone(),
+        number: None,
+        start: None,
+        end: None,
+        state: SprintState::Active,
+        goal: None,
+    }
+}
+
+/// [`whole_board_sprint`]'s id.
+pub const WHOLE_BOARD: &str = "whole-board";
+
+/// Cards waiting for a sprint; `None` for a source without a backlog
+/// (the whole board has none).
+pub fn backlog(
+    client: &(impl SprintTracker + ?Sized),
+    cache: &Cache,
+    source: &SprintSource,
+    refresh: bool,
+) -> Result<Option<BoardSnapshot>, TrackerError> {
+    match source {
+        SprintSource::WholeBoard { .. } => Ok(None),
+        source => client.backlog_items(cache, source, refresh),
+    }
+}
+
+/// Moves a card into `target` (`None`: the backlog); a board without
+/// sprints has nowhere to move it.
+pub fn move_card(
+    client: &(impl SprintTracker + ?Sized),
+    cache: &Cache,
+    source: &SprintSource,
+    item: &str,
+    target: Option<&Sprint>,
+) -> Result<(), TrackerError> {
+    match source {
+        SprintSource::WholeBoard { .. } => Err(TrackerError::Api(
+            "This board has no sprints to move cards between.".into(),
+        )),
+        source => client.move_to_sprint(cache, source, item, target),
+    }
+}
+
 /// What the Sprint board shows.
 #[derive(Clone, Debug)]
 pub struct SprintView {
@@ -677,6 +735,26 @@ pub fn load(
     let Some(source) = client.sprint_source(cache, binding, today)? else {
         return Ok(None);
     };
+    if let SprintSource::WholeBoard { board, .. } = &source {
+        let snapshot = board_snapshot(client, cache, board, refresh)?;
+        let whole = whole_board_sprint(&snapshot.schema);
+        let roles = binding.roles_for(&snapshot.schema);
+        let mut view = SprintBoard::build(
+            &snapshot.schema,
+            &roles,
+            &snapshot.items,
+            Some(whole.clone()),
+            binding.label_for(StatusKey::Done),
+            today,
+        );
+        view.truncated = snapshot.truncated;
+        view.fetched_at = snapshot.fetched_at;
+        return Ok(Some(SprintView {
+            source,
+            sprints: vec![whole],
+            board: view,
+        }));
+    }
     let sprints = client.sprints(cache, binding, &source, refresh, today)?;
     let chosen = match sprint {
         Some(id) => sprints.iter().find(|s| s.id == id),

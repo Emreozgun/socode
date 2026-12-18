@@ -296,7 +296,8 @@ pub fn detect_source(
         match source {
             SprintSource::LinearCycles { .. }
             | SprintSource::GitHubIterations { .. }
-            | SprintSource::JiraBoard { .. } => false,
+            | SprintSource::JiraBoard { .. }
+            | SprintSource::WholeBoard { .. } => false,
             SprintSource::DevBoards {
                 sprints_board,
                 tasks_board,
@@ -394,7 +395,8 @@ impl SprintTracker for Monday {
         match source {
             SprintSource::LinearCycles { .. }
             | SprintSource::GitHubIterations { .. }
-            | SprintSource::JiraBoard { .. } => Err(not_monday()),
+            | SprintSource::JiraBoard { .. }
+            | SprintSource::WholeBoard { .. } => Err(not_monday()),
             SprintSource::DevBoards { sprints_board, .. } => {
                 let snapshot = board_snapshot(self, cache, sprints_board, refresh)?;
                 let roles = binding.roles_for(&snapshot.schema);
@@ -421,7 +423,8 @@ impl SprintTracker for Monday {
         match source {
             SprintSource::LinearCycles { .. }
             | SprintSource::GitHubIterations { .. }
-            | SprintSource::JiraBoard { .. } => Err(not_monday()),
+            | SprintSource::JiraBoard { .. }
+            | SprintSource::WholeBoard { .. } => Err(not_monday()),
             SprintSource::DevBoards {
                 tasks_board,
                 sprint_column,
@@ -451,7 +454,8 @@ impl SprintTracker for Monday {
         match source {
             SprintSource::LinearCycles { .. }
             | SprintSource::GitHubIterations { .. }
-            | SprintSource::JiraBoard { .. } => Err(not_monday()),
+            | SprintSource::JiraBoard { .. }
+            | SprintSource::WholeBoard { .. } => Err(not_monday()),
             SprintSource::DevBoards {
                 tasks_board,
                 sprint_column,
@@ -482,7 +486,8 @@ impl SprintTracker for Monday {
         match source {
             SprintSource::LinearCycles { .. }
             | SprintSource::GitHubIterations { .. }
-            | SprintSource::JiraBoard { .. } => Err(not_monday()),
+            | SprintSource::JiraBoard { .. }
+            | SprintSource::WholeBoard { .. } => Err(not_monday()),
             SprintSource::DevBoards {
                 tasks_board,
                 sprint_column,

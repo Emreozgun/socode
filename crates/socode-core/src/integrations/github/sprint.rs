@@ -98,12 +98,17 @@ impl SprintTracker for GitHubProjects {
         }
         // The whole project, cached: the board reads it next anyway.
         let schema = board_snapshot(self, cache, &binding.board, false)?.schema;
-        Ok(
-            iteration_field(&schema).map(|field| SprintSource::GitHubIterations {
+        // Without an iteration field, the project is one kanban.
+        Ok(Some(match iteration_field(&schema) {
+            Some(field) => SprintSource::GitHubIterations {
                 project: binding.board.clone(),
                 field,
-            }),
-        )
+            },
+            None => SprintSource::WholeBoard {
+                provider: crate::integrations::Provider::GitHub,
+                board: binding.board.clone(),
+            },
+        }))
     }
 
     /// The field's iterations; from the cache while fresh, and when GitHub
@@ -282,5 +287,57 @@ mod tests {
             json!({ "projectId": "PVT_1", "itemId": "PVTI_2", "fieldId": "PVTIF_sprint",
                     "value": { "iterationId": "it14" } })
         );
+    }
+
+    #[test]
+    fn a_project_without_iterations_is_one_kanban() {
+        let today = chrono::Local::now().date_naive();
+        let mut project = project_answer(vec![
+            item("PVTI_1", 1, "In Progress", None),
+            item("PVTI_2", 2, "Todo", None),
+        ]);
+        let fields = project.pointer_mut("/data/node/fields/nodes").unwrap();
+        fields
+            .as_array_mut()
+            .unwrap()
+            .retain(|f| f["dataType"] != "ITERATION");
+        let (client, script) = client(vec![project]);
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::new(dir.path(), Provider::GitHub);
+        let binding = TrackerBinding {
+            board: "PVT_1".into(),
+            ..Default::default()
+        };
+        let view = load(&client, &cache, &binding, None, false, today)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            view.source,
+            SprintSource::WholeBoard {
+                provider: Provider::GitHub,
+                board: "PVT_1".into()
+            }
+        );
+        assert_eq!(view.sprints.len(), 1);
+        assert_eq!(view.board.sprint.as_ref().unwrap().name, "Roadmap");
+        assert_eq!(
+            view.board.cards().count(),
+            2,
+            "every item, no iteration needed"
+        );
+        assert_eq!(script.sent.lock().unwrap().len(), 1, "the project alone");
+        assert!(
+            crate::integrations::sprint::backlog(&client, &cache, &view.source, false)
+                .unwrap()
+                .is_none()
+        );
+        assert!(crate::integrations::sprint::move_card(
+            &client,
+            &cache,
+            &view.source,
+            "PVTI_1",
+            None
+        )
+        .is_err());
     }
 }

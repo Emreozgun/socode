@@ -77,6 +77,10 @@ labels and repository (the group). Archived items are left out.
   iteration runs `duration` days from its start; GitHub's completed ones
   are Completed. Items in no iteration are the backlog. The iterations are
   cached beside the board (`iterations-<field>.json`).
+- **No iterations.** A project without an iteration field is one kanban:
+  `SprintSource::WholeBoard`, whose one "sprint" is the project itself
+  (`sprint::whole_board_sprint`), with every item and no backlog; moving a
+  card between sprints says there are none.
 - **Edits.** A status or priority is the option of that name, a number or
   date the field's value, an empty value clears the field; assignees change
   on the issue or pull request (on a draft, the draft's). Moving a card

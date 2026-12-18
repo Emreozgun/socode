@@ -5,6 +5,7 @@
 use super::{SprintBoardView, Undo, card, lanes, model};
 use crate::theme::*;
 use gpui::{AnyElement, Context, DragMoveEvent, FontWeight, Role, div, prelude::*, px};
+use socode_core::integrations::sprint;
 
 pub(super) const WIDTH: f32 = 300.;
 
@@ -29,7 +30,7 @@ impl SprintBoardView {
         self.write(
             "Moving the card to the backlog",
             Undo::ToBacklog(moved),
-            move |client, cache| client.move_to_sprint(cache, &source, &item, None),
+            move |client, cache| sprint::move_card(client, cache, &source, &item, None),
             cx,
         );
     }
@@ -79,7 +80,7 @@ impl SprintBoardView {
             "Moving the card into the sprint",
             Undo::FromBacklog { card, index: at },
             move |client, cache| {
-                client.move_to_sprint(cache, &source, &item, Some(&target))?;
+                sprint::move_card(client, cache, &source, &item, Some(&target))?;
                 match (column, label) {
                     (Some(column), Some(label)) => {
                         client.set_status(&board, &item, &column, &label)

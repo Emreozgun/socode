@@ -1345,8 +1345,7 @@ fn backlog_cards(
     view: &SprintView,
     refresh: bool,
 ) -> Result<Vec<Card>, String> {
-    let snapshot = client
-        .backlog_items(cache, &view.source, refresh)
+    let snapshot = sprint::backlog(client, cache, &view.source, refresh)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "This sprint source has no backlog board yet.".to_owned())?;
     let roles = binding.roles_for(&snapshot.schema);

@@ -49,7 +49,8 @@ pub(in crate::settings) fn sprint_source_id(source: Option<&SprintSource>) -> &'
         None
         | Some(SprintSource::LinearCycles { .. })
         | Some(SprintSource::GitHubIterations { .. })
-        | Some(SprintSource::JiraBoard { .. }) => "auto",
+        | Some(SprintSource::JiraBoard { .. })
+        | Some(SprintSource::WholeBoard { .. }) => "auto",
         Some(SprintSource::DevBoards { .. }) => "dev",
         Some(SprintSource::BoardPerSprint { .. }) => "per-board",
     }
@@ -1069,7 +1070,7 @@ impl SettingsView {
                 "Sprints are the team's cycles; issues in no cycle are the backlog.",
             )),
             Provider::GitHub => rows.push(note(
-                "Sprints are the project's iteration field; items in no iteration are the backlog.",
+                "Sprints are the project's iteration field; items in no iteration are the backlog. Without one, the whole project is one board.",
             )),
             Provider::Jira => rows.push(note(
                 "Sprints are the board's sprints; issues in no open sprint are the backlog.",
@@ -1183,6 +1184,7 @@ impl SettingsView {
             Some(SprintSource::LinearCycles { .. })
             | Some(SprintSource::GitHubIterations { .. })
             | Some(SprintSource::JiraBoard { .. })
+            | Some(SprintSource::WholeBoard { .. })
             | None => {}
         }
         let detected = BoardRoles::detect(schema);
