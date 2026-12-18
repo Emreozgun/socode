@@ -538,6 +538,7 @@ mod tests {
             sprint_name: None,
             subitems: 1,
             updated_at: None,
+            number: None,
         }
     }
 

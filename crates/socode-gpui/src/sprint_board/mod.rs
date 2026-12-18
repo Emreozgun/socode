@@ -41,7 +41,7 @@ use gpui::{
     FontWeight, KeyBinding, Subscription, Task, Window, actions, div, prelude::*, px,
 };
 use socode_core::integrations::{
-    self as integrations, Account, BoardSchema, Cache, Container, Provider, StatusKey,
+    self as integrations, Account, BoardSchema, Cache, Container, Provider, StatusCell, StatusKey,
     TrackerBinding, TrackerError,
     sprint::{self, Card, Sprint, SprintTracker, SprintView},
     start::CardLinks,
@@ -169,6 +169,9 @@ pub(crate) struct SprintBoardView {
     /// tracker is making it.
     pub(super) adding: Option<String>,
     pub(super) creating: bool,
+    /// Cards made here, kept on the board until the tracker lists them
+    /// (trackers may list a new card a while later), for two minutes at most.
+    made: Vec<(Card, std::time::Instant)>,
     /// The project's binding, or one made from the picked board.
     binding: Option<TrackerBinding>,
     /// The binding comes from the project's settings file.
@@ -289,6 +292,7 @@ impl SprintBoardView {
             provider: FALLBACK_PROVIDER,
             adding: None,
             creating: false,
+            made: Vec::new(),
             binding: None,
             bound: false,
             resolved: false,
@@ -518,6 +522,7 @@ impl SprintBoardView {
                     Some(data) if self.pending > 0 => data.sprints = view.sprints,
                     _ => self.data = Some(view),
                 }
+                self.keep_made();
             }
             Some(Ok(None)) if live || self.data.is_none() => {
                 self.data = None;
@@ -965,6 +970,15 @@ impl SprintBoardView {
             .find(|l| l.title() == lane)
             .and_then(|l| l.label.clone());
         let column = data.board.status_column.clone();
+        let made_status = column
+            .clone()
+            .zip(label.clone())
+            .map(|(column, label)| StatusCell {
+                column,
+                label,
+                color: None,
+            });
+        let made_title = title.clone();
         let source = data.source.clone();
         let sprint = data.board.sprint.clone();
         let board = data.board.board_id.clone();
@@ -988,10 +1002,16 @@ impl SprintBoardView {
             let _ = this.update(cx, |this, cx| {
                 this.creating = false;
                 match result {
-                    Ok(_) => {
+                    Ok(id) => {
                         this.inputs
                             .new_card
                             .update(cx, |input, cx| input.set_text(String::new(), cx));
+                        let board = (this.data.as_ref())
+                            .map(|d| d.board.board_id.clone())
+                            .unwrap_or_default();
+                        let card = Card::made(provider, id, board, made_title, made_status);
+                        this.made.push((card, std::time::Instant::now()));
+                        this.keep_made();
                         this.reload(true, cx);
                     }
                     Err(error) => this.toast(format!("The card was not made. {error}"), cx),
@@ -1001,6 +1021,28 @@ impl SprintBoardView {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Puts the cards made here that the tracker does not list yet at the
+    /// top of their lanes; forgets them once listed, or after two minutes.
+    fn keep_made(&mut self) {
+        const KEEP: Duration = Duration::from_secs(120);
+        let Some(data) = self.data.as_mut() else {
+            return;
+        };
+        let board = &mut data.board;
+        self.made.retain(|(card, at)| {
+            at.elapsed() < KEEP && board.cards().all(|listed| listed.id != card.id)
+        });
+        for (card, _) in &self.made {
+            let label = card.status.as_ref().map(|s| s.label.as_str());
+            let lane = (board.lanes.iter_mut())
+                .position(|l| l.label.as_deref() == label)
+                .or_else(|| board.lanes.iter().position(|l| l.label.is_none()));
+            if let Some(lane) = lane {
+                board.lanes[lane].cards.insert(0, card.clone());
+            }
+        }
     }
 
     pub(super) fn undo(&mut self, undo: Undo) {

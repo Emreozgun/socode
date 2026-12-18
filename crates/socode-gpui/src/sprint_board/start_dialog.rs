@@ -165,6 +165,7 @@ fn placeholder(seed: &Seed) -> Card {
         sprint_name: None,
         subitems: 0,
         updated_at: None,
+        number: None,
     }
 }
 

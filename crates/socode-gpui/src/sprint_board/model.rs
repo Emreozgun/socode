@@ -612,6 +612,7 @@ pub(crate) mod tests {
             sprint_name: None,
             subitems: 0,
             updated_at: None,
+            number: None,
         }
     }
 

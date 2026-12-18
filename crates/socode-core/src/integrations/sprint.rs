@@ -293,9 +293,58 @@ pub struct Card {
     pub sprint_name: Option<String>,
     pub subitems: usize,
     pub updated_at: Option<String>,
+    /// The GitHub issue or pull request behind a project item.
+    pub number: Option<u64>,
 }
 
 impl Card {
+    /// The id people know the card by: monday's `#1234`, Linear's and
+    /// Jira's `ENG-12`, a GitHub issue's `#12` (a draft has none: "Draft").
+    pub fn display_id(&self) -> String {
+        match self.provider {
+            Provider::Monday => format!("#{}", self.id),
+            Provider::Linear | Provider::Jira => self.id.clone(),
+            Provider::GitHub => self
+                .number
+                .map_or_else(|| "Draft".into(), |n| format!("#{n}")),
+        }
+    }
+
+    /// A card just made, before the tracker lists it: its id, title and
+    /// status alone.
+    pub fn made(
+        provider: Provider,
+        id: String,
+        board_id: String,
+        title: String,
+        status: Option<StatusCell>,
+    ) -> Card {
+        Card {
+            provider,
+            id,
+            board_id,
+            title,
+            url: String::new(),
+            group: None,
+            status,
+            done: false,
+            priority: None,
+            people: Vec::new(),
+            people_ids: Vec::new(),
+            points: None,
+            start: None,
+            due: None,
+            kind: Vec::new(),
+            epic: Vec::new(),
+            module: Vec::new(),
+            sprint_ids: Vec::new(),
+            sprint_name: None,
+            subitems: 0,
+            updated_at: None,
+            number: None,
+        }
+    }
+
     pub fn from_item(
         item: &WorkItem,
         schema: &BoardSchema,
@@ -358,6 +407,7 @@ impl Card {
             sprint_name: sprint.map(|c| c.text.clone()).filter(|t| !t.is_empty()),
             subitems: item.subitem_count(),
             updated_at: item.updated_at.clone(),
+            number: item.issue_number(),
         }
     }
 
@@ -1076,5 +1126,25 @@ pub(crate) mod tests {
             (card.people_ids.as_slice(), card.people.as_slice()),
             (&["9".to_owned()][..], &["Ada".to_owned()][..])
         );
+    }
+
+    #[test]
+    fn cards_show_the_id_people_know() {
+        let mut card = Card::made(
+            Provider::Monday,
+            "1234".into(),
+            "b".into(),
+            "x".into(),
+            None,
+        );
+        assert_eq!(card.display_id(), "#1234");
+        card.provider = Provider::Linear;
+        card.id = "ENG-12".into();
+        assert_eq!(card.display_id(), "ENG-12");
+        card.provider = Provider::GitHub;
+        card.id = "PVTI_lADO".into();
+        assert_eq!(card.display_id(), "Draft");
+        card.number = Some(12);
+        assert_eq!(card.display_id(), "#12");
     }
 }

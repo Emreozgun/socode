@@ -914,6 +914,17 @@ fn plus_on_a_lane_opens_a_title_field_that_makes_the_card(cx: &mut TestAppContex
         .unwrap();
     // Offline (tests never sign in), the tracker refuses and says why.
     click(&mut visual, "sprint-lane-add-0");
+    // Typed key by key: a space is the title's, not a board shortcut.
+    visual.simulate_keystrokes("f i x space t h e");
+    window
+        .update(&mut visual, |board, _, cx| {
+            assert_eq!(board.inputs.new_card.read(cx).content.as_str(), "fix the");
+            board
+                .inputs
+                .new_card
+                .update(cx, |input, cx| input.set_text(String::new(), cx));
+        })
+        .unwrap();
     visual.simulate_input("Fix the build");
     visual.simulate_keystrokes("enter");
     visual.run_until_parked();
@@ -927,6 +938,43 @@ fn plus_on_a_lane_opens_a_title_field_that_makes_the_card(cx: &mut TestAppContex
                 Some("To do"),
                 "the title stays to retry"
             );
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn a_card_made_here_stays_until_the_tracker_lists_it(cx: &mut TestAppContext) {
+    use socode_core::integrations::sprint::Card;
+    let seeded = seed();
+    let (window, mut visual) = open(cx);
+    show(window, &mut visual, &seeded, Some(seeded.project_dir()));
+    window
+        .update(&mut visual, |board, _, _| {
+            let status = StatusCell {
+                column: "status".into(),
+                label: "To do".into(),
+                color: None,
+            };
+            let card = Card::made(
+                Provider::Monday,
+                "77".into(),
+                "201".into(),
+                "Brand new".into(),
+                Some(status),
+            );
+            board.made.push((card, std::time::Instant::now()));
+            board.keep_made();
+            let lane = &board.data.as_ref().unwrap().board.lanes[0];
+            assert_eq!(lane.title(), "To do");
+            assert_eq!(lane.cards[0].title, "Brand new");
+            assert_eq!(lane.cards[0].display_id(), "#77");
+            // Once listed, it is the tracker's copy alone.
+            board.keep_made();
+            let copies = (board.data.as_ref().unwrap().board.cards())
+                .filter(|c| c.id == "77")
+                .count();
+            assert_eq!(copies, 1);
+            assert!(board.made.is_empty());
         })
         .unwrap();
 }
