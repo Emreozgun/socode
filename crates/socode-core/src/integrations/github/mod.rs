@@ -161,6 +161,17 @@ impl GitHubProjects {
         .map(drop)
     }
 
+    /// Adds a draft issue titled `title` to `project`; answers its item id.
+    pub fn add_draft(&self, project: &str, title: &str) -> Result<String, TrackerError> {
+        let data = self.query(
+            "mutation ($input: AddProjectV2DraftIssueInput!) { \
+               addProjectV2DraftIssue(input: $input) { projectItem { id } } }",
+            json!({ "input": { "projectId": project, "title": title } }),
+        )?;
+        opt_text(&data, "/addProjectV2DraftIssue/projectItem/id")
+            .ok_or_else(|| TrackerError::Api("GitHub did not add the draft.".into()))
+    }
+
     /// Sets an iteration (`None`: none) on `item`.
     pub fn set_iteration(
         &self,
@@ -887,7 +898,6 @@ pub(crate) mod tests {
     #[test]
     #[ignore]
     fn live_github_queries_are_valid() {
-        use crate::integrations::sprint::SprintTracker;
         let project = std::env::var("SOCODE_LIVE_GITHUB_PROJECT").expect("a PVT_ id");
         let client = GitHubProjects::new(None);
         let me = client.me().unwrap();
@@ -907,13 +917,11 @@ pub(crate) mod tests {
             ..Default::default()
         };
         let today = chrono::Local::now().date_naive();
-        let source = client
-            .sprint_source(&cache, &binding, today)
+        let view = crate::integrations::sprint::load(&client, &cache, &binding, None, true, today)
             .unwrap()
             .unwrap();
-        let sprints = client
-            .sprints(&cache, &binding, &source, true, today)
-            .unwrap();
+        println!("source: {:?}", view.source);
+        let sprints = view.sprints;
         println!(
             "sprints: {:?}",
             sprints.iter().map(|s| &s.name).collect::<Vec<_>>()
@@ -954,6 +962,7 @@ pub(crate) mod tests {
         schema_error(client.set_number(&project, fake, "PVTF_x", Some(1.0)));
         schema_error(client.set_date(&project, fake, "PVTF_x", None));
         schema_error(client.item_detail(fake, 5).map(drop));
+        schema_error(client.add_draft("PVT_kwDOAAAAAA4AAAAA", "x").map(drop));
         schema_error(client.updates(fake, 5).map(drop));
     }
 }

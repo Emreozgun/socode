@@ -182,6 +182,27 @@ impl SprintTracker for Linear {
     ) -> Result<(), TrackerError> {
         self.set_cycle(item, target.map(|s| s.id.as_str()))
     }
+
+    /// An issue of the team, in the cycle.
+    fn create_card(
+        &self,
+        _cache: &Cache,
+        source: &SprintSource,
+        sprint: Option<&Sprint>,
+        title: &str,
+    ) -> Result<String, TrackerError> {
+        let team = team_of(source)?;
+        let mut input = json!({ "teamId": team, "title": title });
+        if let Some(sprint) = sprint {
+            input["cycleId"] = json!(sprint.id);
+        }
+        let data = self.query(
+            "mutation ($input: IssueCreateInput!) { issueCreate(input: $input) { success issue { identifier } } }",
+            json!({ "input": input }),
+        )?;
+        opt_text(&data, "/issueCreate/issue/identifier")
+            .ok_or_else(|| TrackerError::Api("Linear did not make the issue.".into()))
+    }
 }
 
 #[cfg(test)]
@@ -296,5 +317,28 @@ mod tests {
             (SprintState::Planned, Some(3))
         );
         assert_eq!(sprint.name, "Cycle 3");
+    }
+
+    #[test]
+    fn a_new_card_is_an_issue_in_the_cycle() {
+        let (client, script) = client(vec![json!({ "data": { "issueCreate": {
+            "success": true, "issue": { "identifier": "ENG-42" } } } })]);
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::new(dir.path(), Provider::Linear);
+        let source = SprintSource::LinearCycles { team: "t1".into() };
+        let cycle = sprint_of_cycle(
+            &json!({ "id": "c14", "number": 14 }),
+            "t1",
+            day(2026, 12, 5),
+        );
+        let id = client
+            .create_card(&cache, &source, Some(&cycle), "Fix login")
+            .unwrap();
+        assert_eq!(id, "ENG-42");
+        let sent = script.sent.lock().unwrap();
+        assert_eq!(
+            sent[0]["variables"]["input"],
+            json!({ "teamId": "t1", "title": "Fix login", "cycleId": "c14" })
+        );
     }
 }

@@ -242,6 +242,16 @@ pub trait SprintTracker: Tracker {
         item: &str,
         target: Option<&Sprint>,
     ) -> Result<(), TrackerError>;
+
+    /// Makes a card titled `title` in `sprint` (`None`: the backlog);
+    /// answers its id.
+    fn create_card(
+        &self,
+        cache: &Cache,
+        source: &SprintSource,
+        sprint: Option<&Sprint>,
+        title: &str,
+    ) -> Result<String, TrackerError>;
 }
 
 // ---------------------------------------------------------------------------
@@ -710,6 +720,38 @@ pub fn move_card(
         )),
         source => client.move_to_sprint(cache, source, item, target),
     }
+}
+
+/// Makes a card titled `title` in `sprint` and, with `status` (a status
+/// column and label of `board`, the board the sprint's cards are on), sets
+/// its status; answers the new card's id. The status is a second write, so
+/// a card whose status was refused still exists, and the error says so.
+pub fn create_card(
+    client: &(impl SprintTracker + ?Sized),
+    cache: &Cache,
+    source: &SprintSource,
+    sprint: Option<&Sprint>,
+    title: &str,
+    board: &str,
+    status: Option<(&str, &str)>,
+) -> Result<String, TrackerError> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err(TrackerError::Api("A card needs a title.".into()));
+    }
+    // A whole board's one "sprint" is no sprint of the tracker's.
+    let sprint = sprint.filter(|s| s.id != WHOLE_BOARD);
+    let id = client.create_card(cache, source, sprint, title)?;
+    if let Some((column, label)) = status {
+        client
+            .set_status(board, &id, column, label)
+            .map_err(|error| {
+                TrackerError::Api(format!(
+                    "The card was made, but not moved to {label}: {error}"
+                ))
+            })?;
+    }
+    Ok(id)
 }
 
 /// What the Sprint board shows.

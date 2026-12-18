@@ -205,6 +205,28 @@ impl SprintTracker for GitHubProjects {
         let (project, field) = source_of(source)?;
         self.set_iteration(project, item, field, target.map(|s| s.id.as_str()))
     }
+
+    /// A draft issue in the project, in the iteration.
+    fn create_card(
+        &self,
+        _cache: &Cache,
+        source: &SprintSource,
+        sprint: Option<&Sprint>,
+        title: &str,
+    ) -> Result<String, TrackerError> {
+        let (project, field) = match source {
+            SprintSource::WholeBoard { board, .. } => (board.as_str(), None),
+            source => {
+                let (project, field) = source_of(source)?;
+                (project, Some(field))
+            }
+        };
+        let id = self.add_draft(project, title)?;
+        if let (Some(field), Some(sprint)) = (field, sprint) {
+            self.set_iteration(project, &id, field, Some(&sprint.id))?;
+        }
+        Ok(id)
+    }
 }
 
 #[cfg(test)]
@@ -339,5 +361,48 @@ mod tests {
             None
         )
         .is_err());
+    }
+
+    #[test]
+    fn a_new_card_is_a_draft_in_the_iteration_or_the_whole_board() {
+        let draft =
+            json!({ "data": { "addProjectV2DraftIssue": { "projectItem": { "id": "PVTI_9" } } } });
+        let (client, script) = client(vec![draft.clone(), json!({ "data": {} }), draft]);
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::new(dir.path(), Provider::GitHub);
+        let source = SprintSource::GitHubIterations {
+            project: "PVT_1".into(),
+            field: "PVTIF_sprint".into(),
+        };
+        let today = chrono::Local::now().date_naive();
+        let sprint = sprint_of_iteration(
+            &json!({ "id": "it14", "title": "Sprint 14" }),
+            "PVT_1",
+            false,
+            today,
+        );
+        assert_eq!(
+            client
+                .create_card(&cache, &source, Some(&sprint), "Fix login")
+                .unwrap(),
+            "PVTI_9"
+        );
+        let whole = SprintSource::WholeBoard {
+            provider: Provider::GitHub,
+            board: "PVT_1".into(),
+        };
+        client
+            .create_card(&cache, &whole, None, "Dark mode")
+            .unwrap();
+        let sent = script.sent.lock().unwrap();
+        assert_eq!(
+            sent[0]["variables"]["input"],
+            json!({ "projectId": "PVT_1", "title": "Fix login" })
+        );
+        assert_eq!(
+            sent[1]["variables"]["input"]["value"],
+            json!({ "iterationId": "it14" })
+        );
+        assert_eq!(sent.len(), 3, "a whole board sets no iteration");
     }
 }

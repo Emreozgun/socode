@@ -891,3 +891,42 @@ fn a_linear_team_shows_its_cycle_like_any_sprint(cx: &mut TestAppContext) {
         assert!(visual.debug_bounds(selector).is_some(), "{selector}");
     }
 }
+
+#[gpui::test]
+fn plus_on_a_lane_opens_a_title_field_that_makes_the_card(cx: &mut TestAppContext) {
+    let seeded = seed();
+    let (window, mut visual) = open(cx);
+    show(window, &mut visual, &seeded, Some(seeded.project_dir()));
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("sprint-new-card").is_none());
+    click(&mut visual, "sprint-lane-add-0");
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("sprint-new-card").is_some());
+    window
+        .update(&mut visual, |board, _, _| {
+            assert_eq!(board.adding.as_deref(), Some("To do"))
+        })
+        .unwrap();
+    // Escape takes the field away.
+    visual.simulate_keystrokes("escape");
+    window
+        .update(&mut visual, |board, _, _| assert!(board.adding.is_none()))
+        .unwrap();
+    // Offline (tests never sign in), the tracker refuses and says why.
+    click(&mut visual, "sprint-lane-add-0");
+    visual.simulate_input("Fix the build");
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    window
+        .update(&mut visual, |board, _, _| {
+            assert!(!board.creating);
+            let toast = board.toast.as_ref().expect("a note why").text.clone();
+            assert!(toast.starts_with("The card was not made."), "{toast}");
+            assert_eq!(
+                board.adding.as_deref(),
+                Some("To do"),
+                "the title stays to retry"
+            );
+        })
+        .unwrap();
+}

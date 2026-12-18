@@ -175,6 +175,44 @@ impl Jira {
         .map(drop)
     }
 
+    /// Makes an issue titled `title` in board `board`'s project, of the
+    /// project's Task type (else Story, else its first standard type);
+    /// answers its key.
+    pub fn create_issue(&self, board: &str, title: &str) -> Result<String, TrackerError> {
+        let about = self.get(&format!("/rest/agile/1.0/board/{}", encode(board)))?;
+        let project = opt_text(&about, "/location/projectKey").ok_or_else(|| {
+            TrackerError::Api("The board belongs to no single project to add issues to.".into())
+        })?;
+        let types = self.get(&format!(
+            "/rest/api/3/issue/createmeta/{}/issuetypes",
+            encode(&project)
+        ))?;
+        let types: Vec<Value> = list(types.get("issueTypes").or(types.get("values")))
+            .into_iter()
+            .filter(|t| t.get("subtask").and_then(Value::as_bool) != Some(true))
+            .collect();
+        let pick = |name: &str| {
+            types
+                .iter()
+                .find(|t| text(t, "name").eq_ignore_ascii_case(name))
+        };
+        let kind = pick("Task")
+            .or_else(|| pick("Story"))
+            .or(types.first())
+            .ok_or_else(|| TrackerError::Api("The project has no issue type to use.".into()))?;
+        let answer = self.call(
+            "POST",
+            "/rest/api/3/issue",
+            Some(json!({ "fields": {
+                "project": { "key": project },
+                "summary": title,
+                "issuetype": { "id": text(kind, "id") },
+            } })),
+        )?;
+        opt_text(&answer, "key")
+            .ok_or_else(|| TrackerError::Api("Jira did not make the issue.".into()))
+    }
+
     /// Moves `keys` into sprint `sprint` (`None`: the backlog).
     pub fn move_issues(&self, keys: &[&str], sprint: Option<&str>) -> Result<(), TrackerError> {
         let path = match sprint {

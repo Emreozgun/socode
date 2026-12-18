@@ -183,6 +183,21 @@ impl SprintTracker for Jira {
     ) -> Result<(), TrackerError> {
         self.move_issues(&[item], target.map(|s| s.id.as_str()))
     }
+
+    /// An issue of the board's project, in the sprint.
+    fn create_card(
+        &self,
+        _cache: &Cache,
+        source: &SprintSource,
+        sprint: Option<&Sprint>,
+        title: &str,
+    ) -> Result<String, TrackerError> {
+        let key = self.create_issue(board_of(source)?, title)?;
+        if let Some(sprint) = sprint {
+            self.move_issues(&[&key], Some(&sprint.id))?;
+        }
+        Ok(key)
+    }
 }
 
 #[cfg(test)]
@@ -266,5 +281,41 @@ mod tests {
             (last.0.as_str(), last.2.clone().unwrap()),
             ("POST", json!({ "issues": ["ENG-3"] }))
         );
+    }
+
+    #[test]
+    fn a_new_card_is_a_task_of_the_board_s_project_in_the_sprint() {
+        let (client, script) = client();
+        script.answer(
+            "/rest/agile/1.0/board/7",
+            json!({ "location": { "projectKey": "ENG" } }),
+        );
+        script.answer(
+            "/rest/api/3/issue/createmeta/ENG/issuetypes",
+            json!({ "issueTypes": [
+                { "id": "5", "name": "Sub-task", "subtask": true },
+                { "id": "10", "name": "Story", "subtask": false },
+                { "id": "11", "name": "Task", "subtask": false } ] }),
+        );
+        script.answer("/rest/api/3/issue", json!({ "key": "ENG-50" }));
+        script.answer("/rest/agile/1.0/sprint/14/issue", Value::Null);
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::new(dir.path(), Provider::Jira);
+        let source = SprintSource::JiraBoard { board: "7".into() };
+        let sprint = sprint_of(
+            &json!({ "id": 14, "name": "ENG Sprint 14", "state": "active" }),
+            "7",
+            Local::now().date_naive(),
+        );
+        let key = client
+            .create_card(&cache, &source, Some(&sprint), "Fix login")
+            .unwrap();
+        assert_eq!(key, "ENG-50");
+        let sent = script.sent.lock().unwrap();
+        assert_eq!(
+            sent[2].2.clone().unwrap(),
+            json!({ "fields": { "project": { "key": "ENG" }, "summary": "Fix login", "issuetype": { "id": "11" } } })
+        );
+        assert_eq!(sent[3].2.clone().unwrap(), json!({ "issues": ["ENG-50"] }));
     }
 }

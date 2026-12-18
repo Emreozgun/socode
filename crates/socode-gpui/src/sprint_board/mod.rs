@@ -109,6 +109,8 @@ pub(super) struct Toast {
 pub(super) struct Inputs {
     pub search: gpui::Entity<Input>,
     pub board_query: gpui::Entity<Input>,
+    /// A new card's title, in the lane it is added to.
+    pub new_card: gpui::Entity<Input>,
 }
 
 /// How to put things back when monday.com refuses an edit.
@@ -163,6 +165,10 @@ pub(crate) struct SprintBoardView {
     prefs: SprintPrefs,
     /// The tracker the board comes from.
     provider: Provider,
+    /// The lane (its title) a card is being added to, and whether the
+    /// tracker is making it.
+    pub(super) adding: Option<String>,
+    pub(super) creating: bool,
     /// The project's binding, or one made from the picked board.
     binding: Option<TrackerBinding>,
     /// The binding comes from the project's settings file.
@@ -246,6 +252,7 @@ impl SprintBoardView {
         let inputs = Inputs {
             search: field("Search cards", "Search cards or IDs…", 12., cx),
             board_query: field("Find board", "Find a board…", 13., cx),
+            new_card: field("New card", "Card title, then ↩", 13., cx),
         };
         let subscriptions = vec![
             cx.subscribe(&inputs.search, |this, input, _: &input::Changed, cx| {
@@ -254,6 +261,9 @@ impl SprintBoardView {
             }),
             cx.subscribe(&inputs.board_query, |_, _, _: &input::Changed, cx| {
                 cx.notify()
+            }),
+            cx.subscribe(&inputs.new_card, |this, _, _: &input::Submitted, cx| {
+                this.create_card(cx)
             }),
         ];
         let poll = cx.spawn(async move |this, cx| {
@@ -277,6 +287,8 @@ impl SprintBoardView {
             project: None,
             prefs,
             provider: FALLBACK_PROVIDER,
+            adding: None,
+            creating: false,
             binding: None,
             bound: false,
             resolved: false,
@@ -917,6 +929,80 @@ impl SprintBoardView {
         cx.notify();
     }
 
+    /// "+" on lane `lane`: a title field at the lane's top.
+    pub(super) fn start_adding(
+        &mut self,
+        lane: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.data.is_none() {
+            return;
+        }
+        self.adding = Some(lane);
+        self.inputs
+            .new_card
+            .update(cx, |input, cx| input.set_text(String::new(), cx));
+        window.focus(&self.inputs.new_card.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// Makes the typed card in the sprint on screen, with the lane's status
+    /// (the "No status" lane sets none), then reads the board again.
+    pub(super) fn create_card(&mut self, cx: &mut Context<Self>) {
+        let title = self.inputs.new_card.read(cx).content.trim().to_owned();
+        let (Some(lane), Some(data), Some(dir)) = (
+            self.adding.clone(),
+            self.data.as_ref(),
+            self.data_dir.clone(),
+        ) else {
+            return;
+        };
+        if title.is_empty() || self.creating {
+            return;
+        }
+        let label = (data.board.lanes.iter())
+            .find(|l| l.title() == lane)
+            .and_then(|l| l.label.clone());
+        let column = data.board.status_column.clone();
+        let source = data.source.clone();
+        let sprint = data.board.sprint.clone();
+        let board = data.board.board_id.clone();
+        let (provider, project) = (self.provider, self.project.clone());
+        self.creating = true;
+        let work = cx.background_executor().spawn(async move {
+            let client = live_client(provider, project.as_deref())?;
+            let status = column.as_deref().zip(label.as_deref());
+            sprint::create_card(
+                client.as_ref(),
+                &Cache::new(&dir, provider),
+                &source,
+                sprint.as_ref(),
+                &title,
+                &board,
+                status,
+            )
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.creating = false;
+                match result {
+                    Ok(_) => {
+                        this.inputs
+                            .new_card
+                            .update(cx, |input, cx| input.set_text(String::new(), cx));
+                        this.reload(true, cx);
+                    }
+                    Err(error) => this.toast(format!("The card was not made. {error}"), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub(super) fn undo(&mut self, undo: Undo) {
         let Some(data) = self.data.as_mut() else {
             return;
@@ -971,6 +1057,12 @@ impl SprintBoardView {
     /// Escape: closes the open menu, else leaves the search (clearing it),
     /// else closes the drawer, else drops the selection.
     fn on_clear(&mut self, _: &Clear, window: &mut Window, cx: &mut Context<Self>) {
+        // A card being added first: its field goes away.
+        if self.adding.take().is_some() {
+            window.focus(&self.focus, cx);
+            cx.notify();
+            return;
+        }
         let searching = self.inputs.search.focus_handle(cx).is_focused(window);
         // The drawer's own menu first.
         if let Some(detail) = self.detail.as_ref()
@@ -1202,6 +1294,24 @@ pub(crate) fn provider_labels(provider: Provider) -> ProviderLabels {
             open_card: "Open in Jira",
         },
     }
+}
+
+/// The cards of the sprint `project` works from (its open sprint, or the
+/// whole board), for `@` mentions; `None` when the project binds no tracker
+/// board or it could not be read. Fresh cache answers without a request.
+pub(crate) fn mention_cards(
+    data_dir: &std::path::Path,
+    project: &std::path::Path,
+) -> Option<(Provider, Vec<Card>)> {
+    let (_, config) = writeback::find_config(project)?;
+    let (provider, binding) = config.into_binding()?;
+    if binding.board.is_empty() {
+        return None;
+    }
+    let client = live_client(provider, Some(project)).unwrap_or_else(|_| cached_client(provider));
+    let cache = Cache::new(data_dir, provider);
+    let view = sprint::load(client.as_ref(), &cache, &binding, None, false, today()).ok()??;
+    Some((provider, view.board.cards().cloned().collect()))
 }
 
 /// A client that never goes online: every read falls back to the cache.

@@ -514,6 +514,48 @@ impl SprintTracker for Monday {
             }
         }
     }
+
+    /// On the Tasks board, linked to the sprint (dev boards), or on the
+    /// sprint's board, in its landing group (one board per sprint).
+    fn create_card(
+        &self,
+        cache: &Cache,
+        source: &SprintSource,
+        sprint: Option<&Sprint>,
+        title: &str,
+    ) -> Result<String, TrackerError> {
+        match source {
+            SprintSource::LinearCycles { .. }
+            | SprintSource::GitHubIterations { .. }
+            | SprintSource::JiraBoard { .. }
+            | SprintSource::WholeBoard { .. } => Err(not_monday()),
+            SprintSource::DevBoards {
+                tasks_board,
+                sprint_column,
+                ..
+            } => {
+                let id = self.create_item(tasks_board, None, title, &serde_json::json!({}))?;
+                if let Some(sprint) = sprint {
+                    self.set_relation(tasks_board, &id, sprint_column, &[sprint.id.clone()])?;
+                }
+                Ok(id)
+            }
+            SprintSource::BoardPerSprint { backlog_board, .. } => {
+                let (board, name) = match sprint {
+                    Some(sprint) => (sprint.board_id.as_str(), Some(sprint.name.as_str())),
+                    None => (
+                        backlog_board.as_deref().ok_or_else(|| {
+                            TrackerError::Api("Choose a backlog board first.".into())
+                        })?,
+                        None,
+                    ),
+                };
+                let schema = board_schema(self, cache, board)?;
+                let group = landing_group(&schema, name).map(|g| g.id.clone());
+                self.create_item(board, group.as_deref(), title, &serde_json::json!({}))
+            }
+        }
+    }
 }
 #[cfg(test)]
 mod tests {
@@ -856,5 +898,41 @@ mod tests {
             sent[2]["variables"],
             json!({ "board": "ready", "group": "topics", "item": "1" })
         );
+    }
+
+    #[test]
+    fn a_new_card_lands_on_the_tasks_board_linked_to_the_sprint() {
+        let script = Script {
+            answers: Arc::new(Mutex::new(vec![
+                json!({ "data": { "create_item": { "id": "77" } } }),
+                json!({ "data": { "change_column_value": { "id": "77" } } }),
+            ])),
+            ..Default::default()
+        };
+        let client = Monday::with_transport("tok".into(), Box::new(script.clone()));
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::new(dir.path(), Provider::Monday);
+        let source = SprintSource::DevBoards {
+            sprints_board: "sprints".into(),
+            tasks_board: "tasks".into(),
+            sprint_column: "task_sprint".into(),
+        };
+        let sprint = crate::integrations::sprint::Sprint {
+            id: "s1".into(),
+            name: "Sprint 1".into(),
+            board_id: "sprints".into(),
+            number: Some(1),
+            start: None,
+            end: None,
+            state: SprintState::Active,
+            goal: None,
+        };
+        let id = client
+            .create_card(&cache, &source, Some(&sprint), "Fix login")
+            .unwrap();
+        assert_eq!(id, "77");
+        let sent = script.sent.lock().unwrap();
+        assert_eq!(sent[0]["variables"]["board"], "tasks");
+        assert_eq!(sent[1]["variables"]["column"], "task_sprint");
     }
 }
