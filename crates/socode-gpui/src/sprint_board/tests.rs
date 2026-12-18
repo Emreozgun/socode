@@ -765,3 +765,129 @@ fn lanes_reorder_hide_and_reset_and_the_order_is_saved(cx: &mut TestAppContext) 
         })
         .unwrap();
 }
+
+/// A project bound to a Linear team whose issues, cycles and account are
+/// cached: cycle 14 runs now.
+fn seed_linear() -> Seeded {
+    use socode_core::integrations::linear::{COLUMNS, CYCLE_COLUMN};
+    let data = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let cache = Cache::new(data.path(), Provider::Linear);
+    cache
+        .save_account(&Account {
+            id: "u1".into(),
+            name: "Ada Lovelace".into(),
+            slug: "acme".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let mut schema = schema("t1", "Engineering");
+    schema.columns = (COLUMNS.iter())
+        .map(|(id, title, kind)| column(id, title, kind))
+        .chain([column(CYCLE_COLUMN, "Cycle", "board_relation")])
+        .collect();
+    schema.statuses = vec![(
+        "status".into(),
+        vec![
+            option("Todo", "#e2e2e2", false),
+            option("In Progress", "#f2c94c", false),
+            option("Done", "#5e6ad2", true),
+        ],
+    )];
+    schema.status_order = vec!["status".into()];
+    schema.url = Some("https://linear.app/acme/team/ENG/active".into());
+    let issue = |id: &str, title: &str, status: &str, cycle: Option<&str>| WorkItem {
+        provider: Provider::Linear,
+        id: id.into(),
+        board_id: "t1".into(),
+        title: title.into(),
+        url: format!("https://linear.app/acme/issue/{id}"),
+        group: None,
+        statuses: vec![StatusCell {
+            column: "status".into(),
+            label: status.into(),
+            color: None,
+        }],
+        people: vec![PeopleCell {
+            column: "assignee".into(),
+            people: vec!["u1".into()],
+            names: vec!["Ada Lovelace".into()],
+        }],
+        updated_at: None,
+        cells: (cycle.into_iter())
+            .map(|cycle| Cell {
+                column: CYCLE_COLUMN.into(),
+                kind: "board_relation".into(),
+                text: "Cycle 14".into(),
+                ids: vec![cycle.into()],
+            })
+            .chain([Cell {
+                column: "estimate".into(),
+                kind: "numbers".into(),
+                text: "3".into(),
+                ids: vec![],
+            }])
+            .collect(),
+    };
+    cache
+        .save_board(&BoardSnapshot {
+            schema,
+            items: vec![
+                issue("ENG-1", "Fix login redirect", "Todo", Some("c14")),
+                issue("ENG-2", "Export CSV", "In Progress", Some("c14")),
+                issue("ENG-3", "Dark mode", "Todo", None),
+            ],
+            fetched_at: 1,
+            truncated: false,
+        })
+        .unwrap();
+    let today = super::today();
+    let at = |d: NaiveDate| format!("{}T12:00:00Z", d.format("%Y-%m-%d"));
+    cache
+        .save_json(
+            "cycles-t1",
+            &serde_json::json!({ "fetched_at": 1, "cycles": [
+                { "id": "c14", "number": 14, "name": null,
+                  "startsAt": at(today - Duration::days(3)), "endsAt": at(today + Duration::days(10)),
+                  "completedAt": null, "isActive": true }
+            ] }),
+        )
+        .unwrap();
+    let settings = project.path().join(".socode");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(
+        settings.join("integrations.json"),
+        r#"{"linear":{"board":"t1","boardName":"Engineering"}}"#,
+    )
+    .unwrap();
+    Seeded { data, project }
+}
+
+#[gpui::test]
+fn a_linear_team_shows_its_cycle_like_any_sprint(cx: &mut TestAppContext) {
+    let seeded = seed_linear();
+    let (window, mut visual) = open(cx);
+    show(window, &mut visual, &seeded, Some(seeded.project_dir()));
+    window
+        .update(&mut visual, |board, _, _| {
+            assert_eq!(board.provider, Provider::Linear);
+            assert!(board.bound);
+            let data = board.data.as_ref().expect("the cached cycle");
+            assert_eq!(data.board.sprint.as_ref().unwrap().name, "Cycle 14");
+            let lanes: Vec<&str> = data.board.lanes.iter().map(|l| l.title()).collect();
+            assert_eq!(lanes, ["Todo", "In Progress", "Done", "No status"]);
+            let cards: Vec<&str> = data.board.cards().map(|c| c.id.as_str()).collect();
+            assert_eq!(cards, ["ENG-1", "ENG-2"]);
+            assert_eq!(data.board.summary.points_total, 6.);
+            assert_eq!(
+                board.board_url().as_deref(),
+                Some("https://linear.app/acme/team/ENG/active")
+            );
+            assert_eq!(board.me(), Some("u1"));
+        })
+        .unwrap();
+    visual.refresh().unwrap();
+    for selector in ["sprint-board", "sprint-offline", "sprint-card-ENG-1"] {
+        assert!(visual.debug_bounds(selector).is_some(), "{selector}");
+    }
+}

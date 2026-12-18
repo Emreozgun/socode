@@ -1156,6 +1156,36 @@ struct Loaded {
 /// board picker's and a note's boards (monday.com, the only one so far).
 pub(crate) const FALLBACK_PROVIDER: Provider = Provider::Monday;
 
+/// The icon of `provider`'s brand.
+pub(crate) fn provider_icon(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Monday => "inbox-monday",
+        Provider::Linear => "inbox-linear",
+    }
+}
+
+/// Button labels that name the tracker (tooltips take static text).
+pub(crate) struct ProviderLabels {
+    pub refresh: &'static str,
+    pub open_board: &'static str,
+    pub open_card: &'static str,
+}
+
+pub(crate) fn provider_labels(provider: Provider) -> ProviderLabels {
+    match provider {
+        Provider::Monday => ProviderLabels {
+            refresh: "Refresh from monday.com (⌘R)",
+            open_board: "Open the board in monday.com",
+            open_card: "Open in monday.com",
+        },
+        Provider::Linear => ProviderLabels {
+            refresh: "Refresh from Linear (⌘R)",
+            open_board: "Open the team in Linear",
+            open_card: "Open in Linear",
+        },
+    }
+}
+
 /// A client that never goes online: every read falls back to the cache.
 pub(super) fn cached_client(provider: Provider) -> Box<dyn SprintTracker> {
     integrations::offline(provider)

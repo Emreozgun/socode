@@ -69,20 +69,10 @@ fn unsupported(message: &str) -> bool {
     .any(|needle| message.contains(needle))
 }
 
-/// Sends one GraphQL request: `(http status, json body)`.
-pub trait Transport: Send + Sync {
-    fn post(&self, token: &str, body: &Value) -> Result<(u16, Value), String>;
-}
+use super::Offline;
+pub use super::Transport;
 
 struct Http(ureq::Agent);
-
-struct Offline;
-
-impl Transport for Offline {
-    fn post(&self, _: &str, _: &Value) -> Result<(u16, Value), String> {
-        Err("offline".into())
-    }
-}
 
 impl Transport for Http {
     fn post(&self, token: &str, body: &Value) -> Result<(u16, Value), String> {

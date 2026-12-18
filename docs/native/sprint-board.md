@@ -29,6 +29,39 @@ one is bound, `tracker` names the one in use
 have no `tracker` and keep working. Tokens stay per person in the
 credential store, one per provider.
 
+## Linear
+
+A Linear team is the board (`integrations/linear/`): its workflow states
+are the lanes (backlog, unstarted, started, completed, in Linear's order),
+its cycles the sprints and its issues the cards, named by their identifier
+(`ENG-123`, which every call takes in place of the issue's id). Issues
+become items with the columns a monday board would have (Status, Priority,
+Assignee, Estimate, Due date, Labels, Project, Sub-issues and the Cycle
+link), so the roles, lanes and summary work unchanged.
+
+- **Board.** One fetch of the team's issues (open ones, and those done in
+  the last 120 days; canceled ones are left out) serves every cycle and
+  the backlog, through the shared cache. The cycles are cached beside it
+  (`cycles-<team>.json`), so the board opens offline too.
+- **Sprints.** `SprintSource::LinearCycles { team }`, found without asking
+  for any project bound to Linear. A cycle is Completed when Linear
+  completed it, Active when Linear says it runs, else by its dates; its
+  description is the goal. Cycles that ended more than 180 days ago are
+  left out.
+- **Edits.** A status is the team's state of that name, the priority one of
+  Linear's five, the assignee one person (the first picked), the estimate
+  whole points, the due date a day. Moving a card sets its cycle; the
+  backlog is the team's issues in no cycle.
+- **Branches.** A card's branch is `eng-123-fix-login`, or the Start
+  dialog's `<name>/#ENG-123`; both lead pull request write-back to the
+  issue, in projects bound to Linear (`Provider::is_item_id`).
+- **Sign-in.** The personal API key the Inbox's Linear uses; connecting
+  there (or SOCode finding a key it saved before) saves it for the board
+  too.
+
+Binding a project to a team is done in `.socode/integrations.json` for now:
+`{"linear": {"board": "<team id>", "boardName": "Engineering"}}`.
+
 ## Sprint sources (monday.com)
 
 Teams keep sprints on monday.com in one of two shapes. SOCode supports both

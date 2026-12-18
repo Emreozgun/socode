@@ -336,7 +336,7 @@ impl CardDetail {
                         }
                         this.data = Some(data);
                     }
-                    Err(error) => this.error = Some(detail_error(&error)),
+                    Err(error) => this.error = Some(detail_error(this.provider, &error)),
                 }
                 cx.notify();
             });
@@ -824,11 +824,12 @@ fn read_board(
     })
 }
 
-fn detail_error(error: &TrackerError) -> String {
+fn detail_error(provider: Provider, error: &TrackerError) -> String {
     match error {
-        TrackerError::NotConnected => {
-            "Connect monday.com to see the description, subitems and updates.".into()
-        }
+        TrackerError::NotConnected => format!(
+            "Connect {} to see the description, subitems and updates.",
+            provider.label()
+        ),
         other => other.to_string(),
     }
 }
@@ -893,7 +894,13 @@ impl gpui::Render for CardDetail {
             .flex_col()
             .overflow_hidden()
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(toolbar(&self.item, card.as_ref(), self.fill, cx))
+            .child(toolbar(
+                self.provider,
+                &self.item,
+                card.as_ref(),
+                self.fill,
+                cx,
+            ))
             .child(body)
             .children(self.menu_view(cx));
         if cx.reduce_motion() || self.fill {
@@ -938,6 +945,7 @@ fn note_line(note: String, cx: &mut Context<CardDetail>) -> AnyElement {
 /// A filling sheet goes back to its host's list from the left; a floating
 /// one closes from the right.
 fn toolbar(
+    provider: Provider,
     item: &str,
     card: Option<&Card>,
     fill: bool,
@@ -984,9 +992,13 @@ fn toolbar(
                     }),
             )
             .child(
-                icon_button("sprint-detail-open", "Open in monday.com", "external-link")
-                    .size(px(28.))
-                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                icon_button(
+                    "sprint-detail-open",
+                    super::provider_labels(provider).open_card,
+                    "external-link",
+                )
+                .size(px(28.))
+                .on_click(move |_, _, cx| cx.open_url(&url)),
             )
         })
         .when(!fill, |d| {

@@ -20,6 +20,9 @@ pub struct ProjectIntegrations {
     pub tracker: Option<Provider>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monday: Option<TrackerBinding>,
+    /// A Linear team (`board` is the team's id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linear: Option<TrackerBinding>,
 }
 
 /// The board (and sprint source) a project works from in one provider.
@@ -120,6 +123,7 @@ impl ProjectIntegrations {
         let provider = self.provider()?;
         let binding = match provider {
             Provider::Monday => self.monday,
+            Provider::Linear => self.linear,
         };
         binding.map(|binding| (provider, binding))
     }
@@ -138,12 +142,14 @@ impl ProjectIntegrations {
     pub fn binding_of(&self, provider: Provider) -> Option<&TrackerBinding> {
         match provider {
             Provider::Monday => self.monday.as_ref(),
+            Provider::Linear => self.linear.as_ref(),
         }
     }
 
     pub fn binding_of_mut(&mut self, provider: Provider) -> &mut Option<TrackerBinding> {
         match provider {
             Provider::Monday => &mut self.monday,
+            Provider::Linear => &mut self.linear,
         }
     }
 

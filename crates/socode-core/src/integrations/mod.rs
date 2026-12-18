@@ -10,6 +10,7 @@
 pub mod branch;
 pub mod cache;
 pub mod config;
+pub mod linear;
 pub mod monday;
 pub mod roles;
 pub mod sprint;
@@ -28,20 +29,23 @@ pub use roles::{BoardRoles, Role};
 #[serde(rename_all = "kebab-case")]
 pub enum Provider {
     Monday,
+    Linear,
 }
 
 impl Provider {
-    pub const ALL: [Provider; 1] = [Provider::Monday];
+    pub const ALL: [Provider; 2] = [Provider::Monday, Provider::Linear];
 
     pub fn id(self) -> &'static str {
         match self {
             Provider::Monday => "monday",
+            Provider::Linear => "linear",
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
             Provider::Monday => "monday.com",
+            Provider::Linear => "Linear",
         }
     }
 
@@ -49,13 +53,26 @@ impl Provider {
     pub fn token_help_url(self) -> &'static str {
         match self {
             Provider::Monday => "https://developer.monday.com/api-reference/docs/authentication",
+            Provider::Linear => "https://linear.app/settings/account/security",
         }
     }
 
-    /// What a branch for one of its items starts with ([`WorkItem::branch_name`]).
-    pub fn branch_prefix(self) -> &'static str {
+    /// What a branch for one of its items starts with
+    /// ([`WorkItem::branch_name`]); none where the item's own id says it
+    /// (`ENG-123`).
+    pub fn branch_prefix(self) -> Option<&'static str> {
         match self {
-            Provider::Monday => "mon",
+            Provider::Monday => Some("mon"),
+            Provider::Linear => None,
+        }
+    }
+
+    /// Whether `id` can be one of its items' ids: monday's are numbers,
+    /// Linear's identifiers (`ENG-123`).
+    pub fn is_item_id(self, id: &str) -> bool {
+        match self {
+            Provider::Monday => !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()),
+            Provider::Linear => is_identifier(id),
         }
     }
 
@@ -66,6 +83,9 @@ impl Provider {
         }
         match self {
             Provider::Monday => Some(format!("https://{slug}.monday.com/boards/{board}")),
+            // A team's address takes its key, not its id: boards carry it
+            // (`BoardSchema::url`).
+            Provider::Linear => None,
         }
     }
 
@@ -394,13 +414,28 @@ impl WorkItem {
             }
         }
         let slug = slug.trim_matches('-');
-        let prefix = self.provider.branch_prefix();
+        let id = match self.provider.branch_prefix() {
+            Some(prefix) => format!("{prefix}-{}", self.id),
+            None => self.id.to_ascii_lowercase(),
+        };
         if slug.is_empty() {
-            format!("{prefix}-{}", self.id)
+            id
         } else {
-            format!("{prefix}-{}-{slug}", self.id)
+            format!("{id}-{slug}")
         }
     }
+}
+
+/// A team-keyed identifier: `ENG-123` (a key of letters and digits that
+/// starts with a letter, a dash, a number).
+pub fn is_identifier(id: &str) -> bool {
+    let Some((key, number)) = id.split_once('-') else {
+        return false;
+    };
+    key.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+        && key.chars().all(|c| c.is_ascii_alphanumeric())
+        && !number.is_empty()
+        && number.chars().all(|c| c.is_ascii_digit())
 }
 
 /// The ASCII letter a dotted, cedilla or breve letter stands for.
@@ -581,6 +616,26 @@ impl fmt::Display for TrackerError {
 
 impl std::error::Error for TrackerError {}
 
+/// Sends one GraphQL request with a token: `(http status, json body)`.
+/// Tests answer with a script instead of the network.
+pub trait Transport: Send + Sync {
+    fn post(
+        &self,
+        token: &str,
+        body: &serde_json::Value,
+    ) -> Result<(u16, serde_json::Value), String>;
+}
+
+/// A transport that never reaches the network: reads fall back to the
+/// cache, writes fail.
+pub(crate) struct Offline;
+
+impl Transport for Offline {
+    fn post(&self, _: &str, _: &serde_json::Value) -> Result<(u16, serde_json::Value), String> {
+        Err("offline".into())
+    }
+}
+
 /// What a provider cannot do, as an error.
 pub fn unsupported(provider: Provider, what: &str) -> TrackerError {
     TrackerError::Api(format!("{} cannot {what}.", provider.label()))
@@ -712,6 +767,7 @@ pub fn connect_sprints(provider: Provider) -> Result<Box<dyn sprint::SprintTrack
         .ok_or(TrackerError::NotConnected)?;
     Ok(match provider {
         Provider::Monday => Box::new(monday::Monday::new(token)),
+        Provider::Linear => Box::new(linear::Linear::new(token)),
     })
 }
 
@@ -720,6 +776,7 @@ pub fn connect_sprints(provider: Provider) -> Result<Box<dyn sprint::SprintTrack
 pub fn offline(provider: Provider) -> Box<dyn sprint::SprintTracker> {
     match provider {
         Provider::Monday => Box::new(monday::Monday::offline()),
+        Provider::Linear => Box::new(linear::Linear::offline()),
     }
 }
 

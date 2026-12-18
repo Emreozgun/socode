@@ -49,6 +49,8 @@ pub enum SprintSource {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         backlog_board: Option<String>,
     },
+    /// Linear: a team's cycles; issues in no cycle are the backlog.
+    LinearCycles { team: String },
 }
 
 impl SprintSource {
@@ -58,6 +60,7 @@ impl SprintSource {
             SprintSource::DevBoards { .. } | SprintSource::BoardPerSprint { .. } => {
                 Provider::Monday
             }
+            SprintSource::LinearCycles { .. } => Provider::Linear,
         }
     }
 
@@ -75,6 +78,7 @@ impl SprintSource {
                 backlog_board,
                 ..
             } => boards.iter().any(|b| b == board) || backlog_board.as_deref() == Some(board),
+            SprintSource::LinearCycles { team } => team == board,
         }
     }
 
@@ -83,6 +87,7 @@ impl SprintSource {
         match self {
             SprintSource::DevBoards { tasks_board, .. } => Some(tasks_board),
             SprintSource::BoardPerSprint { backlog_board, .. } => backlog_board.as_deref(),
+            SprintSource::LinearCycles { team } => Some(team),
         }
     }
 }

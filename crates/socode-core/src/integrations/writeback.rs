@@ -1,5 +1,6 @@
 //! Telling the tracker about pull requests: when a branch named for an item
-//! (`mon-1234-…`, see [`super::WorkItem::branch_name`], or `…/#1234`, see
+//! (`mon-1234-…` or `eng-123-…`, see [`super::WorkItem::branch_name`], or
+//! `…/#1234` and `…/#ENG-123`, see
 //! [`super::branch::branch_name`]) opens a PR, its item
 //! gets a comment with the link and moves to "In review"; when it merges, to
 //! "Done". Each step is written once per PR, recorded in a ledger on disk.
@@ -57,17 +58,30 @@ pub enum Outcome {
     },
 }
 
-/// The monday item a branch was named for: `mon-1234-fix-login` → `1234`,
-/// `YCY/NewFeature/mssp/#1234` → `1234`.
+/// The item a branch was named for: `mon-1234-fix-login` → `1234`,
+/// `YCY/NewFeature/mssp/#1234` → `1234`, `…/#ENG-123` and
+/// `eng-123-fix-login` → `ENG-123`. Which tracker it belongs to is the
+/// project's ([`Provider::is_item_id`] checks it).
 pub fn linked_item(branch: &str) -> Option<String> {
     let last = branch.rsplit('/').next()?;
     if let Some(id) = last.strip_prefix('#') {
-        return (!id.is_empty() && id.chars().all(|c| c.is_ascii_digit())).then(|| id.to_owned());
+        if !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()) {
+            return Some(id.to_owned());
+        }
+        return super::is_identifier(id).then(|| id.to_ascii_uppercase());
     }
-    let rest = last.strip_prefix("mon-")?;
-    let id: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    let boundary = rest[id.len()..].chars().next();
-    (!id.is_empty() && matches!(boundary, None | Some('-'))).then_some(id)
+    if let Some(rest) = last.strip_prefix("mon-") {
+        let id: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        let boundary = rest[id.len()..].chars().next();
+        return (!id.is_empty() && matches!(boundary, None | Some('-'))).then_some(id);
+    }
+    // `eng-123-…`: a short team key, a number, then the end or a dash.
+    let (key, rest) = last.split_once('-')?;
+    let number: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    let boundary = rest[number.len()..].chars().next();
+    let id = format!("{key}-{number}");
+    (key.len() <= 7 && super::is_identifier(&id) && matches!(boundary, None | Some('-')))
+        .then(|| id.to_ascii_uppercase())
 }
 
 /// The settings file for `cwd`: its own, an enclosing folder's, or the main
@@ -145,7 +159,9 @@ pub fn on_pr(
     let Some(item) = linked_item(branch) else {
         return Ok(Outcome::NotLinked);
     };
-    let Some((provider, binding)) = find_config(cwd).and_then(|(_, config)| config.into_binding())
+    let Some((provider, binding)) = find_config(cwd)
+        .and_then(|(_, config)| config.into_binding())
+        .filter(|(provider, _)| provider.is_item_id(&item))
     else {
         return Ok(Outcome::NotLinked);
     };
@@ -284,7 +300,8 @@ mod tests {
         assert_eq!(linked_item("mon-1234").as_deref(), Some("1234"));
         assert_eq!(linked_item("me/mon-77-x").as_deref(), Some("77"));
         assert_eq!(linked_item("mon-12ab"), None);
-        assert_eq!(linked_item("monday-12"), None);
+        // Read as a Linear identifier, never as a monday item.
+        assert!(linked_item("monday-12").is_some_and(|id| !Provider::Monday.is_item_id(&id)));
         assert_eq!(linked_item("main"), None);
         assert_eq!(
             linked_item("YCY/NewFeature/mssp/#1234567890").as_deref(),
@@ -294,6 +311,21 @@ mod tests {
         assert_eq!(linked_item("a/#"), None);
         assert_eq!(linked_item("a/#12x"), None);
         assert_eq!(linked_item("a/#12/b"), None);
+        // Linear identifiers.
+        assert_eq!(
+            linked_item("me/eng-123-fix-login").as_deref(),
+            Some("ENG-123")
+        );
+        assert_eq!(linked_item("eng-123").as_deref(), Some("ENG-123"));
+        assert_eq!(
+            linked_item("YCY/Login/#ENG-123").as_deref(),
+            Some("ENG-123")
+        );
+        assert_eq!(linked_item("feature-login"), None);
+        assert_eq!(linked_item("eng-12x"), None);
+        assert_eq!(linked_item("refactoring-2-x"), None, "keys are short");
+        assert!(Provider::Linear.is_item_id("ENG-123") && !Provider::Linear.is_item_id("123"));
+        assert!(Provider::Monday.is_item_id("123") && !Provider::Monday.is_item_id("ENG-1"));
     }
 
     #[test]

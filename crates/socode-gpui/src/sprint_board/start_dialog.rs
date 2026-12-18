@@ -681,16 +681,16 @@ impl StartDialog {
 // ---------------------------------------------------------------------------
 // Drawing.
 
-fn caption(text: &'static str) -> gpui::Div {
+fn caption(text: impl Into<SharedString>) -> gpui::Div {
     div()
         .text_size(px(11.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(content(0.5))
-        .child(text)
+        .child(text.into())
 }
 
 /// A labelled block of the form.
-fn section(label: &'static str, body: impl IntoElement) -> AnyElement {
+fn section(label: impl Into<SharedString>, body: impl IntoElement) -> AnyElement {
     div()
         .flex()
         .flex_col()
@@ -1148,7 +1148,7 @@ impl StartDialog {
                 .child(div().flex_1().min_w_0().child(self.name.clone()));
             let append = self.checkbox(
                 "start-dialog-append-id",
-                format!("Append monday ID (#{})", self.seed.item_id),
+                format!("Append the card's ID (#{})", self.seed.item_id),
                 choices.append_id,
                 !self.busy,
                 cx,
@@ -1232,7 +1232,7 @@ impl StartDialog {
         let enabled = !self.busy;
         let c = &self.choices;
         section(
-            "On monday.com",
+            format!("On {}", self.seed.provider.label()),
             div()
                 .flex()
                 .flex_col()

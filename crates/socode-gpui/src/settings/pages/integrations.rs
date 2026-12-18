@@ -42,7 +42,8 @@ const BRANCH_PREFIX: &str = "monday-branch-prefix";
 /// The sprint source select's value for a binding.
 pub(in crate::settings) fn sprint_source_id(source: Option<&SprintSource>) -> &'static str {
     match source {
-        None => "auto",
+        // A Linear team's cycles are its only source.
+        None | Some(SprintSource::LinearCycles { .. }) => "auto",
         Some(SprintSource::DevBoards { .. }) => "dev",
         Some(SprintSource::BoardPerSprint { .. }) => "per-board",
     }
@@ -948,7 +949,7 @@ impl SettingsView {
                     vec![select],
                 ));
             }
-            None => {}
+            Some(SprintSource::LinearCycles { .. }) | None => {}
         }
         let detected = BoardRoles::detect(schema);
         let shared = draft.roles.get("*").cloned().unwrap_or_default();

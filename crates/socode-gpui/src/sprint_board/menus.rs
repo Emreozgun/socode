@@ -162,7 +162,7 @@ impl SprintBoardView {
             entries.push(Entry::Separator);
             entries.push(Entry::Item(Item {
                 glyph: Some("rotate-ccw"),
-                ..Item::new("reset", "Reset to monday's order")
+                ..Item::new("reset", "Reset to the board's order")
             }));
         }
         entries
@@ -213,7 +213,7 @@ impl SprintBoardView {
         if self.board_url().is_some() {
             entries.push(Entry::Item(Item {
                 glyph: Some("external-link"),
-                ..Item::new("open-monday", "Open in monday.com")
+                ..Item::new("open-monday", format!("Open in {}", self.provider.label()))
             }));
         }
         entries
@@ -322,7 +322,7 @@ impl SprintBoardView {
             }));
             entries.push(Entry::Item(Item {
                 glyph: Some("external-link"),
-                ..Item::new("open-monday", "Open in monday.com")
+                ..Item::new("open-monday", format!("Open in {}", self.provider.label()))
             }));
         }
         let in_board = self
