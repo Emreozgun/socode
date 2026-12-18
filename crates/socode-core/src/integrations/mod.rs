@@ -10,6 +10,7 @@
 pub mod branch;
 pub mod cache;
 pub mod config;
+pub mod github;
 pub mod linear;
 pub mod monday;
 pub mod roles;
@@ -33,15 +34,19 @@ pub enum Provider {
     #[default]
     Monday,
     Linear,
+    /// GitHub Projects, through the GitHub CLI.
+    #[serde(rename = "github")]
+    GitHub,
 }
 
 impl Provider {
-    pub const ALL: [Provider; 2] = [Provider::Monday, Provider::Linear];
+    pub const ALL: [Provider; 3] = [Provider::Monday, Provider::Linear, Provider::GitHub];
 
     pub fn id(self) -> &'static str {
         match self {
             Provider::Monday => "monday",
             Provider::Linear => "linear",
+            Provider::GitHub => "github",
         }
     }
 
@@ -49,6 +54,7 @@ impl Provider {
         match self {
             Provider::Monday => "monday.com",
             Provider::Linear => "Linear",
+            Provider::GitHub => "GitHub Projects",
         }
     }
 
@@ -57,6 +63,7 @@ impl Provider {
         match self {
             Provider::Monday => "https://developer.monday.com/api-reference/docs/authentication",
             Provider::Linear => "https://linear.app/settings/account/security",
+            Provider::GitHub => "https://cli.github.com/manual/gh_auth_refresh",
         }
     }
 
@@ -66,8 +73,14 @@ impl Provider {
     pub fn branch_prefix(self) -> Option<&'static str> {
         match self {
             Provider::Monday => Some("mon"),
-            Provider::Linear => None,
+            Provider::Linear | Provider::GitHub => None,
         }
+    }
+
+    /// Whether it signs in with a token SOCode keeps (GitHub signs in
+    /// through the GitHub CLI).
+    pub fn uses_token(self) -> bool {
+        !matches!(self, Provider::GitHub)
     }
 
     /// Whether `id` can be one of its items' ids: monday's are numbers,
@@ -76,6 +89,8 @@ impl Provider {
         match self {
             Provider::Monday => !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()),
             Provider::Linear => is_identifier(id),
+            // A merged pull request closes its issue on GitHub itself.
+            Provider::GitHub => false,
         }
     }
 
@@ -88,7 +103,7 @@ impl Provider {
             Provider::Monday => Some(format!("https://{slug}.monday.com/boards/{board}")),
             // A team's address takes its key, not its id: boards carry it
             // (`BoardSchema::url`).
-            Provider::Linear => None,
+            Provider::Linear | Provider::GitHub => None,
         }
     }
 
@@ -417,9 +432,14 @@ impl WorkItem {
             }
         }
         let slug = slug.trim_matches('-');
-        let id = match self.provider.branch_prefix() {
-            Some(prefix) => format!("{prefix}-{}", self.id),
-            None => self.id.to_ascii_lowercase(),
+        let id = match (self.provider, self.provider.branch_prefix()) {
+            // GitHub's own form: the issue's number, `12-fix-login`.
+            (Provider::GitHub, _) => match self.issue_number() {
+                Some(number) => number.to_string(),
+                None => "draft".into(),
+            },
+            (_, Some(prefix)) => format!("{prefix}-{}", self.id),
+            (_, None) => self.id.to_ascii_lowercase(),
         };
         if slug.is_empty() {
             id
@@ -765,12 +785,28 @@ pub fn connect(provider: Provider) -> Result<Box<dyn Tracker>, TrackerError> {
 
 /// [`connect`] for the Sprint board.
 pub fn connect_sprints(provider: Provider) -> Result<Box<dyn sprint::SprintTracker>, TrackerError> {
+    connect_sprints_in(provider, None)
+}
+
+/// [`connect_sprints`] for `project`, whose own GitHub account signs in
+/// to GitHub Projects (the CLI's active one without a project).
+pub fn connect_sprints_in(
+    provider: Provider,
+    project: Option<&std::path::Path>,
+) -> Result<Box<dyn sprint::SprintTracker>, TrackerError> {
+    if !provider.uses_token() {
+        return Ok(match provider {
+            Provider::GitHub => Box::new(github::GitHubProjects::new(project)),
+            _ => unreachable!("every other provider uses a token"),
+        });
+    }
     let token = token(provider)
         .map_err(TrackerError::Api)?
         .ok_or(TrackerError::NotConnected)?;
     Ok(match provider {
         Provider::Monday => Box::new(monday::Monday::new(token)),
         Provider::Linear => Box::new(linear::Linear::new(token)),
+        Provider::GitHub => Box::new(github::GitHubProjects::new(project)),
     })
 }
 
@@ -780,6 +816,7 @@ pub fn offline(provider: Provider) -> Box<dyn sprint::SprintTracker> {
     match provider {
         Provider::Monday => Box::new(monday::Monday::offline()),
         Provider::Linear => Box::new(linear::Linear::offline()),
+        Provider::GitHub => Box::new(github::GitHubProjects::offline()),
     }
 }
 

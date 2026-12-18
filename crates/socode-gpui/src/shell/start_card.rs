@@ -372,7 +372,10 @@ impl Shell {
             let writes =
                 plan.set_status.is_some() || plan.assign.is_some() || plan.update.is_some();
             if writes {
-                match crate::sprint_board::live_client(plan.provider) {
+                match crate::sprint_board::live_client(
+                    plan.provider,
+                    Some(Path::new(&launch.project)),
+                ) {
                     Err(error) => problems.push(format!(
                         "{} was not updated. {error}",
                         plan.provider.label()

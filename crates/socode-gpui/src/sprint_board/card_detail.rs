@@ -314,9 +314,10 @@ impl CardDetail {
     fn load_detail(&mut self, cx: &mut Context<Self>) {
         self.loading = true;
         let (provider, id) = (self.provider, self.item.clone());
-        let work = cx
-            .background_executor()
-            .spawn(async move { live_client(provider)?.item_detail(&id, UPDATES) });
+        let project = self.project.clone();
+        let work = cx.background_executor().spawn(async move {
+            live_client(provider, project.as_deref())?.item_detail(&id, UPDATES)
+        });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -487,8 +488,9 @@ impl CardDetail {
         let status = self.facts.priority_is_status;
         let written = new.clone();
         let provider = self.provider;
+        let project = self.project.clone();
         let work = cx.background_executor().spawn(async move {
-            let client = live_client(provider)?;
+            let client = live_client(provider, project.as_deref())?;
             let (board, item) = (&written.board_id, &written.id);
             match edit {
                 Edit::Status(Some(label)) => client.set_status(board, item, &column, &label),
@@ -533,8 +535,9 @@ impl CardDetail {
         let item = self.item.clone();
         let parent = self.reply_to.as_ref().map(|(id, _)| id.clone());
         let provider = self.provider;
+        let project = self.project.clone();
         let work = cx.background_executor().spawn(async move {
-            let client = live_client(provider)?;
+            let client = live_client(provider, project.as_deref())?;
             client.post_update(&item, &body, parent.as_deref())?;
             client.updates(&item, UPDATES)
         });
@@ -734,7 +737,7 @@ fn read_board(
     board: &str,
 ) -> Result<BoardRead, String> {
     let cache = Cache::new(dir, provider);
-    let client = live_client(provider).unwrap_or_else(|_| cached_client(provider));
+    let client = live_client(provider, project).unwrap_or_else(|_| cached_client(provider));
     let binding = (project.and_then(writeback::find_config))
         .and_then(|(_, config)| config.into_binding())
         .filter(|(p, b)| *p == provider && !b.board.is_empty() && b.works_from(board))

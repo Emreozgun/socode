@@ -747,11 +747,14 @@ fn a_project_can_work_from_a_linear_team_beside_its_monday_board(cx: &mut TestAp
             assert_eq!(view.integrations.draft.board, "9");
             view.choose_provider(Provider::Linear, cx);
             assert!(view.integrations.saved.is_none() && view.integrations.draft.board.is_empty());
-            view.integrations.teams = Some(Ok(vec![socode_core::inbox::OptionRow {
-                id: "t1".into(),
-                name: "Engineering".into(),
-                key: "ENG".into(),
-            }]));
+            view.integrations.teams = Some((
+                Provider::Linear,
+                Ok(vec![socode_core::inbox::OptionRow {
+                    id: "t1".into(),
+                    name: "Engineering".into(),
+                    key: "ENG".into(),
+                }]),
+            ));
             view.choose_monday_board("t1".into(), cx);
             view.integrations.schema = Some(BoardSchema {
                 id: "t1".into(),

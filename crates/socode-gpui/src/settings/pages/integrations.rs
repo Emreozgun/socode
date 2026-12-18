@@ -44,7 +44,11 @@ const BRANCH_PREFIX: &str = "monday-branch-prefix";
 pub(in crate::settings) fn sprint_source_id(source: Option<&SprintSource>) -> &'static str {
     match source {
         // A Linear team's cycles are its only source.
-        None | Some(SprintSource::LinearCycles { .. }) => "auto",
+        // A Linear team's cycles and a GitHub project's iterations are
+        // their only sources.
+        None
+        | Some(SprintSource::LinearCycles { .. })
+        | Some(SprintSource::GitHubIterations { .. }) => "auto",
         Some(SprintSource::DevBoards { .. }) => "dev",
         Some(SprintSource::BoardPerSprint { .. }) => "per-board",
     }
@@ -106,8 +110,8 @@ pub(in crate::settings) struct IntegrationsState {
     pub(in crate::settings) boards_error: Option<String>,
     /// The tracker `saved` and `draft` are of.
     pub(in crate::settings) provider: Provider,
-    /// The Linear teams, once asked for.
-    pub(in crate::settings) teams: Option<Result<Vec<OptionRow>, String>>,
+    /// The Linear teams or GitHub projects, once asked for, and whose.
+    pub(in crate::settings) teams: Option<(Provider, Result<Vec<OptionRow>, String>)>,
     pub(in crate::settings) teams_loading: bool,
     /// The project `saved` and `draft` belong to.
     pub(in crate::settings) project: Option<String>,
@@ -177,53 +181,71 @@ impl SettingsView {
     pub(in crate::settings) fn tracker_connected(&self, provider: Provider) -> bool {
         match provider {
             Provider::Monday => self.monday_connected(),
-            Provider::Linear => {
+            Provider::Linear | Provider::GitHub => {
                 (self.ctx.inbox_connections.get(provider.id())).is_some_and(|(on, _)| *on)
             }
         }
     }
 
-    /// The boards (Linear: teams) the project board can be picked from.
+    /// The boards (Linear: teams; GitHub: projects) the project board can
+    /// be picked from.
     fn project_boards(&self) -> Vec<OptionRow> {
-        match self.integrations.provider {
-            Provider::Monday => self.integrations.boards.clone(),
-            Provider::Linear => match &self.integrations.teams {
-                Some(Ok(teams)) => teams.clone(),
-                _ => Vec::new(),
-            },
+        let provider = self.integrations.provider;
+        match (provider, &self.integrations.teams) {
+            (Provider::Monday, _) => self.integrations.boards.clone(),
+            (_, Some((whose, Ok(teams)))) if *whose == provider => teams.clone(),
+            _ => Vec::new(),
         }
     }
 
-    /// The Linear teams, once.
+    /// The Linear teams or the GitHub projects (as the project's GitHub
+    /// account sees them), once.
     fn load_teams(&mut self, cx: &mut Context<Self>) {
         let state = &self.integrations;
-        if state.provider != Provider::Linear
-            || state.teams.is_some()
+        let provider = state.provider;
+        if provider == Provider::Monday
+            || state.teams.as_ref().is_some_and(|(p, _)| *p == provider)
             || state.teams_loading
-            || !self.tracker_connected(Provider::Linear)
+            || !self.tracker_connected(provider)
         {
             return;
         }
         let Some(dir) = self.app_data_dir() else {
             return;
         };
+        let project =
+            (!self.selected_project.is_empty()).then(|| PathBuf::from(&self.selected_project));
         self.integrations.teams_loading = true;
         let work = cx.background_executor().spawn(async move {
-            linear::linear_list_teams(dir).map(|teams| {
-                (teams.into_iter())
-                    .map(|t| OptionRow {
-                        id: t.id,
-                        name: t.name,
-                        key: t.key,
+            match provider {
+                Provider::Linear => linear::linear_list_teams(dir).map(|teams| {
+                    (teams.into_iter())
+                        .map(|t| OptionRow {
+                            id: t.id,
+                            name: t.name,
+                            key: t.key,
+                        })
+                        .collect::<Vec<_>>()
+                }),
+                _ => socode_core::integrations::connect_sprints_in(provider, project.as_deref())
+                    .and_then(|client| client.boards())
+                    .map(|boards| {
+                        (boards.into_iter())
+                            .map(|b| OptionRow {
+                                id: b.id,
+                                name: b.name,
+                                key: b.workspace.unwrap_or_default(),
+                            })
+                            .collect()
                     })
-                    .collect::<Vec<_>>()
-            })
+                    .map_err(|e| e.to_string()),
+            }
         });
         self.integrations.teams_task = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.integrations.teams_loading = false;
-                this.integrations.teams = Some(result);
+                this.integrations.teams = Some((provider, result));
                 cx.notify();
             });
         }));
@@ -363,11 +385,13 @@ impl SettingsView {
         };
         self.integrations.schema_loading = true;
         self.integrations.schema_error = None;
+        let project =
+            (!self.selected_project.is_empty()).then(|| PathBuf::from(&self.selected_project));
         let id = board.clone();
         let work = cx.background_executor().spawn(async move {
             match provider {
                 Provider::Monday => monday::monday_board(dir, &id, false).map(|s| s.schema),
-                Provider::Linear => socode_core::integrations::connect(provider)
+                _ => socode_core::integrations::connect_sprints_in(provider, project.as_deref())
                     .and_then(|client| client.schema(&id))
                     .map_err(|e| e.to_string()),
             }
@@ -408,6 +432,8 @@ impl SettingsView {
         let saved = config.binding_of(provider).cloned();
         self.integrations.provider = provider;
         let state = &mut self.integrations;
+        // GitHub's projects are the project's account's.
+        state.teams = None;
         state.draft = saved.clone().unwrap_or_default();
         state.saved = saved;
         state.schema = None;
@@ -797,6 +823,7 @@ impl SettingsView {
             rows.push(note(match provider {
                 Provider::Monday => "Connect monday.com above to choose a board.",
                 Provider::Linear => "Connect Linear below to choose a team.",
+                Provider::GitHub => "Connect GitHub below (the GitHub CLI) to choose a project.",
             }));
             rows.push(self.monday_save_row(cx));
             return self.group(
@@ -811,6 +838,7 @@ impl SettingsView {
         let (noun, choose) = match provider {
             Provider::Monday => ("Board", "Choose a board"),
             Provider::Linear => ("Team", "Choose a team"),
+            Provider::GitHub => ("Project", "Choose a project"),
         };
         let draft = self.integrations.draft.clone();
         let mut board_options = vec![(String::new(), choose.into(), None)];
@@ -842,13 +870,19 @@ impl SettingsView {
                 Provider::Linear => {
                     "Issues, workflow states and cycles come from this team.".into()
                 }
+                Provider::GitHub => {
+                    "Items, fields and iterations come from this project. It needs the CLI's project scope: gh auth refresh -s project."
+                        .into()
+                }
             }),
             vec![board],
         ));
         if self.integrations.teams_loading {
-            rows.push(note("Reading the teams…"));
+            rows.push(note("Reading the list…"));
         }
-        if let (Provider::Linear, Some(Err(error))) = (provider, self.integrations.teams.clone()) {
+        if let Some((whose, Err(error))) = self.integrations.teams.clone()
+            && whose == provider
+        {
             rows.push(error_line(error));
         }
         if self.integrations.schema_loading {
@@ -872,6 +906,7 @@ impl SettingsView {
                     match provider {
                         Provider::Monday => "monday.com board",
                         Provider::Linear => "Linear team",
+                        Provider::GitHub => "GitHub project",
                     }
                 )
                 .into(),
@@ -1026,6 +1061,9 @@ impl SettingsView {
             Provider::Linear => rows.push(note(
                 "Sprints are the team's cycles; issues in no cycle are the backlog.",
             )),
+            Provider::GitHub => rows.push(note(
+                "Sprints are the project's iteration field; items in no iteration are the backlog.",
+            )),
         }
         rows
     }
@@ -1132,7 +1170,9 @@ impl SettingsView {
                     vec![select],
                 ));
             }
-            Some(SprintSource::LinearCycles { .. }) | None => {}
+            Some(SprintSource::LinearCycles { .. })
+            | Some(SprintSource::GitHubIterations { .. })
+            | None => {}
         }
         let detected = BoardRoles::detect(schema);
         let shared = draft.roles.get("*").cloned().unwrap_or_default();

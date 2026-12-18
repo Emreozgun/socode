@@ -51,6 +51,9 @@ pub enum SprintSource {
     },
     /// Linear: a team's cycles; issues in no cycle are the backlog.
     LinearCycles { team: String },
+    /// GitHub Projects: a project's iteration field; items in no iteration
+    /// are the backlog.
+    GitHubIterations { project: String, field: String },
 }
 
 impl SprintSource {
@@ -61,6 +64,7 @@ impl SprintSource {
                 Provider::Monday
             }
             SprintSource::LinearCycles { .. } => Provider::Linear,
+            SprintSource::GitHubIterations { .. } => Provider::GitHub,
         }
     }
 
@@ -79,6 +83,7 @@ impl SprintSource {
                 ..
             } => boards.iter().any(|b| b == board) || backlog_board.as_deref() == Some(board),
             SprintSource::LinearCycles { team } => team == board,
+            SprintSource::GitHubIterations { project, .. } => project == board,
         }
     }
 
@@ -88,6 +93,7 @@ impl SprintSource {
             SprintSource::DevBoards { tasks_board, .. } => Some(tasks_board),
             SprintSource::BoardPerSprint { backlog_board, .. } => backlog_board.as_deref(),
             SprintSource::LinearCycles { team } => Some(team),
+            SprintSource::GitHubIterations { project, .. } => Some(project),
         }
     }
 }

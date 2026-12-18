@@ -62,6 +62,32 @@ link), so the roles, lanes and summary work unchanged.
 A project is bound to a team in Settings → Integrations (Project board,
 Tracker: Linear), saved as `{"linear": {"board": "<team id>", ...}}`.
 
+## GitHub Projects
+
+A GitHub project (the new projects, `ProjectV2`) is the board
+(`integrations/github/`). Its fields are the columns: single selects are
+status-like (the one titled Status gives the lanes, in the project's
+option order; Priority its own), numbers, dates and text keep their kind,
+and the iteration field is the sprint link. The issue, pull request or
+draft behind an item gives the title, link, assignees (a people column),
+labels and repository (the group). Archived items are left out.
+
+- **Sprints.** `SprintSource::GitHubIterations { project, field }`: the
+  iteration field named like a sprint or iteration, else the first. An
+  iteration runs `duration` days from its start; GitHub's completed ones
+  are Completed. Items in no iteration are the backlog. The iterations are
+  cached beside the board (`iterations-<field>.json`).
+- **Edits.** A status or priority is the option of that name, a number or
+  date the field's value, an empty value clears the field; assignees change
+  on the issue or pull request (on a draft, the draft's). Moving a card
+  sets its iteration. Comments go on the issue or pull request.
+- **Branches.** A card's branch is the issue's number and title
+  (`12-fix-login`), GitHub's own form; GitHub closes the issue when the
+  pull request that names it merges, so SOCode writes nothing back.
+- **Sign-in.** The GitHub CLI, with the account the project picked
+  (`github_auth`); SOCode holds no token. Projects need the token's
+  `project` scope: `gh auth refresh -s project`, which the error says.
+
 ## Sprint sources (monday.com)
 
 Teams keep sprints on monday.com in one of two shapes. SOCode supports both
@@ -336,8 +362,8 @@ note (`Notes::open_note`, past the project scope when needed).
 
 ## Settings → Integrations
 
-The **Project board** section picks the **Tracker** first (monday.com or
-Linear; one not connected says so), then that tracker's board or team, the
+The **Project board** section picks the **Tracker** first (monday.com,
+Linear or GitHub Projects; one not connected says so), then that tracker's board or team, the
 status mapping and the PR write-back. Each tracker keeps its own binding in
 the project's file, so switching back finds the old one; saving one makes
 the project work from it (`ProjectIntegrations::set_binding`). A project

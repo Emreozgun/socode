@@ -193,7 +193,10 @@ fn load(seed: &Seed, data_dir: Option<&Path>, projects: &[String]) -> Result<Loa
     let cache = data_dir.map(|dir| Cache::new(dir, seed.provider));
     let me = cache.as_ref().and_then(Cache::account).map(|a| a.id);
     let snapshot = cache.as_ref().and_then(|c| c.board(&seed.board_id));
-    let client = live_client(seed.provider).ok();
+    let project = (bound.as_ref().map(|(p, _)| p.clone()))
+        .or_else(|| seed.project.clone())
+        .map(std::path::PathBuf::from);
+    let client = live_client(seed.provider, project.as_deref()).ok();
     let live = match &client {
         Some(client) => client
             .item_detail(&seed.item_id, UPDATES)

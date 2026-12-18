@@ -893,8 +893,9 @@ impl SprintBoardView {
         };
         self.pending += 1;
         let provider = self.provider;
+        let project = self.project.clone();
         let work = cx.background_executor().spawn(async move {
-            let client = live_client(provider)?;
+            let client = live_client(provider, project.as_deref())?;
             op(client.as_ref(), &Cache::new(&dir, provider))
         });
         cx.spawn(async move |this, cx| {
@@ -1161,6 +1162,7 @@ pub(crate) fn provider_icon(provider: Provider) -> &'static str {
     match provider {
         Provider::Monday => "inbox-monday",
         Provider::Linear => "inbox-linear",
+        Provider::GitHub => "inbox-github",
     }
 }
 
@@ -1183,6 +1185,11 @@ pub(crate) fn provider_labels(provider: Provider) -> ProviderLabels {
             open_board: "Open the team in Linear",
             open_card: "Open in Linear",
         },
+        Provider::GitHub => ProviderLabels {
+            refresh: "Refresh from GitHub (⌘R)",
+            open_board: "Open the project on GitHub",
+            open_card: "Open on GitHub",
+        },
     }
 }
 
@@ -1191,16 +1198,20 @@ pub(super) fn cached_client(provider: Provider) -> Box<dyn SprintTracker> {
     integrations::offline(provider)
 }
 
-/// A client with the saved token. Tests never reach the credential store.
-pub(crate) fn live_client(provider: Provider) -> Result<Box<dyn SprintTracker>, TrackerError> {
+/// A client with the saved token; for GitHub, `project`'s GitHub account.
+/// Tests never reach the credential store or the network.
+pub(crate) fn live_client(
+    provider: Provider,
+    project: Option<&std::path::Path>,
+) -> Result<Box<dyn SprintTracker>, TrackerError> {
     #[cfg(test)]
     {
-        let _ = provider;
+        let _ = (provider, project);
         Err(TrackerError::NotConnected)
     }
     #[cfg(not(test))]
     {
-        integrations::connect_sprints(provider)
+        integrations::connect_sprints_in(provider, project)
     }
 }
 
@@ -1250,7 +1261,7 @@ fn fetch(request: Request) -> Loaded {
     let links = CardLinks::load(&request.dir);
     let mut account = cache.account();
     let (client, connected) = if request.live {
-        match live_client(provider) {
+        match live_client(provider, request.project.as_deref()) {
             Ok(client) => (client, Some(true)),
             Err(_) => (cached_client(provider), Some(false)),
         }
