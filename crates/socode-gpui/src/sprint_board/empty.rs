@@ -5,7 +5,7 @@
 use super::{Event, SprintBoardView, header::button, menus};
 use crate::theme::*;
 use gpui::{AnyElement, Context, FontWeight, Role, SharedString, div, prelude::*, px};
-use socode_core::integrations::sprint;
+use socode_core::integrations::monday::sprint as monday_sprint;
 
 /// The first rows the picker lists; the search finds the rest.
 const PICKER_ROWS: usize = 200;
@@ -293,8 +293,8 @@ fn picker(view: &mut SprintBoardView, cx: &mut Context<SprintBoardView>) -> AnyE
         .collect();
     // Boards that look like a team's planning boards first.
     boards.sort_by_key(|b| {
-        let sprintish = sprint::parse_sprint_name(&b.name, today).is_some()
-            || sprint::looks_like_backlog(&b.name)
+        let sprintish = monday_sprint::parse_sprint_name(&b.name, today).is_some()
+            || monday_sprint::looks_like_backlog(&b.name)
             || b.name.to_lowercase().contains("task");
         !sprintish
     });
@@ -412,7 +412,8 @@ fn picker(view: &mut SprintBoardView, cx: &mut Context<SprintBoardView>) -> AnyE
                         .children(boards.into_iter().take(PICKER_ROWS).map(|board| {
                             let (id, name) = (board.id.clone(), board.name.clone());
                             let selector = format!("sprint-pick-{id}");
-                            let sprintish = sprint::parse_sprint_name(&board.name, today).is_some();
+                            let sprintish =
+                                monday_sprint::parse_sprint_name(&board.name, today).is_some();
                             div()
                                 .id(SharedString::from(selector.clone()))
                                 .debug_selector(move || selector.clone())

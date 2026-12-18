@@ -257,7 +257,14 @@ impl KanbanBoard {
         }
         let (data_dir, project) = (self.data_dir.clone(), self.project.clone());
         let view = cx.new(|cx| {
-            CardDetail::standalone(source.item_id, source.board_id, data_dir, project, cx)
+            CardDetail::standalone(
+                crate::sprint_board::FALLBACK_PROVIDER,
+                source.item_id,
+                source.board_id,
+                data_dir,
+                project,
+                cx,
+            )
         });
         let events = cx.subscribe(
             &view,

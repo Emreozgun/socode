@@ -11,10 +11,28 @@ It is built on the existing integration (`crates/socode-core/src/integrations/`)
 one client, one cache, one project binding. The Inbox uses the same data;
 nothing is fetched twice.
 
-## Sprint sources
+## Providers
 
-Teams keep sprints in one of two shapes. SOCode supports both behind one
-model (`integrations::sprint`).
+The board does not know monday.com. It talks to `sprint::SprintTracker`
+(the sprint source, its sprints, a sprint's items, the backlog's, moving a
+card between them) and to `Tracker` for the card edits (`set_status`,
+`set_value`, `set_people`, `set_number`, `set_date`, comments). monday.com
+implements both (`integrations/monday/`, sprints in `monday/sprint.rs`);
+Linear, Jira and GitHub Projects come next. Every provider maps its items
+onto the same `WorkItem` and `BoardSchema`, so lanes, cards and the summary
+are built once.
+
+A project works from one provider: `.socode/integrations.json` keeps each
+provider's binding under its own key (`monday`, ...) and, once more than
+one is bound, `tracker` names the one in use
+(`ProjectIntegrations::binding`). Files written before there was a choice
+have no `tracker` and keep working. Tokens stay per person in the
+credential store, one per provider.
+
+## Sprint sources (monday.com)
+
+Teams keep sprints on monday.com in one of two shapes. SOCode supports both
+(`integrations::monday::sprint`).
 
 1. **monday dev Sprints.** A *Sprints* board where each item is a sprint
    (a timeline or two date columns, activation/completion checkboxes, goals)
@@ -147,8 +165,8 @@ Dev tab (docs/native/modes.md).
   move the selection, Enter opens it, Escape clears.
 - **Moves.** Dragging between lanes sets the status; between the lanes and
   the backlog panel moves the item into or out of the sprint
-  (`sprint::move_to_sprint`). The board changes first and goes back, with
-  a note, when monday.com refuses; a success refetches the board.
+  (`SprintTracker::move_to_sprint`). The board changes first and goes back,
+  with a note, when the tracker refuses; a success refetches the board.
 - **Drawer.** A click opens the card's drawer: status, priority, assignees
   (Assign me, people on the board), points, due date, description,
   subitems, files, updates with a composer and replies, Copy ID, Copy
@@ -231,7 +249,8 @@ and the shell runs the plan:
    "Continue".
 
 The pure step choice (`start_dialog::git_step`: worktree, branch or
-nothing) and which project binds a board (`binds_board`, `pick_project`)
+nothing) and which project binds a board (`TrackerBinding::works_from`,
+`pick_project`)
 are unit-tested; the shell's tests run the whole flow against a Git
 repository in a temporary folder.
 

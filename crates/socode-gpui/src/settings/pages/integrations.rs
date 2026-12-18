@@ -13,7 +13,7 @@ use gpui::{AnyElement, Context, Entity, SharedString, Task, div, prelude::*, px,
 use socode_core::{
     inbox::{OptionRow, Status, monday},
     integrations::{
-        BoardRoles, BoardSchema, MondayBinding, ProjectIntegrations, Provider, Role, StatusKey,
+        BoardRoles, BoardSchema, ProjectIntegrations, Provider, Role, StatusKey, TrackerBinding,
         sprint::SprintSource, start::StartPrefs,
     },
 };
@@ -53,7 +53,7 @@ pub(in crate::settings) fn sprint_source_id(source: Option<&SprintSource>) -> &'
 /// linked by its sprint column.
 pub(in crate::settings) fn sprint_source_for(
     choice: &str,
-    draft: &MondayBinding,
+    draft: &TrackerBinding,
     schema: Option<&BoardSchema>,
 ) -> Option<SprintSource> {
     let current = draft.sprint_source.clone();
@@ -82,7 +82,7 @@ pub(in crate::settings) fn sprint_source_for(
 
 /// Sets (or, with an empty `column`, clears) the shared override of `role`.
 pub(in crate::settings) fn set_role_override(
-    draft: &mut MondayBinding,
+    draft: &mut TrackerBinding,
     role: Role,
     column: String,
 ) {
@@ -104,8 +104,8 @@ pub(in crate::settings) struct IntegrationsState {
     pub(in crate::settings) boards_error: Option<String>,
     /// The project `saved` and `draft` belong to.
     pub(in crate::settings) project: Option<String>,
-    pub(in crate::settings) saved: Option<MondayBinding>,
-    pub(in crate::settings) draft: MondayBinding,
+    pub(in crate::settings) saved: Option<TrackerBinding>,
+    pub(in crate::settings) draft: TrackerBinding,
     /// The draft board's columns and labels.
     pub(in crate::settings) schema: Option<BoardSchema>,
     pub(in crate::settings) schema_loading: bool,
@@ -297,7 +297,9 @@ impl SettingsView {
         let saved = if self.selected_project.is_empty() {
             None
         } else {
-            ProjectIntegrations::load(Path::new(&self.selected_project)).monday
+            ProjectIntegrations::load(Path::new(&self.selected_project))
+                .binding_of(Provider::Monday)
+                .cloned()
         };
         let state = &mut self.integrations;
         state.draft = saved.clone().unwrap_or_default();
@@ -336,7 +338,7 @@ impl SettingsView {
             .map(|b| b.name.clone())
             .unwrap_or_default();
         // Columns and labels belong to the board they came from.
-        state.draft = MondayBinding {
+        state.draft = TrackerBinding {
             board,
             board_name,
             write_back: state.draft.write_back,
@@ -353,7 +355,7 @@ impl SettingsView {
     pub(in crate::settings) fn edit_monday_draft(
         &mut self,
         cx: &mut Context<Self>,
-        change: impl FnOnce(&mut MondayBinding),
+        change: impl FnOnce(&mut TrackerBinding),
     ) {
         change(&mut self.integrations.draft);
         self.integrations.notice = None;
@@ -373,12 +375,12 @@ impl SettingsView {
         let mut config = ProjectIntegrations::load(&project);
         let binding = (!remove && !self.integrations.draft.board.is_empty())
             .then(|| self.integrations.draft.clone());
-        config.monday = binding.clone();
+        config.set_binding(Provider::Monday, binding.clone());
         let state = &mut self.integrations;
         match config.save(&project) {
             Ok(()) => {
                 if binding.is_none() {
-                    state.draft = MondayBinding::default();
+                    state.draft = TrackerBinding::default();
                     state.schema = None;
                 }
                 state.saved = binding;
@@ -703,7 +705,7 @@ impl SettingsView {
     fn monday_schema_rows(
         &mut self,
         schema: &BoardSchema,
-        draft: &MondayBinding,
+        draft: &TrackerBinding,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut rows = Vec::new();
@@ -849,7 +851,7 @@ impl SettingsView {
     fn monday_sprint_rows(
         &mut self,
         schema: &BoardSchema,
-        draft: &MondayBinding,
+        draft: &TrackerBinding,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut rows = Vec::new();

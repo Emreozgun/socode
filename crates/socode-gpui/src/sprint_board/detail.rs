@@ -10,9 +10,8 @@ use super::{
 };
 use gpui::{AnyElement, AppContext, Context, Entity, IntoElement, Subscription, Window};
 use socode_core::integrations::{
-    Role as ColumnRole, Tracker, TrackerError,
-    monday::Monday,
-    sprint::{Card, Tag},
+    Role as ColumnRole, TrackerError,
+    sprint::{Card, SprintTracker, Tag},
 };
 
 /// The open drawer.
@@ -150,13 +149,13 @@ impl SprintBoardView {
         }
     }
 
-    /// Edits card `id` with `change` at once and `op` on monday.com.
+    /// Edits card `id` with `change` at once and `op` in the tracker.
     fn edit(
         &mut self,
         id: &str,
         what: &'static str,
         change: impl FnOnce(&mut Card),
-        op: impl FnOnce(&Monday, &Card) -> Result<(), TrackerError> + Send + 'static,
+        op: impl FnOnce(&dyn SprintTracker, &Card) -> Result<(), TrackerError> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
         let Some(old) = self.card(id).cloned() else {
@@ -219,7 +218,7 @@ impl SprintBoardView {
             Undo::Move(moved),
             move |client, _| match label {
                 Some(label) => client.set_status(&board, &item, &column, &label),
-                None => client.change_simple_value(&board, &item, &column, ""),
+                None => client.set_value(&board, &item, &column, ""),
             },
             cx,
         );
@@ -271,7 +270,7 @@ impl SprintBoardView {
                 if status {
                     client.set_status(&card.board_id, &card.id, &column, &label)
                 } else {
-                    client.change_simple_value(&card.board_id, &card.id, &column, &label)
+                    client.set_value(&card.board_id, &card.id, &column, &label)
                 }
             },
             cx,

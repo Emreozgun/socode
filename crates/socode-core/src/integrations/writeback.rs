@@ -4,7 +4,7 @@
 //! gets a comment with the link and moves to "In review"; when it merges, to
 //! "Done". Each step is written once per PR, recorded in a ledger on disk.
 use super::{
-    cache::Cache, config::ProjectIntegrations, MondayBinding, Provider, StatusKey, Tracker,
+    cache::Cache, config::ProjectIntegrations, Provider, StatusKey, Tracker, TrackerBinding,
 };
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -93,10 +93,13 @@ pub fn find_config(cwd: &Path) -> Option<(PathBuf, ProjectIntegrations)> {
 /// Records the team's answer in the project file.
 pub fn decide(project: &Path, write: bool) -> Result<(), String> {
     let mut config = ProjectIntegrations::load(project);
+    let provider = config
+        .provider()
+        .ok_or("This project has no tracker board")?;
     let binding = config
-        .monday
+        .binding_of_mut(provider)
         .as_mut()
-        .ok_or("This project has no monday.com board")?;
+        .ok_or("This project has no tracker board")?;
     binding.write_back = Some(write);
     config.save(project)
 }
@@ -107,10 +110,10 @@ struct Ledger {
 }
 
 impl Ledger {
-    fn open(data_dir: &Path) -> Self {
+    fn open(data_dir: &Path, provider: Provider) -> Self {
         let path = data_dir
             .join("integrations")
-            .join(Provider::Monday.id())
+            .join(provider.id())
             .join("writeback.json");
         let done = std::fs::read(&path)
             .ok()
@@ -137,16 +140,17 @@ pub fn on_pr(
     branch: &str,
     pr_url: &str,
     event: PrEvent,
-    connect: impl FnOnce() -> Result<Box<dyn Tracker>, String>,
+    connect: impl FnOnce(Provider) -> Result<Box<dyn Tracker>, String>,
 ) -> Result<Outcome, String> {
     let Some(item) = linked_item(branch) else {
         return Ok(Outcome::NotLinked);
     };
-    let Some(binding) = find_config(cwd).and_then(|(_, config)| config.monday) else {
+    let Some((provider, binding)) = find_config(cwd).and_then(|(_, config)| config.into_binding())
+    else {
         return Ok(Outcome::NotLinked);
     };
     let key = format!("{item}:{}:{pr_url}", event.id());
-    let mut ledger = Ledger::open(data_dir);
+    let mut ledger = Ledger::open(data_dir, provider);
     if ledger.done.contains(&key) {
         return Ok(Outcome::AlreadyWritten);
     }
@@ -155,8 +159,16 @@ pub fn on_pr(
         Some(false) => return Ok(Outcome::Off),
         Some(true) => {}
     }
-    let tracker = connect()?;
-    let status = write(tracker.as_ref(), data_dir, &binding, &item, pr_url, event)?;
+    let tracker = connect(provider)?;
+    let status = write(
+        tracker.as_ref(),
+        &Cache::new(data_dir, provider),
+        data_dir,
+        &binding,
+        &item,
+        pr_url,
+        event,
+    )?;
     ledger.done.insert(key);
     ledger.save()?;
     Ok(Outcome::Written { item, status })
@@ -164,8 +176,9 @@ pub fn on_pr(
 
 fn write(
     tracker: &dyn Tracker,
+    cache: &Cache,
     data_dir: &Path,
-    binding: &MondayBinding,
+    binding: &TrackerBinding,
     item: &str,
     pr_url: &str,
     event: PrEvent,
@@ -184,7 +197,7 @@ fn write(
     let board = links.board_of(item).unwrap_or(&binding.board);
     let column = match &binding.status_column {
         Some(column) => column.clone(),
-        None => Cache::new(data_dir, Provider::Monday)
+        None => cache
             .board(&binding.board)
             .and_then(|b| b.schema.statuses.first().map(|(id, _)| id.clone()))
             .unwrap_or_else(|| "status".into()),
@@ -246,7 +259,7 @@ mod tests {
 
     fn project(write_back: Option<bool>) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
-        let mut binding = MondayBinding {
+        let mut binding = TrackerBinding {
             board: "9".into(),
             status_column: Some("status".into()),
             write_back,
@@ -258,6 +271,7 @@ mod tests {
         binding.status_map.insert(StatusKey::Done, "Done".into());
         ProjectIntegrations {
             monday: Some(binding),
+            ..Default::default()
         }
         .save(dir.path())
         .unwrap();
@@ -307,7 +321,7 @@ mod tests {
             "x/#12",
             "u",
             PrEvent::Opened,
-            move || Ok(Box::new(sent)),
+            move |_| Ok(Box::new(sent)),
         )
         .unwrap();
         assert_eq!(fake.calls.lock().unwrap()[1], "status 15 12 status Review");
@@ -326,7 +340,7 @@ mod tests {
                 "mon-12-x",
                 "https://gh/pr/3",
                 PrEvent::Opened,
-                move || Ok(Box::new(fake)),
+                move |_| Ok(Box::new(fake)),
             )
         };
         assert_eq!(
@@ -352,7 +366,7 @@ mod tests {
             PrEvent::Merged,
             {
                 let fake = fake.clone();
-                move || Ok(Box::new(fake))
+                move |_| Ok(Box::new(fake))
             },
         );
         assert_eq!(
@@ -369,7 +383,7 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let project = project(None);
         let never =
-            || -> Result<Box<dyn Tracker>, String> { panic!("no request before a decision") };
+            |_| -> Result<Box<dyn Tracker>, String> { panic!("no request before a decision") };
         assert_eq!(
             on_pr(
                 data.path(),
@@ -416,6 +430,6 @@ mod tests {
         std::fs::create_dir_all(&sub).unwrap();
         let (root, config) = find_config(&sub).unwrap();
         assert_eq!(root, project.path());
-        assert_eq!(config.monday.unwrap().board, "9");
+        assert_eq!(config.into_binding().unwrap().1.board, "9");
     }
 }

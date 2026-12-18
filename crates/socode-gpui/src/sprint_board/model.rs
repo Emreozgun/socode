@@ -583,6 +583,7 @@ mod tests {
 
     pub(crate) fn card(id: &str, title: &str, status: Option<&str>) -> Card {
         Card {
+            provider: socode_core::integrations::Provider::Monday,
             id: id.into(),
             board_id: "b".into(),
             title: title.into(),

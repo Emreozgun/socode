@@ -41,9 +41,9 @@ use gpui::{
     FontWeight, KeyBinding, Subscription, Task, Window, actions, div, prelude::*, px,
 };
 use socode_core::integrations::{
-    Account, BoardSchema, Cache, Container, MondayBinding, Provider, StatusKey, TrackerError,
-    monday::{Monday, Transport},
-    sprint::{self, Card, Sprint, SprintView},
+    self as integrations, Account, BoardSchema, Cache, Container, Provider, StatusKey,
+    TrackerBinding, TrackerError,
+    sprint::{self, Card, Sprint, SprintTracker, SprintView},
     start::CardLinks,
     views::BoardView,
     writeback,
@@ -161,8 +161,10 @@ pub(crate) struct SprintBoardView {
     data_dir: Option<PathBuf>,
     project: Option<PathBuf>,
     prefs: SprintPrefs,
+    /// The tracker the board comes from.
+    provider: Provider,
     /// The project's binding, or one made from the picked board.
-    binding: Option<MondayBinding>,
+    binding: Option<TrackerBinding>,
     /// The binding comes from the project's settings file.
     bound: bool,
     /// A fetch has said whether there is a binding.
@@ -274,6 +276,7 @@ impl SprintBoardView {
             data_dir: None,
             project: None,
             prefs,
+            provider: FALLBACK_PROVIDER,
             binding: None,
             bound: false,
             resolved: false,
@@ -460,6 +463,7 @@ impl SprintBoardView {
     }
 
     fn apply(&mut self, loaded: Loaded, live: bool, cx: &mut Context<Self>) {
+        self.provider = loaded.provider;
         self.binding = loaded.binding;
         self.bound = loaded.bound;
         self.resolved = true;
@@ -831,7 +835,7 @@ impl SprintBoardView {
         !self.links.links(id).is_empty()
     }
 
-    /// The board's address on monday.com.
+    /// The board's address in its tracker.
     pub(super) fn board_url(&self) -> Option<String> {
         let data = self.data.as_ref()?;
         let id = &data.board.board_id;
@@ -843,7 +847,7 @@ impl SprintBoardView {
             return Some(url);
         }
         let slug = self.account.as_ref().map(|a| a.slug.as_str())?;
-        (!slug.is_empty()).then(|| format!("https://{slug}.monday.com/boards/{id}"))
+        self.provider.board_url(slug, id)
     }
 
     pub(super) fn board_name(&self) -> String {
@@ -874,13 +878,13 @@ impl SprintBoardView {
         cx.notify();
     }
 
-    /// Runs `op` against monday.com after the board already shows its
+    /// Runs `op` against the tracker after the board already shows its
     /// result; on failure `undo` puts the board back and a note says why.
     pub(super) fn write(
         &mut self,
         what: &'static str,
         undo: Undo,
-        op: impl FnOnce(&Monday, &Cache) -> Result<(), TrackerError> + Send + 'static,
+        op: impl FnOnce(&dyn SprintTracker, &Cache) -> Result<(), TrackerError> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
         let Some(dir) = self.data_dir.clone() else {
@@ -888,9 +892,10 @@ impl SprintBoardView {
             return;
         };
         self.pending += 1;
+        let provider = self.provider;
         let work = cx.background_executor().spawn(async move {
-            let client = live_client()?;
-            op(&client, &Cache::new(&dir, Provider::Monday))
+            let client = live_client(provider)?;
+            op(client.as_ref(), &Cache::new(&dir, provider))
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -1120,7 +1125,7 @@ struct Request {
     focus: Option<PickedBoard>,
     sprint: Option<String>,
     refresh: bool,
-    /// Ask monday.com; otherwise the cache alone.
+    /// Ask the tracker; otherwise the cache alone.
     live: bool,
     backlog: bool,
     /// List the account's boards when nothing is bound (the board's
@@ -1131,7 +1136,8 @@ struct Request {
 
 /// What a fetch brought back.
 struct Loaded {
-    binding: Option<MondayBinding>,
+    provider: Provider,
+    binding: Option<TrackerBinding>,
     bound: bool,
     /// Whether a token is saved (live fetches only).
     connected: Option<bool>,
@@ -1146,29 +1152,25 @@ struct Loaded {
     links: CardLinks,
 }
 
-/// A client that never reaches monday.com: every read falls back to the
-/// cache.
-struct Offline;
+/// The tracker a board comes from when no project binding says which: the
+/// board picker's and a note's boards (monday.com, the only one so far).
+pub(crate) const FALLBACK_PROVIDER: Provider = Provider::Monday;
 
-impl Transport for Offline {
-    fn post(&self, _: &str, _: &serde_json::Value) -> Result<(u16, serde_json::Value), String> {
-        Err("offline".into())
-    }
-}
-
-pub(super) fn cached_client() -> Monday {
-    Monday::with_transport(String::new(), Box::new(Offline))
+/// A client that never goes online: every read falls back to the cache.
+pub(super) fn cached_client(provider: Provider) -> Box<dyn SprintTracker> {
+    integrations::offline(provider)
 }
 
 /// A client with the saved token. Tests never reach the credential store.
-pub(super) fn live_client() -> Result<Monday, TrackerError> {
+pub(crate) fn live_client(provider: Provider) -> Result<Box<dyn SprintTracker>, TrackerError> {
     #[cfg(test)]
     {
+        let _ = provider;
         Err(TrackerError::NotConnected)
     }
     #[cfg(not(test))]
     {
-        Monday::connect()
+        integrations::connect_sprints(provider)
     }
 }
 
@@ -1178,52 +1180,54 @@ pub(super) fn today() -> NaiveDate {
 
 /// The board shown instead (a monday note's), else the project's binding,
 /// else one for the board picked for it. The project's binding stays when
-/// it works from the focused board.
+/// it works from the focused board. Answers the board's tracker, the
+/// binding and whether it is the project's.
 fn binding_for(
     project: Option<&PathBuf>,
     picked: Option<PickedBoard>,
     focus: Option<PickedBoard>,
-) -> (Option<MondayBinding>, bool) {
+) -> (Provider, Option<TrackerBinding>, bool) {
     let bound = project
         .and_then(|p| writeback::find_config(p))
-        .and_then(|(_, config)| config.monday)
-        .filter(|b| !b.board.is_empty());
+        .and_then(|(_, config)| config.into_binding())
+        .filter(|(_, b)| !b.board.is_empty());
     if let Some(focus) = focus {
-        if let Some(bound) = bound.filter(|b| start_dialog::binds_board(b, &focus.id)) {
-            return (Some(bound), true);
+        if let Some((provider, bound)) = bound.filter(|(_, b)| b.works_from(&focus.id)) {
+            return (provider, Some(bound), true);
         }
-        let binding = MondayBinding {
+        let binding = TrackerBinding {
             board: focus.id,
             board_name: focus.name,
             ..Default::default()
         };
-        return (Some(binding), false);
+        return (FALLBACK_PROVIDER, Some(binding), false);
     }
-    if bound.is_some() {
-        return (bound, true);
+    if let Some((provider, bound)) = bound {
+        return (provider, Some(bound), true);
     }
-    let picked = picked.map(|p| MondayBinding {
+    let picked = picked.map(|p| TrackerBinding {
         board: p.id,
         board_name: p.name,
         ..Default::default()
     });
-    (picked, false)
+    (FALLBACK_PROVIDER, picked, false)
 }
 
 fn fetch(request: Request) -> Loaded {
-    use socode_core::integrations::Tracker;
-    let (binding, bound) = binding_for(request.project.as_ref(), request.picked, request.focus);
-    let cache = Cache::new(&request.dir, Provider::Monday);
+    let (provider, binding, bound) =
+        binding_for(request.project.as_ref(), request.picked, request.focus);
+    let cache = Cache::new(&request.dir, provider);
     let links = CardLinks::load(&request.dir);
     let mut account = cache.account();
     let (client, connected) = if request.live {
-        match live_client() {
+        match live_client(provider) {
             Ok(client) => (client, Some(true)),
-            Err(_) => (cached_client(), Some(false)),
+            Err(_) => (cached_client(provider), Some(false)),
         }
     } else {
-        (cached_client(), None)
+        (cached_client(provider), None)
     };
+    let client = client.as_ref();
     if connected == Some(true)
         && account.is_none()
         && let Ok(me) = client.me()
@@ -1232,6 +1236,7 @@ fn fetch(request: Request) -> Loaded {
         account = Some(me);
     }
     let mut loaded = Loaded {
+        provider,
         binding: binding.clone(),
         bound,
         connected,
@@ -1246,14 +1251,14 @@ fn fetch(request: Request) -> Loaded {
     let Some(binding) = binding else {
         if request.boards {
             loaded.boards = Some(
-                sprint::board_list(&client, &cache, request.refresh && request.live)
+                sprint::board_list(client, &cache, request.refresh && request.live)
                     .map_err(|e| e.to_string()),
             );
         }
         return loaded;
     };
     let view = sprint::load(
-        &client,
+        client,
         &cache,
         &binding,
         request.sprint.as_deref(),
@@ -1268,7 +1273,7 @@ fn fetch(request: Request) -> Loaded {
         }
         if request.backlog {
             loaded.backlog = Some(backlog_cards(
-                &client,
+                client,
                 &cache,
                 &binding,
                 view,
@@ -1282,13 +1287,14 @@ fn fetch(request: Request) -> Loaded {
 
 /// The backlog's items as cards, or why there are none.
 fn backlog_cards(
-    client: &Monday,
+    client: &dyn SprintTracker,
     cache: &Cache,
-    binding: &MondayBinding,
+    binding: &TrackerBinding,
     view: &SprintView,
     refresh: bool,
 ) -> Result<Vec<Card>, String> {
-    let snapshot = sprint::backlog_items(client, cache, &view.source, refresh)
+    let snapshot = client
+        .backlog_items(cache, &view.source, refresh)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "This sprint source has no backlog board yet.".to_owned())?;
     let roles = binding.roles_for(&snapshot.schema);

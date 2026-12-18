@@ -371,9 +371,10 @@ impl MySprint {
         let Some(card) = self.data.as_ref().and_then(|d| d.board.card(&id)) else {
             return;
         };
-        let board = card.board_id.clone();
+        let (provider, board) = (card.provider, card.board_id.clone());
         let (data_dir, project) = (self.data_dir.clone(), self.project.clone());
-        let view = cx.new(|cx| CardDetail::standalone(id, board, data_dir, project, cx).filling());
+        let view = cx
+            .new(|cx| CardDetail::standalone(provider, id, board, data_dir, project, cx).filling());
         let events = cx.subscribe(
             &view,
             |this, _, event: &card_detail::Event, cx| match event {

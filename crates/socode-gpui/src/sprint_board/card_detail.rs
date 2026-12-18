@@ -11,7 +11,7 @@
 //! itself (`Event::Edit`), so its lanes change at once. On its own it loads
 //! everything from the item and board ids (the cache first, then
 //! monday.com), writes the edits itself and says so with `Event::Changed`.
-use super::{cached_client, caption, card, live_client, menus, model, start_dialog};
+use super::{cached_client, caption, card, live_client, menus, model};
 use crate::{
     input::{self, Input},
     monday_color::swatch,
@@ -26,8 +26,8 @@ use gpui::{
 };
 use socode_core::integrations::{
     Account, BoardRoles, Cache, Comment, ItemDetail, Provider, Role as ColumnRole, StatusCell,
-    StatusKey, Tracker, TrackerError,
-    monday::Monday,
+    StatusKey, TrackerError,
+    monday::sprint as monday_sprint,
     sprint::{self, Card, Tag},
     start::{CardLink, CardLinks},
     writeback,
@@ -124,6 +124,8 @@ struct Inputs {
 }
 
 pub(crate) struct CardDetail {
+    /// The tracker the item lives in.
+    provider: Provider,
     item: String,
     board: String,
     /// The board performs the edits and shows the notes.
@@ -175,7 +177,13 @@ fn field(label: &str, placeholder: &str, cx: &mut App) -> Entity<Input> {
 }
 
 impl CardDetail {
-    fn new(item: String, board: String, hosted: bool, cx: &mut Context<Self>) -> Self {
+    fn new(
+        provider: Provider,
+        item: String,
+        board: String,
+        hosted: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let inputs = Inputs {
             points: field("Points", "–", cx),
             due: field("Due date", "YYYY-MM-DD", cx),
@@ -199,6 +207,7 @@ impl CardDetail {
             }),
         ];
         let mut this = Self {
+            provider,
             item,
             board,
             hosted,
@@ -231,24 +240,31 @@ impl CardDetail {
     /// The board's drawer for `card`: the board keeps the facts current
     /// ([`Self::set_facts`]) and performs the edits.
     pub(crate) fn hosted(card: Card, facts: Facts, cx: &mut Context<Self>) -> Self {
-        let mut this = Self::new(card.id.clone(), card.board_id.clone(), true, cx);
+        let mut this = Self::new(
+            card.provider,
+            card.id.clone(),
+            card.board_id.clone(),
+            true,
+            cx,
+        );
         this.set_card(card, cx);
         this.facts = facts;
         this
     }
 
-    /// A sheet on its own for item `item` of board `board`: it reads the
-    /// board from the cache in `data_dir` (then monday.com) and the item's
-    /// details from monday.com. `project` lends its binding's column roles
-    /// when it works from the board.
+    /// A sheet on its own for item `item` of board `board` in `provider`:
+    /// it reads the board from the cache in `data_dir` (then the tracker)
+    /// and the item's details from the tracker. `project` lends its
+    /// binding's column roles when it works from the board.
     pub(crate) fn standalone(
+        provider: Provider,
         item: String,
         board: String,
         data_dir: Option<PathBuf>,
         project: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut this = Self::new(item, board, false, cx);
+        let mut this = Self::new(provider, item, board, false, cx);
         this.data_dir = data_dir;
         this.project = project;
         this.load_board(cx);
@@ -297,10 +313,10 @@ impl CardDetail {
     /// The item's description, subitems, files and updates.
     fn load_detail(&mut self, cx: &mut Context<Self>) {
         self.loading = true;
-        let id = self.item.clone();
+        let (provider, id) = (self.provider, self.item.clone());
         let work = cx
             .background_executor()
-            .spawn(async move { live_client()?.item_detail(&id, UPDATES) });
+            .spawn(async move { live_client(provider)?.item_detail(&id, UPDATES) });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -331,14 +347,18 @@ impl CardDetail {
     /// The board the card is on, for a sheet on its own.
     fn load_board(&mut self, cx: &mut Context<Self>) {
         let Some(dir) = self.data_dir.clone() else {
-            self.card_error = Some("monday.com data is not available here.".into());
+            self.card_error = Some(format!(
+                "{} data is not available here.",
+                self.provider.label()
+            ));
             return;
         };
         self.reading = true;
         let (item, board, project) = (self.item.clone(), self.board.clone(), self.project.clone());
+        let provider = self.provider;
         let work = cx
             .background_executor()
-            .spawn(async move { read_board(&dir, project.as_deref(), &item, &board) });
+            .spawn(async move { read_board(provider, &dir, project.as_deref(), &item, &board) });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -466,14 +486,15 @@ impl CardDetail {
         self.card = Some(new.clone());
         let status = self.facts.priority_is_status;
         let written = new.clone();
+        let provider = self.provider;
         let work = cx.background_executor().spawn(async move {
-            let client = live_client()?;
+            let client = live_client(provider)?;
             let (board, item) = (&written.board_id, &written.id);
             match edit {
                 Edit::Status(Some(label)) => client.set_status(board, item, &column, &label),
-                Edit::Status(None) => client.change_simple_value(board, item, &column, ""),
+                Edit::Status(None) => client.set_value(board, item, &column, ""),
                 Edit::Priority(label) if status => client.set_status(board, item, &column, &label),
-                Edit::Priority(label) => client.change_simple_value(board, item, &column, &label),
+                Edit::Priority(label) => client.set_value(board, item, &column, &label),
                 Edit::Person { .. } => client.set_people(board, item, &column, &written.people_ids),
                 Edit::Points(points) => client.set_number(board, item, &column, points),
                 Edit::Due(due) => client.set_date(board, item, &column, due),
@@ -511,8 +532,9 @@ impl CardDetail {
         self.posting = true;
         let item = self.item.clone();
         let parent = self.reply_to.as_ref().map(|(id, _)| id.clone());
+        let provider = self.provider;
         let work = cx.background_executor().spawn(async move {
-            let client = live_client()?;
+            let client = live_client(provider)?;
             client.post_update(&item, &body, parent.as_deref())?;
             client.updates(&item, UPDATES)
         });
@@ -702,23 +724,28 @@ struct BoardRead {
     done_label: Option<String>,
 }
 
-/// Reads board `board` (the cache while fresh, else monday.com, else the
+/// Reads board `board` (the cache while fresh, else the tracker, else the
 /// cache) and makes item `item`'s card and the board's facts.
 fn read_board(
+    provider: Provider,
     dir: &std::path::Path,
     project: Option<&std::path::Path>,
     item: &str,
     board: &str,
 ) -> Result<BoardRead, String> {
-    let cache = Cache::new(dir, Provider::Monday);
-    let client: Monday = live_client().unwrap_or_else(|_| cached_client());
+    let cache = Cache::new(dir, provider);
+    let client = live_client(provider).unwrap_or_else(|_| cached_client(provider));
     let binding = (project.and_then(writeback::find_config))
-        .and_then(|(_, config)| config.monday)
-        .filter(|b| !b.board.is_empty() && start_dialog::binds_board(b, board));
-    let snapshot = sprint::board_snapshot(&client, &cache, board, false).map_err(|e| match e {
-        TrackerError::NotConnected => "Connect monday.com to see this card's details.".to_owned(),
-        other => other.to_string(),
-    })?;
+        .and_then(|(_, config)| config.into_binding())
+        .filter(|(p, b)| *p == provider && !b.board.is_empty() && b.works_from(board))
+        .map(|(_, b)| b);
+    let snapshot =
+        sprint::board_snapshot(client.as_ref(), &cache, board, false).map_err(|e| match e {
+            TrackerError::NotConnected => {
+                format!("Connect {} to see this card's details.", provider.label())
+            }
+            other => other.to_string(),
+        })?;
     let schema = snapshot.schema;
     let roles = match binding.as_ref() {
         Some(binding) => binding.roles_for(&schema),
@@ -776,7 +803,8 @@ fn read_board(
     let sprint = (card.as_ref())
         .and_then(|c| c.sprint_name.clone())
         .or_else(|| {
-            sprint::parse_sprint_name(&schema.name, super::today()).map(|_| schema.name.clone())
+            monday_sprint::parse_sprint_name(&schema.name, super::today())
+                .map(|_| schema.name.clone())
         });
     let facts = Facts {
         sprint,

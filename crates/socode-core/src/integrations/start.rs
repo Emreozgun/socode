@@ -9,7 +9,7 @@
 use super::{
     branch,
     sprint::{Card, Sprint},
-    BoardRoles, BoardSchema, ItemDetail, MondayBinding, Provider, Role, StatusKey,
+    BoardRoles, BoardSchema, ItemDetail, Provider, Role, StatusKey, TrackerBinding,
 };
 use crate::worktree::{create::CreateRequest, meta::CreatedBy};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -314,7 +314,7 @@ pub struct StartContext<'a> {
     pub detail: &'a ItemDetail,
     pub sprint: Option<&'a Sprint>,
     /// The project's binding (its In progress label).
-    pub binding: Option<&'a MondayBinding>,
+    pub binding: Option<&'a TrackerBinding>,
     /// The card's board's roles and schema (status and people columns, labels).
     pub roles: &'a BoardRoles,
     pub schema: Option<&'a BoardSchema>,
@@ -338,10 +338,12 @@ pub struct PeopleChange {
 
 /// What the UI does to start, in order: make the branch (in a worktree
 /// when `worktree_folder`), create or pick the chat, send `prompt`, record
-/// a [`CardLink`] ([`StartPlan::link`]), make the monday writes, and save
+/// a [`CardLink`] ([`StartPlan::link`]), make the tracker writes, and save
 /// `prefs`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StartPlan {
+    /// The tracker the card lives in.
+    pub provider: Provider,
     pub item_id: String,
     pub board_id: String,
     pub chat: ChatTarget,
@@ -476,6 +478,7 @@ pub fn plan(ctx: &StartContext, choices: &StartChoices) -> Result<StartPlan, Str
         },
     };
     Ok(StartPlan {
+        provider: card.provider,
         item_id: card.id.clone(),
         board_id: card.board_id.clone(),
         chat: choices.chat,
@@ -501,6 +504,7 @@ mod tests {
 
     fn card() -> Card {
         Card {
+            provider: Provider::Monday,
             id: "1234567890".into(),
             board_id: "s15".into(),
             title: "MSSP tenant list".into(),
@@ -702,7 +706,7 @@ mod tests {
         assert_eq!((link.session_id, link.board_id.as_str()), (42, "s15"));
 
         // The binding's label wins; a bad name or a worktree without a branch is refused.
-        let mut binding = MondayBinding::default();
+        let mut binding = TrackerBinding::default();
         binding
             .status_map
             .insert(StatusKey::InProgress, "Working on it".into());

@@ -1,6 +1,8 @@
-//! Work trackers (monday.com now; Jira and ClickUp later) behind one model:
-//! accounts, boards, items and four statuses SOCode cares about. The UI and
-//! agents talk to [`Tracker`]; each provider maps its own shapes onto it.
+//! Work trackers (monday.com now; Linear, Jira and GitHub Projects next)
+//! behind one model: accounts, boards, items and four statuses SOCode cares
+//! about. The UI and agents talk to [`Tracker`], and the Sprint board to
+//! [`sprint::SprintTracker`]; each provider maps its own shapes onto them.
+//! A project works from one provider's board ([`ProjectIntegrations`]).
 //!
 //! Sign-in is a personal API token kept in the OS credential store. There is
 //! no OAuth sign-in: monday's flow needs a client secret at the token
@@ -19,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 pub use cache::Cache;
-pub use config::{MondayBinding, ProjectIntegrations};
+pub use config::{ProjectIntegrations, TrackerBinding};
 pub use roles::{BoardRoles, Role};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -50,6 +52,23 @@ impl Provider {
         }
     }
 
+    /// What a branch for one of its items starts with ([`WorkItem::branch_name`]).
+    pub fn branch_prefix(self) -> &'static str {
+        match self {
+            Provider::Monday => "mon",
+        }
+    }
+
+    /// A board's address, from the account's `slug` (see [`Account::slug`]).
+    pub fn board_url(self, slug: &str, board: &str) -> Option<String> {
+        if slug.is_empty() {
+            return None;
+        }
+        match self {
+            Provider::Monday => Some(format!("https://{slug}.monday.com/boards/{board}")),
+        }
+    }
+
     /// The data source password store's account of this provider's token.
     pub(crate) fn credential_id(self) -> String {
         format!("integration:{}", self.id())
@@ -57,7 +76,7 @@ impl Provider {
 }
 
 /// The statuses SOCode moves an item through. Each board maps them onto
-/// its own labels ([`MondayBinding::status_map`]).
+/// its own labels ([`TrackerBinding::status_map`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum StatusKey {
@@ -375,9 +394,7 @@ impl WorkItem {
             }
         }
         let slug = slug.trim_matches('-');
-        let prefix = match self.provider {
-            Provider::Monday => "mon",
-        };
+        let prefix = self.provider.branch_prefix();
         if slug.is_empty() {
             format!("{prefix}-{}", self.id)
         } else {
@@ -564,7 +581,13 @@ impl fmt::Display for TrackerError {
 
 impl std::error::Error for TrackerError {}
 
-/// What every provider offers.
+/// What a provider cannot do, as an error.
+pub fn unsupported(provider: Provider, what: &str) -> TrackerError {
+    TrackerError::Api(format!("{} cannot {what}.", provider.label()))
+}
+
+/// What every provider offers. The writes past [`Tracker::set_status`]
+/// have defaults that refuse, so a provider adds them as it learns them.
 pub trait Tracker: Send + Sync {
     fn provider(&self) -> Provider;
     fn me(&self) -> Result<Account, TrackerError>;
@@ -580,6 +603,86 @@ pub trait Tracker: Send + Sync {
         column: &str,
         label: &str,
     ) -> Result<(), TrackerError>;
+
+    /// A board's columns and groups; the provider's cheaper call when it
+    /// has one.
+    fn schema(&self, board: &str) -> Result<BoardSchema, TrackerError> {
+        self.board(board).map(|snapshot| snapshot.schema)
+    }
+
+    /// A board's saved views; none where the provider has no such thing.
+    fn views(&self, _board: &str) -> Result<Vec<views::BoardView>, TrackerError> {
+        Ok(Vec::new())
+    }
+
+    /// An item with its newest `updates` comments (and their replies).
+    fn item_detail(&self, id: &str, _updates: usize) -> Result<ItemDetail, TrackerError> {
+        self.item(id)
+    }
+
+    /// An item's newest `limit` comments with their replies.
+    fn updates(&self, item: &str, limit: usize) -> Result<Vec<Comment>, TrackerError> {
+        self.item_detail(item, limit).map(|detail| detail.comments)
+    }
+
+    /// Posts a comment on `item`, or a reply to the comment `parent`;
+    /// answers its id (empty when the provider did not say).
+    fn post_update(
+        &self,
+        item: &str,
+        body: &str,
+        parent: Option<&str>,
+    ) -> Result<String, TrackerError> {
+        match parent {
+            None => self.comment(item, body).map(|()| String::new()),
+            Some(_) => Err(unsupported(self.provider(), "reply to comments")),
+        }
+    }
+
+    /// Sets a column from its plain text (a dropdown's label, ...); empty
+    /// clears it.
+    fn set_value(
+        &self,
+        _board: &str,
+        _item: &str,
+        _column: &str,
+        _value: &str,
+    ) -> Result<(), TrackerError> {
+        Err(unsupported(self.provider(), "change this field"))
+    }
+
+    /// Replaces the people in a people column; empty clears it.
+    fn set_people(
+        &self,
+        _board: &str,
+        _item: &str,
+        _column: &str,
+        _users: &[String],
+    ) -> Result<(), TrackerError> {
+        Err(unsupported(self.provider(), "change assignees"))
+    }
+
+    /// Sets a number (story points); `None` clears it.
+    fn set_number(
+        &self,
+        _board: &str,
+        _item: &str,
+        _column: &str,
+        _value: Option<f64>,
+    ) -> Result<(), TrackerError> {
+        Err(unsupported(self.provider(), "change this number"))
+    }
+
+    /// Sets a date; `None` clears it.
+    fn set_date(
+        &self,
+        _board: &str,
+        _item: &str,
+        _column: &str,
+        _value: Option<chrono::NaiveDate>,
+    ) -> Result<(), TrackerError> {
+        Err(unsupported(self.provider(), "change dates"))
+    }
 }
 
 /// The saved token. `Err` means the credential store could not be read.
@@ -599,12 +702,25 @@ pub fn forget_token(provider: Provider) {
 
 /// A client for `provider` signed in with its saved token.
 pub fn connect(provider: Provider) -> Result<Box<dyn Tracker>, TrackerError> {
+    connect_sprints(provider).map(|client| client as Box<dyn Tracker>)
+}
+
+/// [`connect`] for the Sprint board.
+pub fn connect_sprints(provider: Provider) -> Result<Box<dyn sprint::SprintTracker>, TrackerError> {
     let token = token(provider)
         .map_err(TrackerError::Api)?
         .ok_or(TrackerError::NotConnected)?;
     Ok(match provider {
         Provider::Monday => Box::new(monday::Monday::new(token)),
     })
+}
+
+/// A client for `provider` that never goes online: reads answer from the
+/// cache, writes fail.
+pub fn offline(provider: Provider) -> Box<dyn sprint::SprintTracker> {
+    match provider {
+        Provider::Monday => Box::new(monday::Monday::offline()),
+    }
 }
 
 #[cfg(test)]

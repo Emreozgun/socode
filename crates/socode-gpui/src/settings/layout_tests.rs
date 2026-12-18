@@ -540,7 +540,10 @@ fn a_project_board_binding_saves_to_the_shared_project_file(cx: &mut TestAppCont
             assert!(matches!(&view.integrations.notice, Some(Ok(_))));
         })
         .unwrap();
-    let saved = ProjectIntegrations::load(project.path()).monday.unwrap();
+    let saved = ProjectIntegrations::load(project.path())
+        .into_binding()
+        .unwrap()
+        .1;
     assert_eq!(
         (saved.board.as_str(), saved.board_name.as_str()),
         ("9", "Sprint")
@@ -552,7 +555,7 @@ fn a_project_board_binding_saves_to_the_shared_project_file(cx: &mut TestAppCont
     window
         .update(visual, |view, _, cx| view.save_monday_binding(true, cx))
         .unwrap();
-    assert_eq!(ProjectIntegrations::load(project.path()).monday, None);
+    assert_eq!(ProjectIntegrations::load(project.path()).binding(), None);
 }
 
 #[gpui::test]
@@ -665,7 +668,10 @@ fn sprint_source_role_overrides_and_the_branch_prefix_round_trip(cx: &mut TestAp
             .debug_bounds("settings-select-monday-sprints-board")
             .is_some()
     );
-    let saved = ProjectIntegrations::load(project.path()).monday.unwrap();
+    let saved = ProjectIntegrations::load(project.path())
+        .into_binding()
+        .unwrap()
+        .1;
     assert_eq!(
         saved.sprint_source,
         Some(SprintSource::DevBoards {

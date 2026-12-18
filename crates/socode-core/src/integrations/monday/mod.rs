@@ -1,13 +1,13 @@
 //! monday.com's GraphQL API (`api.monday.com/v2`), pinned to one version.
 //!
-//! Besides the provider-neutral [`Tracker`], [`Monday`] has monday-only
-//! calls the Sprint board needs (inherent methods, not on the trait, since
-//! other trackers have no groups, board relations or column JSON):
-//! [`Monday::change_column_value`], [`Monday::set_people`],
-//! [`Monday::set_number`], [`Monday::set_date`], [`Monday::set_relation`],
-//! [`Monday::move_item_to_group`], [`Monday::move_item_to_board`],
-//! [`Monday::create_item`], [`Monday::post_update`] (with replies),
-//! [`Monday::updates`], [`Monday::item_detail`] and [`Monday::schema`].
+//! [`Monday`] answers the provider-neutral [`Tracker`] and, in [`sprint`],
+//! [`super::sprint::SprintTracker`]. Calls only monday has stay inherent
+//! methods (other trackers have no groups, board relations or column JSON):
+//! [`Monday::change_column_value`], [`Monday::set_relation`],
+//! [`Monday::move_item_to_group`], [`Monday::move_item_to_board`] and
+//! [`Monday::create_item`].
+pub mod sprint;
+
 use super::{
     Account, BoardSchema, BoardSnapshot, Cell, Column, Comment, Container, FileRef, Group,
     ItemDetail, PeopleCell, Provider, StatusCell, StatusOption, SubItem, Tracker, TrackerError,
@@ -76,6 +76,14 @@ pub trait Transport: Send + Sync {
 
 struct Http(ureq::Agent);
 
+struct Offline;
+
+impl Transport for Offline {
+    fn post(&self, _: &str, _: &Value) -> Result<(u16, Value), String> {
+        Err("offline".into())
+    }
+}
+
 impl Transport for Http {
     fn post(&self, token: &str, body: &Value) -> Result<(u16, Value), String> {
         let response = match self
@@ -122,6 +130,12 @@ impl Monday {
             transport,
             basic: Default::default(),
         }
+    }
+
+    /// A client that never reaches monday.com: every read falls back to
+    /// the cache, every write fails.
+    pub fn offline() -> Self {
+        Self::with_transport(String::new(), Box::new(Offline))
     }
 
     /// A client signed in with the saved token.
@@ -946,6 +960,71 @@ fn items_and_cursor(page: &Value, board: &str) -> (Vec<WorkItem>, Option<String>
 impl Tracker for Monday {
     fn provider(&self) -> Provider {
         Provider::Monday
+    }
+
+    fn schema(&self, board: &str) -> Result<BoardSchema, TrackerError> {
+        Monday::schema(self, board)
+    }
+
+    fn views(&self, board: &str) -> Result<Vec<super::views::BoardView>, TrackerError> {
+        Monday::views(self, board)
+    }
+
+    fn item_detail(&self, id: &str, updates: usize) -> Result<ItemDetail, TrackerError> {
+        Monday::item_detail(self, id, updates)
+    }
+
+    fn updates(&self, item: &str, limit: usize) -> Result<Vec<Comment>, TrackerError> {
+        Monday::updates(self, item, limit)
+    }
+
+    fn post_update(
+        &self,
+        item: &str,
+        body: &str,
+        parent: Option<&str>,
+    ) -> Result<String, TrackerError> {
+        Monday::post_update(self, item, body, parent)
+    }
+
+    fn set_value(
+        &self,
+        board: &str,
+        item: &str,
+        column: &str,
+        value: &str,
+    ) -> Result<(), TrackerError> {
+        self.change_simple_value(board, item, column, value)
+    }
+
+    fn set_people(
+        &self,
+        board: &str,
+        item: &str,
+        column: &str,
+        users: &[String],
+    ) -> Result<(), TrackerError> {
+        Monday::set_people(self, board, item, column, users)
+    }
+
+    fn set_number(
+        &self,
+        board: &str,
+        item: &str,
+        column: &str,
+        value: Option<f64>,
+    ) -> Result<(), TrackerError> {
+        Monday::set_number(self, board, item, column, value)
+    }
+
+    fn set_date(
+        &self,
+        board: &str,
+        item: &str,
+        column: &str,
+        value: Option<chrono::NaiveDate>,
+    ) -> Result<(), TrackerError> {
+        Monday::set_date(self, board, item, column, value)
     }
 
     fn me(&self) -> Result<Account, TrackerError> {

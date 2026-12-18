@@ -1,11 +1,10 @@
 //! The backlog panel beside the lanes: cards waiting for a sprint (the
 //! backlog board's, or the Tasks board's without a sprint). Cards drag
-//! from it into a lane and from the lanes onto it; both move the item on
-//! monday.com (`sprint::move_to_sprint`).
+//! from it into a lane and from the lanes onto it; both move the item in
+//! the tracker (`SprintTracker::move_to_sprint`).
 use super::{SprintBoardView, Undo, card, lanes, model};
 use crate::theme::*;
 use gpui::{AnyElement, Context, DragMoveEvent, FontWeight, Role, div, prelude::*, px};
-use socode_core::integrations::{Tracker, sprint};
 
 pub(super) const WIDTH: f32 = 300.;
 
@@ -30,7 +29,7 @@ impl SprintBoardView {
         self.write(
             "Moving the card to the backlog",
             Undo::ToBacklog(moved),
-            move |client, cache| sprint::move_to_sprint(client, cache, &source, &item, None),
+            move |client, cache| client.move_to_sprint(cache, &source, &item, None),
             cx,
         );
     }
@@ -80,12 +79,12 @@ impl SprintBoardView {
             "Moving the card into the sprint",
             Undo::FromBacklog { card, index: at },
             move |client, cache| {
-                sprint::move_to_sprint(client, cache, &source, &item, Some(&target))?;
+                client.move_to_sprint(cache, &source, &item, Some(&target))?;
                 match (column, label) {
                     (Some(column), Some(label)) => {
                         client.set_status(&board, &item, &column, &label)
                     }
-                    (Some(column), None) => client.change_simple_value(&board, &item, &column, ""),
+                    (Some(column), None) => client.set_value(&board, &item, &column, ""),
                     (None, _) => Ok(()),
                 }
             },
