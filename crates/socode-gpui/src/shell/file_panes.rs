@@ -100,6 +100,48 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_single_click_in_the_explorer_previews_the_file_and_keeps_the_keyboard(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::Focusable;
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, _, session) = window(cx);
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        let explorer = window
+            .update(visual, |shell, w, cx| {
+                shell.open(session, w, cx);
+                shell.ensure_right_panel(w, cx);
+                shell.set_right_panel_open(true, w, cx);
+                let panel = shell.right_panel.as_ref().unwrap();
+                assert_eq!(panel.read(cx).tab(), crate::right_panel::RightTab::Files);
+                panel.read(cx).explorer.clone()
+            })
+            .unwrap();
+        visual.run_until_parked();
+        let mut open = |preview: bool, name: &str| {
+            let path = format!("/work/monocode/{name}");
+            window
+                .update(visual, |_, w, cx| {
+                    // What a click on a file's row does.
+                    w.focus(&explorer.focus_handle(cx), cx);
+                    explorer.update(cx, |_, cx| {
+                        cx.emit(crate::explorer::OpenFile { path, preview })
+                    });
+                })
+                .unwrap();
+            visual.run_until_parked();
+            window
+                .update(visual, |_, w, cx| explorer.focus_handle(cx).is_focused(w))
+                .unwrap()
+        };
+        // A single click shows the file; Delete and Copy still reach its row.
+        assert!(open(true, "a.rs"));
+        // A double click or Enter moves the keyboard into the file.
+        assert!(!open(false, "a.rs"));
+        assert!(open(true, "b.rs"));
+    }
+
+    #[gpui::test]
     fn a_file_tab_opens_its_files_history_and_escape_closes_it(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_reduce_motion(true));
         let (window, _, session) = window(cx);

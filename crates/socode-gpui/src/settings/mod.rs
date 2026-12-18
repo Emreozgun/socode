@@ -145,6 +145,8 @@ pub(crate) enum SettingsEvent {
     },
     ResetMono(String),
     MonoSidebar(String, bool, bool),
+    /// Settings → Monos: leave Settings for this Mono's own settings.
+    ConfigureMono(String),
     /// Settings → General's "Set up SOCode…": the onboarding again.
     Onboard,
     /// Settings → Browser → Users: a change to Browser mode's users.

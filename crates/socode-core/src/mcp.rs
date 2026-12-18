@@ -952,6 +952,8 @@ pub struct ServerStatus {
     pub health: Health,
     /// What follows the status, such as the reason a connection failed.
     pub detail: String,
+    /// The command or URL Claude Code connects to.
+    pub target: String,
 }
 
 impl ServerStatus {
@@ -1027,6 +1029,11 @@ fn parse_claude_list(output: &str) -> Vec<ServerStatus> {
             source: source.into(),
             health,
             detail: detail.into(),
+            target: target
+                .strip_suffix(')')
+                .and_then(|t| t.rsplit_once(" ("))
+                .map_or(target, |(t, _)| t)
+                .into(),
         });
     }
     servers
@@ -1076,6 +1083,126 @@ pub fn forget_status() {
         .clear();
 }
 
+/// The name Claude Code gives a server inside its tool names
+/// (`mcp__<key>__<tool>`): anything but letters, digits, `_` and `-` becomes `_`.
+pub fn tool_key(server: &str) -> String {
+    server
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+type ToolCache = std::collections::HashMap<PathBuf, Vec<String>>;
+fn tool_cache() -> &'static std::sync::Mutex<ToolCache> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<ToolCache>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// Keeps the tools a Claude Code session in `cwd` announced when it started,
+/// so the MCP panel can list each server's tools without connecting itself.
+pub fn remember_session_tools(cwd: &Path, tools: &Value) {
+    let Some(tools) = tools.as_array() else {
+        return;
+    };
+    let names: Vec<String> = tools
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|name| name.starts_with("mcp__"))
+        .map(str::to_owned)
+        .collect();
+    tool_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(crate::scm::expand_home(cwd), names);
+}
+
+/// The tools `server` offered the last Claude Code session in `cwd`, without
+/// their `mcp__<server>__` prefix, or `None` before any session started there.
+pub fn session_tools(cwd: &str, server: &str) -> Option<Vec<String>> {
+    let cache = tool_cache().lock().unwrap_or_else(|e| e.into_inner());
+    let names = cache.get(&expand_home(cwd))?;
+    let prefix = format!("mcp__{}__", tool_key(server));
+    Some(
+        names
+            .iter()
+            .filter_map(|name| name.strip_prefix(&prefix))
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
+fn claude_user_config() -> Result<PathBuf, String> {
+    Ok(PathBuf::from(dirs_home().ok_or("Home directory not found")?).join(".claude.json"))
+}
+
+/// The servers Claude Code's `/mcp` turned off for the project in `cwd`
+/// (`projects.<cwd>.disabledMcpServers` in `~/.claude.json`).
+pub fn claude_disabled_servers(cwd: &str) -> Vec<String> {
+    let Ok(path) = claude_user_config() else {
+        return Vec::new();
+    };
+    disabled_servers_in(read_json(&path).as_ref(), &expand_home(cwd))
+}
+
+fn disabled_servers_in(config: Option<&Value>, project: &Path) -> Vec<String> {
+    config
+        .and_then(|config| {
+            config["projects"][project.to_string_lossy().as_ref()].get("disabledMcpServers")
+        })
+        .and_then(Value::as_array)
+        .map(|names| {
+            names
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Turns `name` off or back on for the project in `cwd`, the way Claude
+/// Code's `/mcp` → "Disable in this project" does. Warm sessions keep their
+/// connections; the caller reloads them.
+pub fn set_claude_server_disabled(cwd: &str, name: &str, disabled: bool) -> Result<(), String> {
+    let path = claude_user_config()?;
+    set_disabled_in(&path, &expand_home(cwd), name, disabled)
+}
+
+fn set_disabled_in(path: &Path, project: &Path, name: &str, disabled: bool) -> Result<(), String> {
+    let key = project.to_string_lossy().into_owned();
+    write_json_config(path, |root| {
+        let root = root
+            .as_object_mut()
+            .ok_or("~/.claude.json is not an object")?;
+        let projects = root
+            .entry("projects")
+            .or_insert_with(|| serde_json::json!({}))
+            .as_object_mut()
+            .ok_or("Invalid projects in ~/.claude.json")?;
+        let project = projects
+            .entry(key)
+            .or_insert_with(|| serde_json::json!({}))
+            .as_object_mut()
+            .ok_or("Invalid project in ~/.claude.json")?;
+        let list = project
+            .entry("disabledMcpServers")
+            .or_insert_with(|| serde_json::json!([]))
+            .as_array_mut()
+            .ok_or("Invalid disabledMcpServers in ~/.claude.json")?;
+        list.retain(|known| known.as_str() != Some(name));
+        if disabled {
+            list.push(Value::String(name.to_owned()));
+        }
+        Ok(())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1109,6 +1236,60 @@ mod tests {
         assert!(!servers[3].can_sign_in());
         assert!(servers[4].can_sign_in());
         assert_eq!(servers[5].health, Health::PendingApproval);
+        assert_eq!(servers[0].target, "https://mcp.canva.com/mcp");
+        assert_eq!(servers[1].target, "https://mcp.stripe.com");
+        assert_eq!(servers[3].target, "npx -y rea-agents@6.4.0 mcp");
+    }
+
+    #[test]
+    fn session_tools_are_grouped_by_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_string_lossy().into_owned();
+        assert_eq!(session_tools(&cwd, "recraft"), None);
+        remember_session_tools(
+            dir.path(),
+            &serde_json::json!([
+                "Read",
+                "mcp__recraft__generate_image",
+                "mcp__recraft__vectorize_image",
+                "mcp__claude_ai_Notion__notion-search",
+                "mcp__plugin_stripe_stripe__create_customer",
+            ]),
+        );
+        assert_eq!(
+            session_tools(&cwd, "recraft").unwrap(),
+            ["generate_image", "vectorize_image"]
+        );
+        assert_eq!(
+            session_tools(&cwd, "claude.ai Notion").unwrap(),
+            ["notion-search"]
+        );
+        assert_eq!(
+            session_tools(&cwd, "plugin:stripe:stripe").unwrap(),
+            ["create_customer"]
+        );
+        assert!(session_tools(&cwd, "rea").unwrap().is_empty());
+    }
+
+    #[test]
+    fn disabling_a_server_edits_only_its_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".claude.json");
+        std::fs::write(
+            &path,
+            r#"{"mcpServers":{"a":{"command":"x"}},"projects":{"/p":{"allowedTools":[]},"/q":{"disabledMcpServers":["b"]}}}"#,
+        )
+        .unwrap();
+        let project = Path::new("/p");
+        set_disabled_in(&path, project, "recraft", true).unwrap();
+        set_disabled_in(&path, project, "recraft", true).unwrap();
+        let config = read_json(&path);
+        assert_eq!(disabled_servers_in(config.as_ref(), project), ["recraft"]);
+        assert_eq!(disabled_servers_in(config.as_ref(), Path::new("/q")), ["b"]);
+        assert_eq!(config.as_ref().unwrap()["mcpServers"]["a"]["command"], "x");
+        set_disabled_in(&path, project, "recraft", false).unwrap();
+        let config = read_json(&path);
+        assert!(disabled_servers_in(config.as_ref(), project).is_empty());
     }
 
     #[test]

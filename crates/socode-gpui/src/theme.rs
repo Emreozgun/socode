@@ -234,6 +234,31 @@ pub(crate) fn accent_color() -> Hsla {
             .unwrap_or_else(|| rgb(ACCENT).into())
     })
 }
+/// What a run or debug control does, for the colour of its icon: the
+/// buttons that start, step and stop a program tell apart at a glance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RunTint {
+    /// Start a program, or let a paused one go on.
+    Run,
+    /// Start a program under the debugger.
+    Debug,
+    /// Pause, or step over, into or out.
+    Step,
+    /// Start again what is running.
+    Restart,
+    Stop,
+}
+/// The colour of a run or debug control's icon, dark enough on a light
+/// theme and bright enough on a dark one to read at 13px.
+pub(crate) fn run_tint(tint: RunTint) -> Hsla {
+    let (dark, light) = match tint {
+        RunTint::Run | RunTint::Restart => (0x4ade80, 0x16a34a),
+        RunTint::Debug => (0xfb923c, 0xea580c),
+        RunTint::Step => (0x60a5fa, 0x2563eb),
+        RunTint::Stop => (0xf87171, 0xdc2626),
+    };
+    rgb(if is_light() { light } else { dark }).into()
+}
 pub(crate) fn content(alpha: f32) -> Hsla {
     let mut color: Hsla = TOKENS.with(|t| {
         t.borrow()
@@ -571,7 +596,7 @@ pub(crate) fn icon_button_hover(
     path: &'static str,
     hover_alpha: f32,
 ) -> Stateful<Div> {
-    chrome_button(id, label, path, true, hover_alpha)
+    chrome_button(id, label, path, true, hover_alpha, None)
 }
 pub(crate) fn icon_button_enabled(
     id: &'static str,
@@ -579,7 +604,18 @@ pub(crate) fn icon_button_enabled(
     path: &'static str,
     enabled: bool,
 ) -> Stateful<Div> {
-    chrome_button(id, label, path, enabled, 0.1)
+    chrome_button(id, label, path, enabled, 0.1, None)
+}
+/// [`icon_button_enabled`] for a run or debug control, its icon in the
+/// colour of what it does.
+pub(crate) fn icon_button_tinted(
+    id: &'static str,
+    label: &'static str,
+    path: &'static str,
+    enabled: bool,
+    tint: RunTint,
+) -> Stateful<Div> {
+    chrome_button(id, label, path, enabled, 0.1, Some(run_tint(tint)))
 }
 fn chrome_button(
     id: &'static str,
@@ -587,7 +623,14 @@ fn chrome_button(
     path: &'static str,
     enabled: bool,
     hover_alpha: f32,
+    tint: Option<Hsla>,
 ) -> Stateful<Div> {
+    // A tinted icon keeps its colour under the pointer and fades when off.
+    let ink = match tint {
+        Some(tint) => tint.opacity(if enabled { 1. } else { 0.35 }),
+        None => content(if enabled { 0.5 } else { 0.25 }),
+    };
+    let hover_ink = tint.unwrap_or(content(1.));
     div()
         .id(id)
         .role(Role::Button)
@@ -605,13 +648,9 @@ fn chrome_button(
         .when(enabled, |d| {
             d.hover(|s| s.bg(content(hover_alpha)).text_color(content(1.)))
         })
-        .child(
-            icon(path, 14.)
-                .text_color(content(if enabled { 0.5 } else { 0.25 }))
-                .when(enabled, |i| {
-                    i.group_hover("chrome-button", |s| s.text_color(content(1.)))
-                }),
-        )
+        .child(icon(path, 14.).text_color(ink).when(enabled, |i| {
+            i.group_hover("chrome-button", |s| s.text_color(hover_ink))
+        }))
 }
 /// A tooltip naming what a control does, drawn like the rest of the chrome's.
 pub(crate) struct Tip(SharedString);

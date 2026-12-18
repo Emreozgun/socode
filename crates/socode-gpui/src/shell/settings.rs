@@ -248,6 +248,12 @@ impl Shell {
                     }
                     this.sync_settings(cx);
                 }
+                SettingsEvent::ConfigureMono(id) => {
+                    this.close_settings(window, cx);
+                    if let Some(m) = this.monos.clone() {
+                        m.update(cx, |m, cx| m.open_settings(id, window, cx));
+                    }
+                }
                 SettingsEvent::BrowserUser(action) => {
                     this.run_browser_user_action(action.clone(), window, cx)
                 }

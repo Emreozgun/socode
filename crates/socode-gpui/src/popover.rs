@@ -912,6 +912,8 @@ pub(crate) struct RowButton {
     /// The tooltip, or the button's text when `text` is set.
     pub label: SharedString,
     pub text: bool,
+    /// The icon's colour, for a run or debug control.
+    pub tint: Option<Hsla>,
 }
 impl RowButton {
     pub(crate) fn icon(
@@ -924,6 +926,7 @@ impl RowButton {
             icon,
             label: label.into(),
             text: false,
+            tint: None,
         }
     }
     pub(crate) fn text(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
@@ -932,7 +935,12 @@ impl RowButton {
             icon: "",
             label: label.into(),
             text: true,
+            tint: None,
         }
+    }
+    pub(crate) fn tinted(mut self, tint: Hsla) -> Self {
+        self.tint = Some(tint);
+        self
     }
 }
 impl MenuAction {
@@ -1831,7 +1839,9 @@ impl Menu {
                         .tooltip(tip(button.label.clone()))
                         .text_color(content(0.55))
                         .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
-                        .child(icon(button.icon, 13.).text_color(content(0.7)))
+                        .child(
+                            icon(button.icon, 13.).text_color(button.tint.unwrap_or(content(0.7))),
+                        )
                 }
             })
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())

@@ -384,6 +384,7 @@ impl Shell {
                     .child(card)
                     .child(footer),
             )
+            .children(self.tool_bar(cx))
             .children(self.sidebar_resize(cx))
             .into_any_element();
         if let Some(overlay) = overlay {
@@ -547,6 +548,7 @@ impl Shell {
             )
             .children(self.sidebar_resize(cx))
             .children(panel.map(|panel| div().h_full().bg(pane_fill()).child(panel)))
+            .children(self.tool_bar(cx))
             .when(show_navigation, |d| {
                 d.child(
                     // The traffic lights, toggle and arrows ride above the sidebar's
@@ -601,6 +603,9 @@ impl Shell {
                 6. + CORNER_BUTTONS_WIDTH + 12. + controls
             };
         }
+        if self.tool_bar_shown(cx) {
+            return super::tool_bar::WIDTH + controls;
+        }
         if !self.git.read(cx).available() {
             return 6. + 24. + 12. + controls;
         }
@@ -624,6 +629,14 @@ impl Shell {
             .flex_shrink_0()
             .flex()
             .items_center();
+        if self.tool_bar_shown(cx) {
+            return row
+                .w(px(self.corner_room(cx)))
+                .justify_center()
+                .pr(px(self.window_controls))
+                .child(self.file_search_button(cx))
+                .into_any_element();
+        }
         if !self.git.read(cx).available() {
             return row
                 .pl_1p5()
@@ -653,7 +666,7 @@ impl Shell {
             (
                 "right-panel-worktrees",
                 "Worktrees",
-                "git-branch-2",
+                "layers-01",
                 RightTab::Worktrees,
             ),
         ];
@@ -987,6 +1000,36 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         (window, manager, id, session)
+    }
+
+    #[gpui::test]
+    fn settings_open_a_monos_own_settings(cx: &mut TestAppContext) {
+        let (window, manager, id, _) = mixed_window(cx);
+        window
+            .update(cx, |shell, w, cx| {
+                shell.open_settings(crate::settings::Section::Monos, w, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| {
+                let settings = shell.settings.clone().unwrap();
+                settings.update(cx, |_, cx| {
+                    cx.emit(crate::settings::SettingsEvent::ConfigureMono(id.clone()))
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, w, cx| {
+                assert!(shell.settings.is_none());
+                assert_eq!(manager.read(cx).active.as_deref(), Some(id.as_str()));
+                assert!(
+                    manager.update(cx, |m, cx| m.dismiss_settings(w, cx)),
+                    "the Mono's settings are open"
+                );
+            })
+            .unwrap();
     }
 
     #[gpui::test]
