@@ -45,12 +45,13 @@ const CONTENT_FIELDS: &str = "... on Issue { id number title url state updatedAt
        labels(first: 10) { nodes { name } } } \
      ... on DraftIssue { id title updatedAt assignees(first: 10) { nodes { id login name } } }";
 
-const VALUE_FIELDS: &str = "field { ... on ProjectV2FieldCommon { id } } \
-     ... on ProjectV2ItemFieldSingleSelectValue { optionId name color } \
-     ... on ProjectV2ItemFieldIterationValue { iterationId title } \
-     ... on ProjectV2ItemFieldNumberValue { number } \
-     ... on ProjectV2ItemFieldDateValue { date } \
-     ... on ProjectV2ItemFieldTextValue { text }";
+/// Each value's field, asked inside every fragment: the values are a union.
+const VALUE_FIELDS: &str = "\
+     ... on ProjectV2ItemFieldSingleSelectValue { optionId name color field { ... on ProjectV2FieldCommon { id } } } \
+     ... on ProjectV2ItemFieldIterationValue { iterationId title field { ... on ProjectV2FieldCommon { id } } } \
+     ... on ProjectV2ItemFieldNumberValue { number field { ... on ProjectV2FieldCommon { id } } } \
+     ... on ProjectV2ItemFieldDateValue { date field { ... on ProjectV2FieldCommon { id } } } \
+     ... on ProjectV2ItemFieldTextValue { text field { ... on ProjectV2FieldCommon { id } } }";
 
 /// Runs `gh api graphql` in a project's folder, so its account signs in.
 struct GhCli {
@@ -487,7 +488,8 @@ impl Tracker for GitHubProjects {
     }
 
     fn me(&self) -> Result<Account, TrackerError> {
-        let data = self.query("query { viewer { id login name email } }", json!({}))?;
+        // No `email`: it needs the `user:email` scope, which `gh` does not ask for.
+        let data = self.query("query { viewer { id login name } }", json!({}))?;
         let viewer = data
             .get("viewer")
             .filter(|v| !v.is_null())
@@ -495,7 +497,7 @@ impl Tracker for GitHubProjects {
         Ok(Account {
             id: text(viewer, "id"),
             name: opt_text(viewer, "name").unwrap_or_else(|| text(viewer, "login")),
-            email: text(viewer, "email"),
+            email: String::new(),
             team: String::new(),
             slug: text(viewer, "login"),
         })
@@ -876,5 +878,82 @@ pub(crate) mod tests {
             Some(TrackerError::Unauthorized)
         );
         assert_eq!(error_of(200, &json!({ "data": {} })), None);
+    }
+
+    /// Every query and mutation against a real project
+    /// (`SOCODE_LIVE_GITHUB_PROJECT`, a `PVT_…` id), through the GitHub CLI:
+    /// `cargo test -p socode-core live_github -- --ignored --nocapture`.
+    /// Mutations go to made-up ids, so GitHub checks them and writes nothing.
+    #[test]
+    #[ignore]
+    fn live_github_queries_are_valid() {
+        use crate::integrations::sprint::SprintTracker;
+        let project = std::env::var("SOCODE_LIVE_GITHUB_PROJECT").expect("a PVT_ id");
+        let client = GitHubProjects::new(None);
+        let me = client.me().unwrap();
+        println!("me: {}", me.slug);
+        let boards = client.boards().unwrap();
+        assert!(boards.iter().any(|b| b.id == project), "{boards:?}");
+        let snapshot = client.board(&project).unwrap();
+        println!(
+            "board: {} columns, {} items",
+            snapshot.schema.columns.len(),
+            snapshot.items.len()
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let cache = crate::integrations::Cache::new(dir.path(), Provider::GitHub);
+        let binding = crate::integrations::TrackerBinding {
+            board: project.clone(),
+            ..Default::default()
+        };
+        let today = chrono::Local::now().date_naive();
+        let source = client
+            .sprint_source(&cache, &binding, today)
+            .unwrap()
+            .unwrap();
+        let sprints = client
+            .sprints(&cache, &binding, &source, true, today)
+            .unwrap();
+        println!(
+            "sprints: {:?}",
+            sprints.iter().map(|s| &s.name).collect::<Vec<_>>()
+        );
+        if let Some(item) = snapshot.items.first() {
+            let detail = client.item_detail(&item.id, 5).unwrap();
+            println!(
+                "item: {} ({} comments)",
+                detail.item.title,
+                detail.comments.len()
+            );
+        }
+        // Schema errors say so; a made-up id only says it resolves to nothing.
+        let schema_error = |result: Result<(), TrackerError>| match result {
+            Err(TrackerError::Api(message))
+                if [
+                    "Field '",
+                    "Selections",
+                    "doesn't",
+                    "Argument",
+                    "Variable",
+                    "Expected type",
+                    "not defined",
+                ]
+                .iter()
+                .any(|needle| message.contains(needle)) =>
+            {
+                panic!("invalid query: {message}")
+            }
+            other => println!("  ok ({other:?})"),
+        };
+        let fake = "PVTI_lADOAAAAAA4AAAAAzgAAAAA";
+        schema_error(client.set_iteration(&project, fake, "PVTIF_x", Some("x")));
+        schema_error(client.set_iteration(&project, fake, "PVTIF_x", None));
+        schema_error(client.set_status(&project, fake, "PVTSSF_x", "Done"));
+        schema_error(client.set_people(&project, fake, ASSIGNEES, &["U_x".into()]));
+        schema_error(client.comment(fake, "x"));
+        schema_error(client.set_number(&project, fake, "PVTF_x", Some(1.0)));
+        schema_error(client.set_date(&project, fake, "PVTF_x", None));
+        schema_error(client.item_detail(fake, 5).map(drop));
+        schema_error(client.updates(fake, 5).map(drop));
     }
 }
