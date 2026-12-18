@@ -695,3 +695,54 @@ fn sprint_source_role_overrides_and_the_branch_prefix_round_trip(cx: &mut TestAp
     let file = std::fs::read_to_string(ProjectIntegrations::path(project.path())).unwrap();
     assert!(!file.contains("YCY"), "{file}");
 }
+
+#[gpui::test]
+fn performance_keeps_the_idle_agent_choices_and_saves_a_picked_timeout(cx: &mut TestAppContext) {
+    assert!(
+        model::GROUPS
+            .iter()
+            .any(|(_, sections)| sections.contains(&Section::Performance))
+    );
+    for (query, setting) in [
+        ("idle agents", "idle-agents"),
+        ("timeout", "idle-agent-timeout"),
+        ("faster follow-up", "idle-agents"),
+    ] {
+        assert!(
+            model::search(query, "")
+                .iter()
+                .any(|r| r.section == Section::Performance && r.setting == Some(setting)),
+            "{query}"
+        );
+    }
+    let window = window(Section::Performance, cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("settings-select-idle-agents").is_some());
+    let changed = std::rc::Rc::new(RefCell::new(Vec::new()));
+    let seen = changed.clone();
+    window
+        .update(visual, |_, _, cx| {
+            cx.subscribe_self(move |_, event: &SettingsEvent, _| {
+                if let SettingsEvent::Changed(prefs) = event {
+                    seen.borrow_mut().push(prefs.idle_agent_minutes);
+                }
+            })
+            .detach();
+        })
+        .unwrap();
+    let menu = visual
+        .debug_bounds("settings-select-idle-agent-timeout")
+        .unwrap();
+    visual.simulate_click(menu.center(), Default::default());
+    visual.run_until_parked();
+    // "Never" is the last of the eight choices.
+    assert_eq!(IDLE_TIMEOUT_CHOICES.len(), 8);
+    assert_eq!(IDLE_TIMEOUT_CHOICES[7].0, 0);
+    let option = visual
+        .debug_bounds("settings-option-idle-agent-timeout-7")
+        .expect("the menu lists Never");
+    visual.simulate_click(option.center(), Default::default());
+    visual.run_until_parked();
+    assert_eq!(*changed.borrow(), [0]);
+}

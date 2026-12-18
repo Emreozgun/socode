@@ -416,6 +416,9 @@ impl Shell {
         socode_core::provider::configure_idle_agents(
             self.workspace.preferences.idle_agents as usize,
         );
+        socode_core::provider::configure_idle_timeout(
+            self.workspace.preferences.idle_agent_minutes as u64,
+        );
         socode_core::accounts::set_claude_entrypoint(self.workspace.preferences.claude_entrypoint);
         self.apply_usage_counts();
         // Turning it off closes the clients' connections: only on a change.
@@ -741,6 +744,7 @@ mod tests {
             "settings-nav-browser",
             "settings-nav-chat",
             "settings-nav-providers",
+            "settings-nav-performance",
             "settings-nav-mcp",
             "settings-nav-skills",
             "settings-nav-monos",
