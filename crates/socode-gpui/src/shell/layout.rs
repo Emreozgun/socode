@@ -990,6 +990,36 @@ mod tests {
     }
 
     #[gpui::test]
+    fn settings_open_a_monos_own_settings(cx: &mut TestAppContext) {
+        let (window, manager, id, _) = mixed_window(cx);
+        window
+            .update(cx, |shell, w, cx| {
+                shell.open_settings(crate::settings::Section::Monos, w, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| {
+                let settings = shell.settings.clone().unwrap();
+                settings.update(cx, |_, cx| {
+                    cx.emit(crate::settings::SettingsEvent::ConfigureMono(id.clone()))
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, w, cx| {
+                assert!(shell.settings.is_none());
+                assert_eq!(manager.read(cx).active.as_deref(), Some(id.as_str()));
+                assert!(
+                    manager.update(cx, |m, cx| m.dismiss_settings(w, cx)),
+                    "the Mono's settings are open"
+                );
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
     fn project_tabs_abbreviate_then_become_icons_without_losing_header_controls(
         cx: &mut TestAppContext,
     ) {
