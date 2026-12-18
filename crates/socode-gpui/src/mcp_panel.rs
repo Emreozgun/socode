@@ -242,14 +242,13 @@ impl McpPanel {
         if self.provider != Kind::Claude {
             return;
         }
-        if !fresh {
-            if let Some(status) =
+        if !fresh
+            && let Some(status) =
                 socode_core::mcp::cached_claude_status(&self.cwd, Duration::from_secs(300))
-            {
-                self.status = status;
-                self.rebuild(cx);
-                return;
-            }
+        {
+            self.status = status;
+            self.rebuild(cx);
+            return;
         }
         self.checking = true;
         self.generation += 1;

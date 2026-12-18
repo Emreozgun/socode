@@ -2285,6 +2285,7 @@ impl Shell {
             &explorer,
             window,
             |this, _, event: &crate::explorer::OpenFile, window, cx| {
+                let row = window.focused(cx);
                 this.open_review_tab(
                     crate::review::ReviewTab::File {
                         cwd: this.git.read(cx).project().into(),
@@ -2294,6 +2295,14 @@ impl Shell {
                     window,
                     cx,
                 );
+                // A single click only previews: the keyboard stays on the
+                // row, so Delete, Copy and the arrows act on the file and
+                // not on its text. A double click or Enter moves into it.
+                if event.preview
+                    && let Some(row) = row
+                {
+                    window.focus(&row, cx);
+                }
             },
         ));
         self.observations.push(cx.subscribe(

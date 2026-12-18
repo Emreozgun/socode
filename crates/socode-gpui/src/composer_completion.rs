@@ -1400,10 +1400,10 @@ impl Render for Completion {
             self.refocus_input = false;
             self.sign_in(server, window, cx);
         }
-        if std::mem::take(&mut self.focus_mcp_panel) {
-            if let Some((panel, _)) = &self.mcp_panel {
-                window.focus(&panel.read(cx).focus_handle(cx), cx);
-            }
+        if std::mem::take(&mut self.focus_mcp_panel)
+            && let Some((panel, _)) = &self.mcp_panel
+        {
+            window.focus(&panel.read(cx).focus_handle(cx), cx);
         }
         if std::mem::take(&mut self.refocus_input) {
             window.focus(&self.input.focus_handle(cx), cx);
