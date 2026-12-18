@@ -107,7 +107,13 @@ pub(crate) struct Completion {
     native_revision: usize,
     mcp: Vec<socode_core::mcp::McpConnection>,
     selected_mcp: Vec<(String, socode_core::mcp::McpConnection)>,
-    mcp_open: bool,
+    /// `/mcp`: the servers' panel, and whether it still needs focus.
+    mcp_panel: Option<(Entity<crate::mcp_panel::McpPanel>, Subscription)>,
+    focus_mcp_panel: bool,
+    /// The panel closed: the composer takes focus back on the next frame.
+    refocus_input: bool,
+    /// The panel asked to sign in to this server.
+    pending_sign_in: Option<socode_core::mcp::McpConnection>,
     /// Claude Code's live view of its servers (`claude mcp list`), with the
     /// claude.ai connectors and plugin servers no config file names.
     mcp_status: Vec<socode_core::mcp::ServerStatus>,
@@ -190,7 +196,10 @@ impl Completion {
             native_revision: 0,
             mcp: Vec::new(),
             selected_mcp: Vec::new(),
-            mcp_open: false,
+            mcp_panel: None,
+            focus_mcp_panel: false,
+            refocus_input: false,
+            pending_sign_in: None,
             mcp_status: Vec::new(),
             mcp_status_loading: false,
             mcp_sign_in: None,
@@ -266,7 +275,7 @@ impl Completion {
         self.native_revision = self.native_revision.wrapping_add(1);
         self.mcp.clear();
         self.selected_mcp.clear();
-        self.mcp_open = false;
+        self.mcp_panel = None;
         self.mcp_status.clear();
         self.mcp_status_loading = false;
         self.files.clear();
@@ -374,24 +383,92 @@ impl Completion {
             .chain(self.native_commands.iter().map(|c| c.invocation.as_str()))
             .any(|command| command.trim_start_matches('/').eq_ignore_ascii_case(name))
     }
+    /// `/mcp` sent on its own: the command leaves the composer and the
+    /// servers' panel opens.
     pub(crate) fn open_mcp(&mut self, cx: &mut Context<Self>) {
-        let content = &self.input.read(cx).content;
-        self.token = composer::token_at(content, content.trim_end().len());
-        self.dismissed = None;
-        self.mcp_open = true;
-        if !self.loading {
-            self.load(cx);
+        if self
+            .input
+            .read(cx)
+            .content
+            .trim()
+            .eq_ignore_ascii_case("/mcp")
+        {
+            self.input
+                .update(cx, |input, cx| input.set_text(String::new(), cx));
         }
-        self.load_mcp_status(cx);
-        self.rank();
+        self.show_mcp_panel(cx);
+    }
+    fn show_mcp_panel(&mut self, cx: &mut Context<Self>) {
+        use crate::mcp_panel::{McpPanel, McpPanelEvent};
+        self.token = None;
+        self.choices.clear();
+        let configured = self.loaded.is_some().then(|| self.mcp.clone());
+        let (cwd, provider, status) = (self.cwd.clone(), self.provider, self.mcp_status.clone());
+        let panel = cx.new(|cx| McpPanel::new(cwd, provider, configured, status, cx));
+        let subscription = cx.subscribe(&panel, |this, _, event: &McpPanelEvent, cx| {
+            match event {
+                McpPanelEvent::Close => this.close_mcp_panel(cx),
+                McpPanelEvent::Mention(server) => {
+                    let token = this.mention_server(server);
+                    this.close_mcp_panel(cx);
+                    this.input.update(cx, |input, cx| {
+                        let mut text = input.content.to_string();
+                        if !text.is_empty() && !text.ends_with(char::is_whitespace) {
+                            text.push(' ');
+                        }
+                        text.push_str(&token);
+                        text.push(' ');
+                        input.replace_all(text, cx);
+                    });
+                    this.highlight(cx);
+                }
+                McpPanelEvent::SignIn(server) => {
+                    let server = server.clone();
+                    this.close_mcp_panel(cx);
+                    this.pending_sign_in = Some(server);
+                }
+            }
+            cx.notify();
+        });
+        self.mcp_panel = Some((panel, subscription));
+        self.focus_mcp_panel = true;
         cx.notify();
     }
-    /// The filter of the MCP server list, when it is showing: `/mcp`, or a
-    /// mention being typed as `@mcp/…`.
-    fn mcp_query(&self) -> Option<String> {
-        if self.mcp_open {
-            return Some(String::new());
+    fn close_mcp_panel(&mut self, cx: &mut Context<Self>) {
+        if self.mcp_panel.take().is_some() {
+            // Reconnects and sign-ins change what the mention list shows.
+            self.mcp_status.clear();
+            self.refocus_input = true;
         }
+        cx.notify();
+    }
+    /// The `@mcp/…` token naming `server` in this message, made unique.
+    fn mention_server(&mut self, server: &socode_core::mcp::McpConnection) -> String {
+        // A mention is one word; the prompt names the server itself.
+        let base = format!(
+            "@mcp/{}",
+            server.name.replace(|c: char| c.is_whitespace(), "-")
+        );
+        let mut token = base.clone();
+        if self.selected_mcp.iter().any(|(known, _)| known == &token) {
+            token = format!("@mcp/{}/{}", server.provider, server.name);
+        }
+        if self.selected_mcp.iter().any(|(known, _)| known == &token) {
+            token = format!("@mcp/{}/{}/{}", server.provider, server.scope, server.name);
+        }
+        let disambiguated = token.clone();
+        let mut suffix = 2;
+        while self.selected_mcp.iter().any(|(known, _)| known == &token) {
+            token = format!("{disambiguated}-{suffix}");
+            suffix += 1;
+        }
+        self.selected_mcp.push((token.clone(), server.clone()));
+        self.known.insert(token.clone());
+        token
+    }
+    /// The filter of the MCP server list, while a mention is being typed as
+    /// `@mcp/…`.
+    fn mcp_query(&self) -> Option<String> {
         let token = self.token.as_ref()?;
         (token.trigger == Trigger::Mention)
             .then(|| token.query.strip_prefix("mcp/").map(str::to_owned))
@@ -546,7 +623,6 @@ impl Completion {
         text
     }
     pub(crate) fn dismiss(&mut self, cx: &mut Context<Self>) {
-        self.mcp_open = false;
         self.tab = SlashTab::Commands;
         self.tab_pinned = false;
         self.dismissed = self.token.take();
@@ -570,14 +646,7 @@ impl Completion {
         // An empty caret token closes the picker and clears an earlier Escape
         // dismissal, so deleting and retyping the same command can reopen it.
         self.dismissed = None;
-        let close_mcp = self.mcp_open && token.as_ref().is_none_or(|token| token.query != "mcp");
-        if close_mcp {
-            self.mcp_open = false;
-        }
         if token == self.token {
-            if close_mcp {
-                cx.notify();
-            }
             return;
         }
         self.token = token;
@@ -984,7 +1053,11 @@ impl Completion {
                 "Connect session",
                 "Let this thread message sessions in another open project",
             ),
-            ("mcp", "MCP server", "Find an MCP server for this message"),
+            (
+                "mcp",
+                "MCP servers",
+                "Manage MCP servers: status, tools, sign in",
+            ),
             ("stage", "Stage", "Stage only this session's changes"),
             (
                 "commit",
@@ -1033,7 +1106,7 @@ impl Completion {
                     "SOCode".into(),
                     score + priority,
                     Choice {
-                        label: label.into(),
+                        label: format!("/{id}"),
                         detail: detail.into(),
                         insertion: format!("/{id}"),
                         builtin: Some(id),
@@ -1087,7 +1160,7 @@ impl Completion {
                 group,
                 score,
                 Choice {
-                    label: command.invocation.trim_start_matches('/').into(),
+                    label: format!("/{}", command.invocation.trim_start_matches('/')),
                     detail: [command.description.clone(), hint]
                         .into_iter()
                         .filter(|part| !part.is_empty())
@@ -1128,19 +1201,20 @@ impl Completion {
                 continue;
             };
             let name = skill.name.trim_start_matches('/');
-            // A plugin's skills are named `plugin:skill`; the section names
-            // the plugin, so the row shows the skill alone.
-            let (order, group, label) = match name.split_once(':') {
-                Some((plugin, short)) => (2, plugin.to_owned(), short),
-                None if skill.scope == "project" => (0, "Project".to_owned(), name),
-                None => (1, "Personal".to_owned(), name),
+            // A plugin's skills are named `plugin:skill` and listed under the
+            // plugin; the row shows what to type, as Claude Code does.
+            let (order, group) = match name.split_once(':') {
+                Some((plugin, _)) => (2, plugin.to_owned()),
+                None if skill.scope == "project" => (0, "Project".to_owned()),
+                None => (1, "Personal".to_owned()),
             };
+            let label = format!("/{name}");
             skills.push((
                 order,
                 group,
                 score,
                 Choice {
-                    label: label.into(),
+                    label,
                     detail: if skill.description.is_empty() {
                         format!("{} · {}", skill.scope, skill.source)
                     } else {
@@ -1212,29 +1286,23 @@ impl Completion {
         // Validate against the live caret; an asynchronously loaded catalog must
         // never replace a stale range after a move or IME composition.
         let live = self.input.read(cx);
-        let current_token = live.completion_token().or_else(|| {
-            self.mcp_open
-                .then(|| composer::token_at(&live.content, live.content.trim_end().len()))
-                .flatten()
-        });
-        if current_token.as_ref() != Some(&token) {
-            self.mcp_open = false;
+        if live.completion_token().as_ref() != Some(&token) {
             return;
         }
         if choice.mode == Some("mcp") {
-            self.token = Some(token);
-            self.mcp_open = true;
-            if !self.loading {
-                self.load(cx);
+            // The command goes away; the panel manages the servers.
+            let mut range = token.range;
+            if self.input.read(cx).content[range.end..].starts_with(' ') {
+                range.end += 1;
             }
-            self.load_mcp_status(cx);
-            self.rank();
-            cx.notify();
+            self.input.update(cx, |input, cx| {
+                input.replace_completion(range, "", window, cx)
+            });
+            self.show_mcp_panel(cx);
             return;
         }
         if let (true, Some(server)) = (choice.sign_in, &choice.server) {
-            // The command or mention typed to find the server goes away.
-            self.mcp_open = false;
+            // The mention typed to find the server goes away.
             let mut range = token.range;
             if self.input.read(cx).content[range.end..].starts_with(' ') {
                 range.end += 1;
@@ -1246,35 +1314,14 @@ impl Completion {
             self.sign_in(server.clone(), window, cx);
             return;
         }
-        let insertion = if let Some(server) = &choice.server {
-            // A mention is one word; the prompt names the server itself.
-            let base = format!(
-                "@mcp/{}",
-                server.name.replace(|c: char| c.is_whitespace(), "-")
-            );
-            let mut token = base.clone();
-            if self.selected_mcp.iter().any(|(known, _)| known == &token) {
-                token = format!("@mcp/{}/{}", server.provider, server.name);
-            }
-            if self.selected_mcp.iter().any(|(known, _)| known == &token) {
-                token = format!("@mcp/{}/{}/{}", server.provider, server.scope, server.name);
-            }
-            let disambiguated = token.clone();
-            let mut suffix = 2;
-            while self.selected_mcp.iter().any(|(known, _)| known == &token) {
-                token = format!("{disambiguated}-{suffix}");
-                suffix += 1;
-            }
-            self.selected_mcp.push((token.clone(), server.clone()));
-            self.known.insert(token.clone());
-            format!("{token} ")
+        let insertion = if let Some(server) = choice.server.clone() {
+            format!("{} ", self.mention_server(&server))
         } else {
             match choice.mode {
                 Some(mode) => format!("/{mode} "),
                 None => format!("{} ", choice.insertion),
             }
         };
-        self.mcp_open = false;
         let mut range = token.range;
         if self.input.read(cx).content[range.end..].starts_with(' ') {
             range.end += 1;
@@ -1349,6 +1396,18 @@ impl Completion {
 }
 impl Render for Completion {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(server) = self.pending_sign_in.take() {
+            self.refocus_input = false;
+            self.sign_in(server, window, cx);
+        }
+        if std::mem::take(&mut self.focus_mcp_panel) {
+            if let Some((panel, _)) = &self.mcp_panel {
+                window.focus(&panel.read(cx).focus_handle(cx), cx);
+            }
+        }
+        if std::mem::take(&mut self.refocus_input) {
+            window.focus(&self.input.focus_handle(cx), cx);
+        }
         let open = self.token.is_some() && self.input.focus_handle(cx).is_focused(window);
         let mut root = div()
             .debug_selector(|| "composer-text-field".into())
@@ -1395,6 +1454,9 @@ impl Render for Completion {
                 cx.stop_propagation();
             }))
             .child(self.input.clone());
+        if let Some((panel, _)) = &self.mcp_panel {
+            root = root.child(crate::modal::window_overlay(window, panel.clone()));
+        }
         if let Some((dialog, _)) = &self.mcp_sign_in {
             root = root.child(crate::modal::window_overlay(window, dialog.clone()));
         }
@@ -1456,19 +1518,22 @@ impl Render for Completion {
                         )
                         .map(|row| {
                             if compact {
-                                // One line: the name, then what it does.
+                                // What to type, then what it does in up to
+                                // two lines, as Claude Code lists them.
                                 row.child(
                                     div()
                                         .flex_1()
                                         .min_w_0()
                                         .flex()
-                                        .items_baseline()
-                                        .gap_2()
+                                        .items_start()
+                                        .gap_3()
                                         .child(
                                             div()
                                                 .flex_shrink_0()
+                                                .min_w(px(150.))
                                                 .max_w(px(260.))
                                                 .truncate()
+                                                .font_weight(gpui::FontWeight::MEDIUM)
                                                 .text_size(px(13.))
                                                 .text_color(content(0.92))
                                                 .child(choice.label.clone()),
@@ -1477,8 +1542,11 @@ impl Render for Completion {
                                             div()
                                                 .flex_1()
                                                 .min_w_0()
-                                                .truncate()
+                                                .pt(px(1.))
+                                                .line_clamp(2)
+                                                .text_ellipsis()
                                                 .text_size(px(12.))
+                                                .line_height(px(16.))
                                                 .text_color(content(if selected {
                                                     0.55
                                                 } else {
@@ -1877,10 +1945,10 @@ mod tests {
                 assert_eq!(
                     rows,
                     [
-                        ("Project", "release"),
-                        ("Personal", "notes"),
-                        ("review", "deep"),
-                        ("review", "quick"),
+                        ("Project", "/release"),
+                        ("Personal", "/notes"),
+                        ("review", "/review:deep"),
+                        ("review", "/review:quick"),
                     ]
                 );
                 // Each section adds its header row above its first skill.
@@ -2013,7 +2081,7 @@ mod tests {
         window
             .update(cx, |view, window, cx| {
                 view.input
-                    .update(cx, |input, cx| input.set_text("/mcp".into(), cx));
+                    .update(cx, |input, cx| input.set_text("@mcp/".into(), cx));
                 view.loading = true;
                 view.mcp = vec![socode_core::mcp::McpConnection {
                     provider: "codex".into(),
@@ -2023,7 +2091,8 @@ mod tests {
                     transport: "stdio".into(),
                     enabled: true,
                 }];
-                view.open_mcp(cx);
+                view.token = view.input.read(cx).completion_token();
+                view.rank();
                 view.pick(0, window, cx);
                 assert_eq!(view.input.read(cx).content, "@mcp/docs ");
                 assert!(
@@ -2040,6 +2109,70 @@ mod tests {
                     view.prepare_prompt("Quote:\n  > @mcp/docs\nOrdinary request"),
                     "Quote:\n  > @mcp/docs\nOrdinary request"
                 );
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn the_mcp_command_opens_the_panel_and_its_mention_lands_in_the_message(
+        cx: &mut TestAppContext,
+    ) {
+        let window = window(cx);
+        window
+            .update(cx, |view, _, cx| {
+                view.mcp_status_loading = true;
+                view.input
+                    .update(cx, |input, cx| input.set_text("/mc".into(), cx));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |view, window, cx| {
+                let ix = view
+                    .choices
+                    .iter()
+                    .position(|c| c.insertion == "/mcp")
+                    .expect("/mcp is offered");
+                assert_eq!(view.choices[ix].label, "/mcp");
+                view.pick(ix, window, cx);
+                assert_eq!(view.input.read(cx).content, "");
+                assert!(view.mcp_panel.is_some());
+                assert!(view.choices.is_empty());
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, cx| {
+                view.input
+                    .update(cx, |input, cx| input.set_text("Draw a logo".into(), cx));
+                let server = socode_core::mcp::McpConnection {
+                    provider: "claude".into(),
+                    name: "recraft".into(),
+                    scope: "user".into(),
+                    config_path: String::new(),
+                    transport: "stdio".into(),
+                    enabled: true,
+                };
+                let (panel, _) = view.mcp_panel.as_ref().unwrap();
+                panel.update(cx, |_, cx| {
+                    cx.emit(crate::mcp_panel::McpPanelEvent::Mention(server))
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, cx| {
+                assert!(view.mcp_panel.is_none());
+                assert_eq!(view.input.read(cx).content, "Draw a logo @mcp/recraft ");
+                assert!(
+                    view.prepare_prompt("Draw a logo @mcp/recraft ")
+                        .starts_with("MCP context: Use the configured server \"recraft\"")
+                );
+                // Sending `/mcp` on its own opens the panel too.
+                view.input
+                    .update(cx, |input, cx| input.set_text("/mcp".into(), cx));
+                view.open_mcp(cx);
+                assert_eq!(view.input.read(cx).content, "");
+                assert!(view.mcp_panel.is_some());
             })
             .unwrap();
     }
@@ -2067,6 +2200,7 @@ mod tests {
                     source: source.into(),
                     health,
                     detail: String::new(),
+                    target: String::new(),
                 };
                 view.mcp_status = vec![
                     status("sentry", "http", "", Health::NeedsAuthentication),
@@ -2078,8 +2212,9 @@ mod tests {
                     ),
                 ];
                 view.input
-                    .update(cx, |input, cx| input.set_text("/mcp".into(), cx));
-                view.open_mcp(cx);
+                    .update(cx, |input, cx| input.set_text("@mcp/".into(), cx));
+                view.token = view.input.read(cx).completion_token();
+                view.rank();
                 let rows: Vec<_> = view
                     .choices
                     .iter()
@@ -2093,8 +2228,7 @@ mod tests {
                 assert!(!rows[1].1);
                 assert!(rows[1].2.contains("claude.ai · Connected"));
 
-                // `@mcp/…` filters the same list.
-                view.mcp_open = false;
+                // Typing after `@mcp/` filters the list.
                 view.input
                     .update(cx, |input, cx| input.set_text("@mcp/noti".into(), cx));
                 view.token = view.input.read(cx).completion_token();
