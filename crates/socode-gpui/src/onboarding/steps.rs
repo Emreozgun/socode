@@ -1249,7 +1249,63 @@ impl OnboardingView {
                             .child(pick.found.origin.clone()),
                     ),
             )
+            .children((!pick.saved).then(|| self.database_agents(project, ix, source, cx)))
             .child(state)
+            .into_any_element()
+    }
+
+    /// What agents may do with a database about to be saved; a click moves
+    /// to the next choice. Writes ask first unless "never ask" is picked.
+    fn database_agents(
+        &self,
+        project: &str,
+        ix: usize,
+        source: &socode_core::db::DataSource,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use socode_core::db::AgentAccess;
+        let access = AgentAccess::of(source);
+        let next = AgentAccess::ALL[(AgentAccess::ALL
+            .iter()
+            .position(|a| *a == access)
+            .unwrap_or(0)
+            + 1)
+            % AgentAccess::ALL.len()];
+        let target = project.to_owned();
+        let label = format!("Agents: {}", access.label());
+        div()
+            .id(SharedString::from(format!("onboard-db-agents-{ix}")))
+            .debug_selector(move || format!("onboard-db-agents-{ix}"))
+            .role(Role::Button)
+            .aria_label(SharedString::from(label.clone()))
+            .tooltip(tip("What agents may do with it: click for the next choice"))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .h(px(22.))
+            .px(px(8.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(content(0.12))
+            .text_size(px(11.))
+            .text_color(content(if access == AgentAccess::WriteUnasked {
+                0.95
+            } else {
+                0.6
+            }))
+            .cursor_pointer()
+            .hover(|s| s.bg(content(0.07)))
+            .child(icon("bot", 12.))
+            .child(label)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(pick) =
+                    (this.draft.setups.get_mut(&target)).and_then(|s| s.databases.get_mut(ix))
+                {
+                    next.apply(&mut pick.found.source);
+                }
+                cx.notify();
+            }))
             .into_any_element()
     }
 

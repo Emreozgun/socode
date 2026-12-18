@@ -40,6 +40,7 @@ mod code_shell;
 mod code_shell_tests;
 mod command_bar;
 mod connect_session;
+mod database_ask;
 mod database_footer;
 mod database_send;
 mod empty_workspace;
@@ -828,6 +829,9 @@ pub(crate) struct Shell {
     keep_awake_anchor: AnchorSlot,
     harness_updates_anchor: AnchorSlot,
     db_footer: database_footer::DbFooter,
+    /// Agents' database calls waiting on the user, the first one shown.
+    db_asks: Vec<database_ask::PendingAsk>,
+    db_ask_focus: Option<FocusHandle>,
     git_anchor: AnchorSlot,
     deleting: HashSet<i64>,
     group_writes: Option<gpui::Task<()>>,
@@ -1265,6 +1269,8 @@ impl Shell {
             keep_awake_anchor: AnchorSlot::default(),
             harness_updates_anchor: AnchorSlot::default(),
             db_footer: Default::default(),
+            db_asks: Vec::new(),
+            db_ask_focus: None,
             git_anchor: AnchorSlot::default(),
             deleting: HashSet::new(),
             group_writes: None,
@@ -9108,6 +9114,8 @@ impl Render for Shell {
             .children(self.pr_conflict_overlay(window))
             .children(self.search_modal(window, cx))
             .children(self.close_session_modal(window, cx))
+            // An agent's call waits on it: over every other dialog.
+            .children(self.database_ask_modal(window, cx))
             .children(self.worktree_modals(window, cx))
             .children(self.clone_modal(window, cx))
             .children(self.start_card_modal(window, cx))
