@@ -744,9 +744,7 @@ impl RightPanel {
                     RightTab::Files => ("right-panel-tab-Explorer", "file-script", tab.label()),
                     RightTab::Changes => ("right-panel-tab-Changes", "git-branch", tab.label()),
                     RightTab::Graph => ("right-panel-tab-History", "clock", tab.label()),
-                    RightTab::Worktrees => {
-                        ("right-panel-tab-Worktrees", "git-branch-2", tab.label())
-                    }
+                    RightTab::Worktrees => ("right-panel-tab-Worktrees", "layers-01", tab.label()),
                     RightTab::Extra(ExtraTab(id)) => match self.extra(tab) {
                         Some(extra) => (id, extra.icon, extra.title),
                         None => (id, "file-script", tab.label()),

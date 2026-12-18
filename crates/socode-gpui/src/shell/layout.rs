@@ -666,7 +666,7 @@ impl Shell {
             (
                 "right-panel-worktrees",
                 "Worktrees",
-                "git-branch-2",
+                "layers-01",
                 RightTab::Worktrees,
             ),
         ];

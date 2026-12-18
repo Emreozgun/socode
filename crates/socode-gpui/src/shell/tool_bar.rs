@@ -97,7 +97,7 @@ impl Shell {
             (
                 "worktrees",
                 "Worktrees",
-                "git-branch-2",
+                "layers-01",
                 Some(RightTab::Worktrees),
             ),
         ];

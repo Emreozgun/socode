@@ -159,6 +159,7 @@ impl AssetSource for Assets {
    "folder-add"=>include_bytes!("../assets/hugeicons/folder-add.svg"),
    "fold-vertical"=>include_bytes!("../assets/hugeicons/fold-vertical.svg"),
    "git-branch-2"=>include_bytes!("../assets/hugeicons/git-branch-2.svg"),
+   "layers-01"=>include_bytes!("../assets/hugeicons/layers-01.svg"),
    "git-branch-hi"=>include_bytes!("../assets/hugeicons/git-branch-hi.svg"),
    "git-branch-dot"=>include_bytes!("../assets/hugeicons/git-branch-dot.svg"),
    // Settings: its rail, rows and page actions (SettingsRail.tsx, SettingsView.tsx).
