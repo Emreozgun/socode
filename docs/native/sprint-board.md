@@ -267,6 +267,15 @@ Dev tab (docs/native/modes.md).
   GitHub a draft issue in the iteration; Jira a Task (else Story) of the
   board's project, added to the sprint. A refused status still leaves the
   card, and the note says so.
+- **Edit in place, delete.** In the drawer the title and description are
+  edited in place (a click, then ↩ or Save; Escape leaves them), through
+  `Tracker::set_title` and `set_description` (a GitHub draft, issue or
+  pull request alike; monday.com renames only). Priority, Points and Due
+  show only on boards with such a field. "Delete card…" (the card's menu,
+  or the drawer's trash button) asks first, then takes the card off the
+  board and deletes it (`Tracker::delete_item`; GitHub takes the item off
+  the project, Linear keeps it in its trash a while); a refusal puts it
+  back with a note.
 - **Mentions.** The composer's `@` menu has tabs: Files, Notes and, when
   the project has a sprint board, Sprint, the open sprint's cards (or the
   whole board's) searched by title or id (`sprint_board::mention_cards`,
@@ -418,9 +427,13 @@ and cache, so an agent sees what the board shows.
   by default or `backlog`; `query`, `mine`), `sprint_card` (one card with
   its description, subitems, comments and files).
 - **Writes** (the user approves each call): `sprint_card_create` (title,
-  sprint, status), `sprint_card_update` (status, points, due day,
-  `assign_me`), `sprint_card_move` (to a sprint or the backlog),
-  `sprint_card_comment`.
+  sprint, status, description, `fields`), `sprint_card_update` (status,
+  points, due day, `assign_me`, title, description, and any field of the
+  board by name through `fields`, e.g. `{"Team": "Genesis"}`, set by the
+  field's kind: `sprint::set_field`), `sprint_card_move` (to a sprint or
+  the backlog), `sprint_card_comment`, `sprint_card_delete`.
+  `sprint_board` lists the board's fields with their options, so an agent
+  knows what to set.
 - Card ids are the ones the tools give, the same an `@sprint/<id>`
   mention names. A tracker that is not connected answers reads from the
   cache and refuses writes with where to connect it. Card content is
