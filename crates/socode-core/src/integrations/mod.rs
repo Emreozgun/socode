@@ -1,16 +1,19 @@
-//! Work trackers (monday.com now; Linear, Jira and GitHub Projects next)
-//! behind one model: accounts, boards, items and four statuses SOCode cares
+//! Work trackers (monday.com, Linear, GitHub Projects and Jira) behind one
+//! model: accounts, boards, items and four statuses SOCode cares
 //! about. The UI and agents talk to [`Tracker`], and the Sprint board to
 //! [`sprint::SprintTracker`]; each provider maps its own shapes onto them.
 //! A project works from one provider's board ([`ProjectIntegrations`]).
 //!
-//! Sign-in is a personal API token kept in the OS credential store. There is
-//! no OAuth sign-in: monday's flow needs a client secret at the token
-//! endpoint, which a desktop app cannot keep without a broker.
+//! Sign-in is a personal API token kept in the OS credential store (Jira's
+//! site, email and token together), except GitHub, which signs in through
+//! the GitHub CLI. There is no OAuth sign-in: monday's flow needs a client
+//! secret at the token endpoint, which a desktop app cannot keep without a
+//! broker.
 pub mod branch;
 pub mod cache;
 pub mod config;
 pub mod github;
+pub mod jira;
 pub mod linear;
 pub mod monday;
 pub mod roles;
@@ -37,16 +40,24 @@ pub enum Provider {
     /// GitHub Projects, through the GitHub CLI.
     #[serde(rename = "github")]
     GitHub,
+    /// Jira Cloud's scrum boards.
+    Jira,
 }
 
 impl Provider {
-    pub const ALL: [Provider; 3] = [Provider::Monday, Provider::Linear, Provider::GitHub];
+    pub const ALL: [Provider; 4] = [
+        Provider::Monday,
+        Provider::Linear,
+        Provider::GitHub,
+        Provider::Jira,
+    ];
 
     pub fn id(self) -> &'static str {
         match self {
             Provider::Monday => "monday",
             Provider::Linear => "linear",
             Provider::GitHub => "github",
+            Provider::Jira => "jira",
         }
     }
 
@@ -55,6 +66,7 @@ impl Provider {
             Provider::Monday => "monday.com",
             Provider::Linear => "Linear",
             Provider::GitHub => "GitHub Projects",
+            Provider::Jira => "Jira",
         }
     }
 
@@ -64,6 +76,7 @@ impl Provider {
             Provider::Monday => "https://developer.monday.com/api-reference/docs/authentication",
             Provider::Linear => "https://linear.app/settings/account/security",
             Provider::GitHub => "https://cli.github.com/manual/gh_auth_refresh",
+            Provider::Jira => "https://id.atlassian.com/manage-profile/security/api-tokens",
         }
     }
 
@@ -73,7 +86,7 @@ impl Provider {
     pub fn branch_prefix(self) -> Option<&'static str> {
         match self {
             Provider::Monday => Some("mon"),
-            Provider::Linear | Provider::GitHub => None,
+            Provider::Linear | Provider::GitHub | Provider::Jira => None,
         }
     }
 
@@ -88,7 +101,7 @@ impl Provider {
     pub fn is_item_id(self, id: &str) -> bool {
         match self {
             Provider::Monday => !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()),
-            Provider::Linear => is_identifier(id),
+            Provider::Linear | Provider::Jira => is_identifier(id),
             // A merged pull request closes its issue on GitHub itself.
             Provider::GitHub => false,
         }
@@ -103,7 +116,7 @@ impl Provider {
             Provider::Monday => Some(format!("https://{slug}.monday.com/boards/{board}")),
             // A team's address takes its key, not its id: boards carry it
             // (`BoardSchema::url`).
-            Provider::Linear | Provider::GitHub => None,
+            Provider::Linear | Provider::GitHub | Provider::Jira => None,
         }
     }
 
@@ -807,6 +820,7 @@ pub fn connect_sprints_in(
         Provider::Monday => Box::new(monday::Monday::new(token)),
         Provider::Linear => Box::new(linear::Linear::new(token)),
         Provider::GitHub => Box::new(github::GitHubProjects::new(project)),
+        Provider::Jira => Box::new(jira::Jira::from_token(&token)?),
     })
 }
 
@@ -817,6 +831,7 @@ pub fn offline(provider: Provider) -> Box<dyn sprint::SprintTracker> {
         Provider::Monday => Box::new(monday::Monday::offline()),
         Provider::Linear => Box::new(linear::Linear::offline()),
         Provider::GitHub => Box::new(github::GitHubProjects::offline()),
+        Provider::Jira => Box::new(jira::Jira::offline()),
     }
 }
 

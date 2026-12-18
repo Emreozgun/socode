@@ -48,7 +48,8 @@ pub(in crate::settings) fn sprint_source_id(source: Option<&SprintSource>) -> &'
         // their only sources.
         None
         | Some(SprintSource::LinearCycles { .. })
-        | Some(SprintSource::GitHubIterations { .. }) => "auto",
+        | Some(SprintSource::GitHubIterations { .. })
+        | Some(SprintSource::JiraBoard { .. }) => "auto",
         Some(SprintSource::DevBoards { .. }) => "dev",
         Some(SprintSource::BoardPerSprint { .. }) => "per-board",
     }
@@ -181,7 +182,7 @@ impl SettingsView {
     pub(in crate::settings) fn tracker_connected(&self, provider: Provider) -> bool {
         match provider {
             Provider::Monday => self.monday_connected(),
-            Provider::Linear | Provider::GitHub => {
+            Provider::Linear | Provider::GitHub | Provider::Jira => {
                 (self.ctx.inbox_connections.get(provider.id())).is_some_and(|(on, _)| *on)
             }
         }
@@ -824,6 +825,7 @@ impl SettingsView {
                 Provider::Monday => "Connect monday.com above to choose a board.",
                 Provider::Linear => "Connect Linear below to choose a team.",
                 Provider::GitHub => "Connect GitHub below (the GitHub CLI) to choose a project.",
+                Provider::Jira => "Connect Jira below to choose a board.",
             }));
             rows.push(self.monday_save_row(cx));
             return self.group(
@@ -839,6 +841,7 @@ impl SettingsView {
             Provider::Monday => ("Board", "Choose a board"),
             Provider::Linear => ("Team", "Choose a team"),
             Provider::GitHub => ("Project", "Choose a project"),
+            Provider::Jira => ("Board", "Choose a scrum board"),
         };
         let draft = self.integrations.draft.clone();
         let mut board_options = vec![(String::new(), choose.into(), None)];
@@ -874,6 +877,9 @@ impl SettingsView {
                     "Items, fields and iterations come from this project. It needs the CLI's project scope: gh auth refresh -s project."
                         .into()
                 }
+                Provider::Jira => {
+                    "Issues, the board's columns and its sprints come from this scrum board.".into()
+                }
             }),
             vec![board],
         ));
@@ -907,6 +913,7 @@ impl SettingsView {
                         Provider::Monday => "monday.com board",
                         Provider::Linear => "Linear team",
                         Provider::GitHub => "GitHub project",
+                        Provider::Jira => "Jira board",
                     }
                 )
                 .into(),
@@ -1064,6 +1071,9 @@ impl SettingsView {
             Provider::GitHub => rows.push(note(
                 "Sprints are the project's iteration field; items in no iteration are the backlog.",
             )),
+            Provider::Jira => rows.push(note(
+                "Sprints are the board's sprints; issues in no open sprint are the backlog.",
+            )),
         }
         rows
     }
@@ -1172,6 +1182,7 @@ impl SettingsView {
             }
             Some(SprintSource::LinearCycles { .. })
             | Some(SprintSource::GitHubIterations { .. })
+            | Some(SprintSource::JiraBoard { .. })
             | None => {}
         }
         let detected = BoardRoles::detect(schema);

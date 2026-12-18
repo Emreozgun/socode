@@ -26,6 +26,9 @@ pub struct ProjectIntegrations {
     /// A GitHub project (`board` is the project's node id).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github: Option<TrackerBinding>,
+    /// A Jira scrum board (`board` is the board's id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jira: Option<TrackerBinding>,
 }
 
 /// The board (and sprint source) a project works from in one provider.
@@ -128,6 +131,7 @@ impl ProjectIntegrations {
             Provider::Monday => self.monday,
             Provider::Linear => self.linear,
             Provider::GitHub => self.github,
+            Provider::Jira => self.jira,
         };
         binding.map(|binding| (provider, binding))
     }
@@ -148,6 +152,7 @@ impl ProjectIntegrations {
             Provider::Monday => self.monday.as_ref(),
             Provider::Linear => self.linear.as_ref(),
             Provider::GitHub => self.github.as_ref(),
+            Provider::Jira => self.jira.as_ref(),
         }
     }
 
@@ -156,6 +161,7 @@ impl ProjectIntegrations {
             Provider::Monday => &mut self.monday,
             Provider::Linear => &mut self.linear,
             Provider::GitHub => &mut self.github,
+            Provider::Jira => &mut self.jira,
         }
     }
 

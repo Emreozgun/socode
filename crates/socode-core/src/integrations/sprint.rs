@@ -54,6 +54,9 @@ pub enum SprintSource {
     /// GitHub Projects: a project's iteration field; items in no iteration
     /// are the backlog.
     GitHubIterations { project: String, field: String },
+    /// Jira: a scrum board's sprints; issues in no open sprint are the
+    /// backlog.
+    JiraBoard { board: String },
 }
 
 impl SprintSource {
@@ -65,6 +68,7 @@ impl SprintSource {
             }
             SprintSource::LinearCycles { .. } => Provider::Linear,
             SprintSource::GitHubIterations { .. } => Provider::GitHub,
+            SprintSource::JiraBoard { .. } => Provider::Jira,
         }
     }
 
@@ -84,6 +88,7 @@ impl SprintSource {
             } => boards.iter().any(|b| b == board) || backlog_board.as_deref() == Some(board),
             SprintSource::LinearCycles { team } => team == board,
             SprintSource::GitHubIterations { project, .. } => project == board,
+            SprintSource::JiraBoard { board: own } => own == board,
         }
     }
 
@@ -94,6 +99,7 @@ impl SprintSource {
             SprintSource::BoardPerSprint { backlog_board, .. } => backlog_board.as_deref(),
             SprintSource::LinearCycles { team } => Some(team),
             SprintSource::GitHubIterations { project, .. } => Some(project),
+            SprintSource::JiraBoard { board } => Some(board),
         }
     }
 }

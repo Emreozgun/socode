@@ -1163,6 +1163,7 @@ pub(crate) fn provider_icon(provider: Provider) -> &'static str {
         Provider::Monday => "inbox-monday",
         Provider::Linear => "inbox-linear",
         Provider::GitHub => "inbox-github",
+        Provider::Jira => "inbox-jira",
     }
 }
 
@@ -1189,6 +1190,11 @@ pub(crate) fn provider_labels(provider: Provider) -> ProviderLabels {
             refresh: "Refresh from GitHub (⌘R)",
             open_board: "Open the project on GitHub",
             open_card: "Open on GitHub",
+        },
+        Provider::Jira => ProviderLabels {
+            refresh: "Refresh from Jira (⌘R)",
+            open_board: "Open the board in Jira",
+            open_card: "Open in Jira",
         },
     }
 }

@@ -18,7 +18,7 @@ The board does not know monday.com. It talks to `sprint::SprintTracker`
 card between them) and to `Tracker` for the card edits (`set_status`,
 `set_value`, `set_people`, `set_number`, `set_date`, comments). monday.com
 implements both (`integrations/monday/`, sprints in `monday/sprint.rs`);
-Linear, Jira and GitHub Projects come next. Every provider maps its items
+Linear, GitHub Projects and Jira implement them too. Every provider maps its items
 onto the same `WorkItem` and `BoardSchema`, so lanes, cards and the summary
 are built once.
 
@@ -87,6 +87,32 @@ labels and repository (the group). Archived items are left out.
 - **Sign-in.** The GitHub CLI, with the account the project picked
   (`github_auth`); SOCode holds no token. Projects need the token's
   `project` scope: `gh auth refresh -s project`, which the error says.
+
+## Jira
+
+A Jira Software scrum board is the board (`integrations/jira/`, REST v3
+and the Agile API). The statuses of the board's columns are the lanes, in
+the board's order (done when Jira files them under Done); the board's
+estimation field is the points; issues are the cards, named by their key
+(`ENG-123`), with priority, assignee, due date, labels, type and parent
+(the epic, also the group).
+
+- **Board.** One fetch of the board's issues (open ones, and those
+  resolved in the last 120 days) serves every sprint and the backlog. The
+  Agile API names each issue's open sprint and the closed ones it went
+  through, so a closed sprint still shows what was in it.
+- **Sprints.** `SprintSource::JiraBoard { board }`: the board's active,
+  future and closed sprints (closed ones that ended more than 180 days ago
+  left out), Jira's own states, the sprint goal. Cached beside the board
+  (`sprints-<board>.json`).
+- **Edits.** A status goes through the issue's workflow transition to it
+  (and says so when the workflow has none from where the issue is); the
+  priority, assignee (one person), points and due date are field updates.
+  Moving a card adds it to the sprint, or to the backlog.
+- **Branches.** `eng-123-fix-login` or `<name>/#ENG-123` lead pull request
+  write-back to the issue, in projects bound to Jira.
+- **Sign-in.** The Inbox's Jira connection (site, email and API token),
+  shared with the board the way Linear's key is.
 
 ## Sprint sources (monday.com)
 
@@ -363,7 +389,7 @@ note (`Notes::open_note`, past the project scope when needed).
 ## Settings → Integrations
 
 The **Project board** section picks the **Tracker** first (monday.com,
-Linear or GitHub Projects; one not connected says so), then that tracker's board or team, the
+Linear, GitHub Projects or Jira; one not connected says so), then that tracker's board or team, the
 status mapping and the PR write-back. Each tracker keeps its own binding in
 the project's file, so switching back finds the old one; saving one makes
 the project work from it (`ProjectIntegrations::set_binding`). A project
