@@ -259,6 +259,20 @@ Dev tab (docs/native/modes.md).
   priority, type/epic, due date (red when overdue), subitems, points, people
   and a branch glyph when the card-link store has a chat on them. Arrows
   move the selection, Enter opens it, Escape clears.
+- **New cards.** "+" on a lane's header opens a title field at the lane's
+  top; ↩ makes the card in the sprint on screen with the lane's status
+  (`sprint::create_card`: `SprintTracker::create_card`, then the status),
+  Escape drops it. monday.com adds an item to the Tasks board linked to
+  the sprint, or to the sprint's board; Linear an issue in the cycle;
+  GitHub a draft issue in the iteration; Jira a Task (else Story) of the
+  board's project, added to the sprint. A refused status still leaves the
+  card, and the note says so.
+- **Mentions.** The composer's `@` menu has tabs: Files, Notes and, when
+  the project has a sprint board, Sprint, the open sprint's cards (or the
+  whole board's) searched by title or id (`sprint_board::mention_cards`,
+  from the cache while fresh). A card goes in as `@sprint/<id>`; sending
+  adds each named card's title, status, people and link under the
+  message. ⇧Tab moves between the tabs.
 - **Moves.** Dragging between lanes sets the status; between the lanes and
   the backlog panel moves the item into or out of the sprint
   (`SprintTracker::move_to_sprint`). The board changes first and goes back,

@@ -581,7 +581,7 @@ pub(crate) fn step(columns: &[Vec<String>], current: Option<&str>, step: Step) -
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use socode_core::integrations::sprint::Summary;
 
