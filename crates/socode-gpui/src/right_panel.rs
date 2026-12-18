@@ -161,8 +161,20 @@ pub(crate) fn icon_action(
     path: &'static str,
     enabled: bool,
 ) -> Stateful<gpui::Div> {
+    icon_action_tinted(id, label, path, enabled, None)
+}
+/// [`icon_action`] whose icon keeps the colour `tint`, under the pointer
+/// too: a run or debug control.
+pub(crate) fn icon_action_tinted(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    path: &'static str,
+    enabled: bool,
+    tint: Option<gpui::Hsla>,
+) -> Stateful<gpui::Div> {
     let id = id.into();
     let group: SharedString = format!("icon-action-{id:?}").into();
+    let hover_ink = tint.unwrap_or(content(1.));
     div()
         .id(id)
         .role(Role::Button)
@@ -178,9 +190,9 @@ pub(crate) fn icon_action(
         .when(enabled, |d| d.hover(|s| s.bg(content(0.1))))
         .child(
             icon(path, 14.)
-                .text_color(content(0.55))
+                .text_color(tint.unwrap_or(content(0.55)))
                 .when(enabled, |i| {
-                    i.group_hover(group, |s| s.text_color(content(1.)))
+                    i.group_hover(group, |s| s.text_color(hover_ink))
                 }),
         )
 }
