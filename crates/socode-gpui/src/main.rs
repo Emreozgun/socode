@@ -71,6 +71,7 @@ mod input;
 mod keep_awake;
 mod markdown;
 mod markdown_model;
+mod mcp_panel;
 mod mcp_sign_in;
 #[cfg(target_os = "macos")]
 mod memory_log;

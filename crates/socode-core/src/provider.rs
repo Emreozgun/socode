@@ -534,6 +534,9 @@ impl Protocol {
                 }
             }
         }
+        if self.request.kind == Kind::Claude && v["type"] == "system" && v["subtype"] == "init" {
+            crate::mcp::remember_session_tools(&self.request.cwd, &v["tools"]);
+        }
         if (self.request.kind == Kind::Claude && v["type"] == "system" && v["subtype"] == "init")
             || (matches!(self.request.kind, Kind::Pi | Kind::Omp) && v["type"] == "agent_start")
         {
