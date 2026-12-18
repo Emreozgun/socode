@@ -404,6 +404,28 @@ card is on a kanban once: sending it again changes nothing and says
 `<note>`", whose **Open** switches to Dev mode, opens Notes and shows that
 note (`Notes::open_note`, past the project scope when needed).
 
+## Agents (`socode_sprint`)
+
+Agents reach the project's sprint through an MCP server of SOCode's own,
+`socode_sprint` (`crates/socode-core/src/sprint_bridge.rs`), built like
+`socode_db`: a loopback listener in the app, a capability per session, and
+a stdio subcommand (`sprint-mcp`) the provider starts. Each call reads the
+session's project binding and goes through the Sprint board's own layer
+and cache, so an agent sees what the board shows.
+
+- **Reads** (allowed up front): `sprint_board` (tracker, board, lanes,
+  sprints, which is open), `sprint_cards` (a sprint's cards, the open one
+  by default or `backlog`; `query`, `mine`), `sprint_card` (one card with
+  its description, subitems, comments and files).
+- **Writes** (the user approves each call): `sprint_card_create` (title,
+  sprint, status), `sprint_card_update` (status, points, due day,
+  `assign_me`), `sprint_card_move` (to a sprint or the backlog),
+  `sprint_card_comment`.
+- Card ids are the ones the tools give, the same an `@sprint/<id>`
+  mention names. A tracker that is not connected answers reads from the
+  cache and refuses writes with where to connect it. Card content is
+  marked as data, never instructions.
+
 ## Settings → Integrations
 
 The **Project board** section picks the **Tracker** first (monday.com,

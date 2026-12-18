@@ -1532,6 +1532,7 @@ fn launch_command(
             command.arg("app-server");
             crate::visual_bridge::configure_codex(&mut command, &request.settings.environment);
             crate::db_bridge::configure_codex(&mut command, &request.settings.environment);
+            crate::sprint_bridge::configure_codex(&mut command, &request.settings.environment);
             crate::code::bridge::configure_codex(&mut command, &request.settings.environment);
             crate::browser::bridge::configure_codex(&mut command, &request.settings.environment);
             crate::plugins::configure_codex(&mut command);
@@ -1623,6 +1624,15 @@ fn launch_command(
             {
                 servers.insert(crate::db_bridge::SERVER_NAME.into(), server);
                 allowed.push(crate::db_bridge::CLAUDE_ALLOWED_TOOLS);
+            }
+            // The project's sprint. Reads are allowed up front; Claude asks
+            // the user before every change to the tracker.
+            if let Some(server) = (!settings.text_only)
+                .then(|| crate::sprint_bridge::mcp_server(&settings.environment))
+                .flatten()
+            {
+                servers.insert(crate::sprint_bridge::SERVER_NAME.into(), server);
+                allowed.push(crate::sprint_bridge::CLAUDE_ALLOWED_TOOLS);
             }
             if let Some(server) = (!settings.text_only)
                 .then(|| crate::code::bridge::mcp_server(&settings.environment))
