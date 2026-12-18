@@ -978,3 +978,68 @@ fn a_card_made_here_stays_until_the_tracker_lists_it(cx: &mut TestAppContext) {
         })
         .unwrap();
 }
+
+#[gpui::test]
+fn delete_asks_first_and_a_refusal_puts_the_card_back(cx: &mut TestAppContext) {
+    let seeded = seed();
+    let (window, mut visual) = open(cx);
+    show(window, &mut visual, &seeded, Some(seeded.project_dir()));
+    window
+        .update(&mut visual, |board, window, cx| {
+            board.open_detail_to_delete("1".into(), window, cx)
+        })
+        .unwrap();
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(
+        visual
+            .debug_bounds("sprint-detail-delete-question")
+            .is_some()
+    );
+    assert!(
+        window
+            .update(&mut visual, |board, _, _| board.card("1").is_some())
+            .unwrap(),
+        "nothing goes before the answer"
+    );
+    click(&mut visual, "sprint-detail-delete-confirm");
+    // Offline (tests never sign in), the tracker refuses: the card comes back.
+    visual.run_until_parked();
+    window
+        .update(&mut visual, |board, _, _| {
+            assert!(board.detail.is_none(), "the drawer closed");
+            assert!(board.card("1").is_some(), "put back");
+            let toast = board.toast.as_ref().expect("a note why").text.clone();
+            assert!(toast.starts_with("Deleting the card failed."), "{toast}");
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn the_title_and_description_edit_in_place(cx: &mut TestAppContext) {
+    let seeded = seed();
+    let (window, mut visual) = open(cx);
+    show(window, &mut visual, &seeded, Some(seeded.project_dir()));
+    window
+        .update(&mut visual, |board, window, cx| {
+            board.open_detail("1".into(), window, cx)
+        })
+        .unwrap();
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    click(&mut visual, "sprint-detail-title");
+    visual.refresh().unwrap();
+    assert!(
+        visual.debug_bounds("sprint-detail-title").is_none(),
+        "a field instead"
+    );
+    // Escape leaves it as it was.
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("sprint-detail-title").is_some());
+    assert!(
+        visual.debug_bounds("sprint-detail").is_some(),
+        "the drawer stays open"
+    );
+}

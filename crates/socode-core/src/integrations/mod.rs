@@ -779,6 +779,21 @@ pub trait Tracker: Send + Sync {
     ) -> Result<(), TrackerError> {
         Err(unsupported(self.provider(), "change dates"))
     }
+
+    /// Renames an item.
+    fn set_title(&self, _board: &str, _item: &str, _title: &str) -> Result<(), TrackerError> {
+        Err(unsupported(self.provider(), "rename cards"))
+    }
+
+    /// Replaces an item's description (plain text or Markdown).
+    fn set_description(&self, _board: &str, _item: &str, _text: &str) -> Result<(), TrackerError> {
+        Err(unsupported(self.provider(), "change descriptions"))
+    }
+
+    /// Deletes an item (GitHub: takes it off the project; a draft goes).
+    fn delete_item(&self, _board: &str, _item: &str) -> Result<(), TrackerError> {
+        Err(unsupported(self.provider(), "delete cards"))
+    }
 }
 
 /// The saved token. `Err` means the credential store could not be read.

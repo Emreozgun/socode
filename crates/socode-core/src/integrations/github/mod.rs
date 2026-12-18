@@ -172,6 +172,46 @@ impl GitHubProjects {
             .ok_or_else(|| TrackerError::Api("GitHub did not add the draft.".into()))
     }
 
+    /// Changes the title and/or body of the draft, issue or pull request
+    /// behind `item`.
+    fn edit_content(
+        &self,
+        item: &str,
+        title: Option<&str>,
+        body: Option<&str>,
+    ) -> Result<(), TrackerError> {
+        let content = self.content(item)?;
+        let id = text(&content, "id");
+        let mut input = serde_json::Map::new();
+        if let Some(title) = title {
+            input.insert("title".into(), json!(title));
+        }
+        if let Some(body) = body {
+            input.insert("body".into(), json!(body));
+        }
+        let (mutation, kind, key) = match text(&content, "__typename").as_str() {
+            "DraftIssue" => (
+                "updateProjectV2DraftIssue",
+                "UpdateProjectV2DraftIssueInput",
+                "draftIssueId",
+            ),
+            "PullRequest" => (
+                "updatePullRequest",
+                "UpdatePullRequestInput",
+                "pullRequestId",
+            ),
+            _ => ("updateIssue", "UpdateIssueInput", "id"),
+        };
+        input.insert(key.into(), json!(id));
+        self.query(
+            &format!(
+                "mutation ($input: {kind}!) {{ {mutation}(input: $input) {{ clientMutationId }} }}"
+            ),
+            json!({ "input": input }),
+        )
+        .map(drop)
+    }
+
     /// Sets an iteration (`None`: none) on `item`.
     pub fn set_iteration(
         &self,
@@ -739,6 +779,24 @@ impl Tracker for GitHubProjects {
             value.map(|d| json!({ "date": d.format("%Y-%m-%d").to_string() })),
         )
     }
+
+    fn set_title(&self, _board: &str, item: &str, title: &str) -> Result<(), TrackerError> {
+        self.edit_content(item, Some(title), None)
+    }
+
+    fn set_description(&self, _board: &str, item: &str, text: &str) -> Result<(), TrackerError> {
+        self.edit_content(item, None, Some(text))
+    }
+
+    /// Takes the item off the project: a draft goes, an issue or pull
+    /// request stays in its repository.
+    fn delete_item(&self, board: &str, item: &str) -> Result<(), TrackerError> {
+        self.query(
+            "mutation ($input: DeleteProjectV2ItemInput!) { deleteProjectV2Item(input: $input) { deletedItemId } }",
+            json!({ "input": { "projectId": board, "itemId": item } }),
+        )
+        .map(drop)
+    }
 }
 
 #[cfg(test)]
@@ -963,6 +1021,30 @@ pub(crate) mod tests {
         schema_error(client.set_date(&project, fake, "PVTF_x", None));
         schema_error(client.item_detail(fake, 5).map(drop));
         schema_error(client.add_draft("PVT_kwDOAAAAAA4AAAAA", "x").map(drop));
+        schema_error(client.delete_item("PVT_kwDOAAAAAA4AAAAA", fake));
+        // Each kind of content's edit, with a made-up id.
+        for (mutation, kind, key) in [
+            (
+                "updateProjectV2DraftIssue",
+                "UpdateProjectV2DraftIssueInput",
+                "draftIssueId",
+            ),
+            ("updateIssue", "UpdateIssueInput", "id"),
+            (
+                "updatePullRequest",
+                "UpdatePullRequestInput",
+                "pullRequestId",
+            ),
+        ] {
+            schema_error(
+                client
+                    .query(
+                        &format!("mutation ($input: {kind}!) {{ {mutation}(input: $input) {{ clientMutationId }} }}"),
+                        json!({ "input": { key: "DI_lADOAAAAAA4AAAAA", "title": "x", "body": "y" } }),
+                    )
+                    .map(drop),
+            );
+        }
         schema_error(client.updates(fake, 5).map(drop));
     }
 }

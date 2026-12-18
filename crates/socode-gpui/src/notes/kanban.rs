@@ -282,6 +282,7 @@ impl KanbanBoard {
                 }),
                 // The task keeps its own title; the sheet shows monday's.
                 card_detail::Event::Changed { .. }
+                | card_detail::Event::Delete { .. }
                 | card_detail::Event::Edit { .. }
                 | card_detail::Event::Notice(_) => {}
             },

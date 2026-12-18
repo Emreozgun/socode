@@ -394,7 +394,9 @@ impl MySprint {
                 }),
                 // monday.com took an edit: the list follows.
                 card_detail::Event::Changed { .. } => this.reload(false, cx),
-                card_detail::Event::Edit { .. } | card_detail::Event::Notice(_) => {}
+                card_detail::Event::Edit { .. }
+                | card_detail::Event::Delete { .. }
+                | card_detail::Event::Notice(_) => {}
             },
         );
         window.focus(&view.focus_handle(cx), cx);

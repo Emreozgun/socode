@@ -337,6 +337,13 @@ impl SprintBoardView {
                 ..Item::new("to-backlog", "Move to backlog")
             }));
         }
+        if in_board {
+            entries.push(Entry::Separator);
+            entries.push(Entry::Item(Item {
+                glyph: Some("trash"),
+                ..Item::new("delete", "Delete card…")
+            }));
+        }
         entries
     }
 
@@ -417,6 +424,8 @@ impl SprintBoardView {
             "open-monday" => cx.open_url(&card.url),
             "to-backlog" => self.move_to_backlog(&card.id, cx),
             "send-kanban" => self.send_to_kanban(&card, cx),
+            // The drawer asks before the card goes.
+            "delete" => self.open_detail_to_delete(card.id, window, cx),
             _ => {}
         }
     }

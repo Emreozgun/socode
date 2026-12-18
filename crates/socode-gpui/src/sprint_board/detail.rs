@@ -41,6 +41,21 @@ impl SprintBoardView {
         cx.notify();
     }
 
+    /// Opens card `id`'s drawer on its delete question.
+    pub(super) fn open_detail_to_delete(
+        &mut self,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_detail(id, window, cx);
+        if let Some(detail) = &self.detail {
+            detail
+                .view
+                .update(cx, |view, cx| view.ask_to_delete(window, cx));
+        }
+    }
+
     fn on_detail_event(
         &mut self,
         _: &Entity<CardDetail>,
@@ -62,7 +77,18 @@ impl SprintBoardView {
                 self.apply_edit(item_id, edit.clone(), cx)
             }
             card_detail::Event::Notice(text) => self.toast(text.clone(), cx),
-            card_detail::Event::Changed { .. } => {}
+            // A rename the drawer made: the board's card follows.
+            card_detail::Event::Changed { card, .. } => {
+                if let Some(data) = self.data.as_mut() {
+                    model::replace_card(&mut data.board, (**card).clone());
+                    cx.notify();
+                }
+            }
+            card_detail::Event::Delete { item_id } => {
+                self.detail = None;
+                self.delete_card(item_id, cx);
+                window.focus(&self.focus, cx);
+            }
         }
     }
 

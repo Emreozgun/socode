@@ -760,6 +760,23 @@ impl Tracker for Jira {
             json!({ "duedate": value.map(|d| d.format("%Y-%m-%d").to_string()) }),
         )
     }
+
+    fn set_title(&self, _board: &str, item: &str, title: &str) -> Result<(), TrackerError> {
+        self.update(item, json!({ "summary": title }))
+    }
+
+    fn set_description(&self, _board: &str, item: &str, text: &str) -> Result<(), TrackerError> {
+        self.update(item, json!({ "description": document(text) }))
+    }
+
+    fn delete_item(&self, _board: &str, item: &str) -> Result<(), TrackerError> {
+        self.call(
+            "DELETE",
+            &format!("/rest/api/3/issue/{}", encode(item)),
+            None,
+        )
+        .map(drop)
+    }
 }
 
 #[cfg(test)]

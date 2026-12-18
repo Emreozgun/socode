@@ -704,6 +704,23 @@ impl Tracker for Linear {
             json!({ "dueDate": value.map(|d| d.format("%Y-%m-%d").to_string()) }),
         )
     }
+
+    fn set_title(&self, _board: &str, item: &str, title: &str) -> Result<(), TrackerError> {
+        self.update(item, json!({ "title": title }))
+    }
+
+    fn set_description(&self, _board: &str, item: &str, text: &str) -> Result<(), TrackerError> {
+        self.update(item, json!({ "description": text }))
+    }
+
+    /// Linear keeps a deleted issue in its trash for a while.
+    fn delete_item(&self, _board: &str, item: &str) -> Result<(), TrackerError> {
+        let data = self.query(
+            "mutation ($id: String!) { issueDelete(id: $id) { success } }",
+            json!({ "id": item }),
+        )?;
+        succeeded(&data, "issueDelete")
+    }
 }
 
 #[cfg(test)]

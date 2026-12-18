@@ -1023,6 +1023,28 @@ impl SprintBoardView {
         cx.notify();
     }
 
+    /// Takes card `id` off the board at once and deletes it in the
+    /// tracker; a refusal puts it back with a note.
+    pub(super) fn delete_card(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.made.retain(|(card, _)| card.id != id);
+        let Some(data) = self.data.as_mut() else {
+            return;
+        };
+        let Some(moved) = model::take_card(&mut data.board, id) else {
+            return;
+        };
+        let (board, item) = (moved.card.board_id.clone(), id.to_owned());
+        if self.selected.as_deref() == Some(id) {
+            self.selected = None;
+        }
+        self.write(
+            "Deleting the card",
+            Undo::Move(moved),
+            move |client, _| client.delete_item(&board, &item),
+            cx,
+        );
+    }
+
     /// Puts the cards made here that the tracker does not list yet at the
     /// top of their lanes; forgets them once listed, or after two minutes.
     fn keep_made(&mut self) {
@@ -1106,9 +1128,11 @@ impl SprintBoardView {
             return;
         }
         let searching = self.inputs.search.focus_handle(cx).is_focused(window);
-        // The drawer's own menu first.
+        // The drawer's own menu, or what it edits in place, first.
         if let Some(detail) = self.detail.as_ref()
-            && detail.view.update(cx, |view, cx| view.dismiss_menu(cx))
+            && detail.view.update(cx, |view, cx| {
+                view.dismiss_menu(cx) || view.stop_editing(cx)
+            })
         {
             cx.notify();
             return;

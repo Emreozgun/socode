@@ -804,6 +804,42 @@ pub fn create_card(
     Ok(id)
 }
 
+/// Sets `column` of `item` (on `board`) from `value` as text, by the
+/// column's kind: a status label, a number, a day (`YYYY-MM-DD`), else the
+/// tracker's plain-text form (a dropdown's label, text). Empty clears it
+/// where the tracker can. People are set through
+/// [`Tracker::set_people`].
+pub fn set_field(
+    client: &(impl Tracker + ?Sized),
+    board: &str,
+    item: &str,
+    column: &super::Column,
+    value: &str,
+) -> Result<(), TrackerError> {
+    let value = value.trim();
+    match column.kind.as_str() {
+        "status" if !value.is_empty() => client.set_status(board, item, &column.id, value),
+        "numbers" => {
+            let number = (!value.is_empty())
+                .then(|| value.replace(',', ".").parse::<f64>())
+                .transpose()
+                .map_err(|_| TrackerError::Api(format!("\"{value}\" is no number.")))?;
+            client.set_number(board, item, &column.id, number)
+        }
+        "date" => {
+            let day = (!value.is_empty())
+                .then(|| NaiveDate::parse_from_str(value, "%Y-%m-%d"))
+                .transpose()
+                .map_err(|_| TrackerError::Api(format!("\"{value}\" is no day (YYYY-MM-DD).")))?;
+            client.set_date(board, item, &column.id, day)
+        }
+        "people" => Err(TrackerError::Api(
+            "People are assigned, not typed: use the assignee change.".into(),
+        )),
+        _ => client.set_value(board, item, &column.id, value),
+    }
+}
+
 /// What the Sprint board shows.
 #[derive(Clone, Debug)]
 pub struct SprintView {

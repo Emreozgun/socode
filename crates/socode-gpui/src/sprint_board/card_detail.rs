@@ -53,6 +53,9 @@ pub(crate) enum Event {
     /// A note for the host to show (hosted sheets only; a sheet on its own
     /// shows it inside).
     Notice(String),
+    /// Delete the card (hosted sheets only: the host takes it off its board
+    /// and writes it); a sheet on its own deletes it and closes.
+    Delete { item_id: String },
 }
 
 /// A change to the card's fields.
@@ -121,11 +124,25 @@ struct Inputs {
     points: Entity<Input>,
     due: Entity<Input>,
     comment: Entity<Input>,
+    title: Entity<Input>,
+    description: Entity<Input>,
+}
+
+/// What the sheet is editing in place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Editing {
+    Title,
+    Description,
+    /// Asking before the card is deleted.
+    Delete,
 }
 
 pub(crate) struct CardDetail {
     /// The tracker the item lives in.
     provider: Provider,
+    editing: Option<Editing>,
+    /// A rename, description or delete the tracker is making.
+    saving: bool,
     item: String,
     board: String,
     /// The board performs the edits and shows the notes.
@@ -192,6 +209,12 @@ impl CardDetail {
                 input.set_placeholder("Write an update… (⌘↩ to post)", cx);
                 input
             }),
+            title: field("Title", "Card title", cx),
+            description: cx.new(|cx| {
+                let mut input = Input::inbox_comment(cx);
+                input.set_placeholder("Describe the card… (⌘↩ to save)", cx);
+                input
+            }),
         };
         let subscriptions = vec![
             cx.subscribe(&inputs.points, |this, input, _: &input::Submitted, cx| {
@@ -205,9 +228,17 @@ impl CardDetail {
             cx.subscribe(&inputs.comment, |this, _, _: &input::Submitted, cx| {
                 this.post_comment(cx)
             }),
+            cx.subscribe(&inputs.title, |this, _, _: &input::Submitted, cx| {
+                this.save_title(cx)
+            }),
+            cx.subscribe(&inputs.description, |this, _, _: &input::Submitted, cx| {
+                this.save_description(cx)
+            }),
         ];
         let mut this = Self {
             provider,
+            editing: None,
+            saving: false,
             item,
             board,
             hosted,
@@ -393,6 +424,141 @@ impl CardDetail {
     }
 
     /// A note: the host's toast, or a line in the sheet.
+    /// Opens the title, the description or the delete question in place.
+    fn start_editing(&mut self, editing: Editing, window: &mut Window, cx: &mut Context<Self>) {
+        match editing {
+            Editing::Title => {
+                let title = self
+                    .card
+                    .as_ref()
+                    .map(|c| c.title.clone())
+                    .unwrap_or_default();
+                self.inputs
+                    .title
+                    .update(cx, |input, cx| input.set_text(title, cx));
+                window.focus(&self.inputs.title.focus_handle(cx), cx);
+            }
+            Editing::Description => {
+                let text = (self.data.as_ref())
+                    .map(|d| d.description.clone())
+                    .unwrap_or_default();
+                self.inputs
+                    .description
+                    .update(cx, |input, cx| input.set_text(text, cx));
+                window.focus(&self.inputs.description.focus_handle(cx), cx);
+            }
+            Editing::Delete => {}
+        }
+        self.editing = Some(editing);
+        cx.notify();
+    }
+
+    pub(crate) fn ask_to_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_editing(Editing::Delete, window, cx);
+    }
+
+    pub(crate) fn stop_editing(&mut self, cx: &mut Context<Self>) -> bool {
+        let was = self.editing.take().is_some();
+        cx.notify();
+        was
+    }
+
+    /// Runs `op` on the tracker, then `done` with the sheet; a refusal
+    /// leaves the field open with a note.
+    fn write_in_place(
+        &mut self,
+        what: &'static str,
+        op: impl FnOnce(&dyn sprint::SprintTracker, &str, &str) -> Result<(), TrackerError>
+        + Send
+        + 'static,
+        done: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if self.saving {
+            return;
+        }
+        self.saving = true;
+        let (provider, project) = (self.provider, self.project.clone());
+        let (board, item) = (self.board.clone(), self.item.clone());
+        let work = cx.background_executor().spawn(async move {
+            let client = live_client(provider, project.as_deref())?;
+            op(client.as_ref(), &board, &item)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.saving = false;
+                match result {
+                    Ok(()) => {
+                        this.editing = None;
+                        done(this, cx);
+                    }
+                    Err(error) => this.notice(format!("{what} failed. {error}"), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn save_title(&mut self, cx: &mut Context<Self>) {
+        let title = self.inputs.title.read(cx).content.trim().to_owned();
+        let unchanged = self.card.as_ref().is_some_and(|c| c.title == title);
+        if title.is_empty() || unchanged {
+            self.stop_editing(cx);
+            return;
+        }
+        let new = title.clone();
+        self.write_in_place(
+            "Renaming the card",
+            move |client, board, item| client.set_title(board, item, &new),
+            move |this, cx| {
+                if let Some(card) = this.card.as_mut() {
+                    card.title = title;
+                    cx.emit(Event::Changed {
+                        item_id: card.id.clone(),
+                        card: Box::new(card.clone()),
+                    });
+                }
+            },
+            cx,
+        );
+    }
+
+    fn save_description(&mut self, cx: &mut Context<Self>) {
+        let text = self.inputs.description.read(cx).content.trim().to_owned();
+        let new = text.clone();
+        self.write_in_place(
+            "Changing the description",
+            move |client, board, item| client.set_description(board, item, &new),
+            move |this, _| {
+                if let Some(data) = this.data.as_mut() {
+                    data.description = text;
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Deletes the card: the host does it for a hosted sheet; one on its own
+    /// deletes it, then closes.
+    fn delete(&mut self, cx: &mut Context<Self>) {
+        if self.hosted {
+            self.editing = None;
+            cx.emit(Event::Delete {
+                item_id: self.item.clone(),
+            });
+            return;
+        }
+        self.write_in_place(
+            "Deleting the card",
+            |client, board, item| client.delete_item(board, item),
+            |_, cx| cx.emit(Event::Close),
+            cx,
+        );
+    }
+
     fn notice(&mut self, text: String, cx: &mut Context<Self>) {
         if self.hosted {
             cx.emit(Event::Notice(text));
@@ -847,9 +1013,12 @@ impl gpui::Render for CardDetail {
             .flex_col()
             .gap_4()
             .when_some(self.note.clone(), |d, note| d.child(note_line(note, cx)))
+            .when(self.editing == Some(Editing::Delete), |d| {
+                d.child(delete_question(self, cx))
+            })
             .map(|d| match card.as_ref() {
                 Some(card) => d
-                    .child(title_block(self, card))
+                    .child(title_block(self, card, cx))
                     .child(start_button(self, cx))
                     .child(properties(self, card, cx))
                     .children(sections(self, cx)),
@@ -947,6 +1116,7 @@ fn toolbar(
     cx: &mut Context<CardDetail>,
 ) -> AnyElement {
     let id = item.to_owned();
+    let shown_id = card.map_or_else(|| format!("#{id}"), Card::display_id);
     let url = card.map(|c| c.url.clone()).unwrap_or_default();
     let copy_id = id.clone();
     let copy_url = url.clone();
@@ -968,8 +1138,18 @@ fn toolbar(
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Close))),
             )
         })
-        .child(id_chip(&id, 11.))
+        .child(id_chip(&shown_id, 11.))
         .child(div().flex_1())
+        .when(card.is_some(), |d| {
+            d.child(
+                icon_button("sprint-detail-delete", "Delete card", "trash")
+                    .size(px(28.))
+                    .debug_selector(|| "sprint-detail-delete".into())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.start_editing(Editing::Delete, window, cx)
+                    })),
+            )
+        })
         .child(
             icon_button("sprint-detail-copy-id", "Copy ID", "copy")
                 .size(px(28.))
@@ -1008,7 +1188,7 @@ fn toolbar(
 }
 
 /// `#1234567890` in the mono face.
-pub(super) fn id_chip(id: &str, size: f32) -> gpui::Div {
+pub(super) fn id_chip(label: &str, size: f32) -> gpui::Div {
     div()
         .flex_shrink_0()
         .px(px(6.))
@@ -1018,10 +1198,64 @@ pub(super) fn id_chip(id: &str, size: f32) -> gpui::Div {
         .font_family(crate::fonts::mono())
         .text_size(px(size))
         .text_color(content(0.5))
-        .child(format!("#{id}"))
+        .child(label.to_owned())
 }
 
-fn title_block(view: &CardDetail, card: &Card) -> AnyElement {
+/// "Delete this card?" with its answer.
+fn delete_question(view: &CardDetail, cx: &mut Context<CardDetail>) -> AnyElement {
+    let gone = match view.provider {
+        Provider::GitHub => {
+            "It leaves the project; an issue or pull request stays in its repository, a draft is gone."
+        }
+        Provider::Linear => "Linear keeps it in its trash for a while.",
+        _ => "This cannot be undone.",
+    };
+    div()
+        .debug_selector(|| "sprint-detail-delete-question".into())
+        .px_3()
+        .py_2p5()
+        .rounded(px(10.))
+        .border_1()
+        .border_color(gpui::rgb(0xe2445c))
+        .bg(content(0.03))
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .text_size(px(12.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(content(0.9))
+                .child("Delete this card?"),
+        )
+        .child(
+            div()
+                .text_size(px(12.))
+                .text_color(content(0.55))
+                .child(gone),
+        )
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    super::header::button("sprint-detail-delete-confirm", "Delete")
+                        .text_color(gpui::rgb(0xe2445c))
+                        .child(if view.saving { "Deleting…" } else { "Delete" })
+                        .on_click(cx.listener(|this, _, _, cx| this.delete(cx))),
+                )
+                .child(
+                    super::header::button("sprint-detail-delete-cancel", "Cancel")
+                        .child("Cancel")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.stop_editing(cx);
+                        })),
+                ),
+        )
+        .into_any_element()
+}
+
+fn title_block(view: &CardDetail, card: &Card, cx: &mut Context<CardDetail>) -> AnyElement {
     let sprint = card
         .sprint_name
         .clone()
@@ -1035,14 +1269,40 @@ fn title_block(view: &CardDetail, card: &Card) -> AnyElement {
         .flex()
         .flex_col()
         .gap_2()
-        .child(
+        .child(if view.editing == Some(Editing::Title) {
             div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(field_frame(&view.inputs.title, 400.))
+                .child(caption(if view.saving {
+                    "Saving…"
+                } else {
+                    "↩ to save · Esc to cancel"
+                }))
+                .into_any_element()
+        } else {
+            div()
+                .id("sprint-detail-title")
+                .debug_selector(|| "sprint-detail-title".into())
+                .role(Role::Button)
+                .aria_label("Rename the card")
+                .tooltip(tip("Rename the card"))
+                .cursor_text()
+                .rounded(px(6.))
+                .hover(|s| s.bg(content(0.04)))
                 .text_size(px(17.))
                 .line_height(px(24.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(content(0.95))
-                .child(card.title.clone()),
-        )
+                .child(card.title.clone())
+                .on_click(
+                    cx.listener(|this, _, window, cx| {
+                        this.start_editing(Editing::Title, window, cx)
+                    }),
+                )
+                .into_any_element()
+        })
         .child(
             div()
                 .flex()
@@ -1248,37 +1508,45 @@ fn properties(view: &CardDetail, card: &Card, cx: &mut Context<CardDetail>) -> A
             )
             .on_click(cx.listener(|this, _, _, cx| this.open_menu(Menu::Status, cx))),
         ))
-        .child(property(
-            "Priority",
-            picker(
-                "sprint-detail-priority",
-                priority.map_or("Set priority".to_owned(), |p| p.label.clone()),
-                priority.and_then(|p| p.color.as_deref()),
-                &view.anchors.priority,
-            )
-            .on_click(cx.listener(|this, _, _, cx| this.open_menu(Menu::Priority, cx))),
-        ))
-        .child(property("Assignees", assignees))
-        .child(property(
-            "Points",
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(field_frame(&view.inputs.points, 72.))
-                .child(caption("↩ to save")),
-        ))
-        .child(property(
-            "Due",
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(field_frame(&view.inputs.due, 120.))
-                .when(overdue, |d| {
-                    d.child(menus::pill("Overdue", gpui::rgb(0xe2445c).into()))
-                }),
-        ))
+        .when(view.facts.roles.priority.is_some(), |d| {
+            d.child(property(
+                "Priority",
+                picker(
+                    "sprint-detail-priority",
+                    priority.map_or("Set priority".to_owned(), |p| p.label.clone()),
+                    priority.and_then(|p| p.color.as_deref()),
+                    &view.anchors.priority,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.open_menu(Menu::Priority, cx))),
+            ))
+        })
+        .when(view.facts.roles.people.is_some(), |d| {
+            d.child(property("Assignees", assignees))
+        })
+        .when(view.facts.roles.points.is_some(), |d| {
+            d.child(property(
+                "Points",
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(field_frame(&view.inputs.points, 72.))
+                    .child(caption("↩ to save")),
+            ))
+        })
+        .when(view.facts.roles.due.is_some(), |d| {
+            d.child(property(
+                "Due",
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(field_frame(&view.inputs.due, 120.))
+                    .when(overdue, |d| {
+                        d.child(menus::pill("Overdue", gpui::rgb(0xe2445c).into()))
+                    }),
+            ))
+        })
         .when(!tags.is_empty(), |d| {
             d.child(property(
                 "Type",
@@ -1358,17 +1626,67 @@ fn sections(view: &CardDetail, cx: &mut Context<CardDetail>) -> Vec<AnyElement> 
     };
     let mut out = Vec::new();
     let description = data.description.trim().to_owned();
+    let editing = view.editing == Some(Editing::Description);
     out.push(section(
         "Description",
         None,
-        if description.is_empty() {
-            muted("No description").into_any_element()
+        if editing {
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .min_h(px(90.))
+                        .px_3()
+                        .py_2()
+                        .rounded(px(10.))
+                        .border_1()
+                        .border_color(accent_color().opacity(0.5))
+                        .bg(content(0.03))
+                        .child(view.inputs.description.clone()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            super::header::button("sprint-detail-description-save", "Save")
+                                .child(if view.saving { "Saving…" } else { "Save" })
+                                .on_click(cx.listener(|this, _, _, cx| this.save_description(cx))),
+                        )
+                        .child(
+                            super::header::button("sprint-detail-description-cancel", "Cancel")
+                                .child("Cancel")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.stop_editing(cx);
+                                })),
+                        ),
+                )
+                .into_any_element()
         } else {
             div()
-                .text_size(px(12.5))
-                .line_height(px(19.))
-                .text_color(content(0.82))
-                .child(description)
+                .id("sprint-detail-description")
+                .debug_selector(|| "sprint-detail-description".into())
+                .role(Role::Button)
+                .aria_label("Edit the description")
+                .tooltip(tip("Edit the description"))
+                .cursor_text()
+                .rounded(px(6.))
+                .hover(|s| s.bg(content(0.04)))
+                .child(if description.is_empty() {
+                    muted("No description — click to write one").into_any_element()
+                } else {
+                    div()
+                        .text_size(px(12.5))
+                        .line_height(px(19.))
+                        .text_color(content(0.82))
+                        .child(description)
+                        .into_any_element()
+                })
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.start_editing(Editing::Description, window, cx)
+                }))
                 .into_any_element()
         },
     ));

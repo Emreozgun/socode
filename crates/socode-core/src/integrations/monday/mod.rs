@@ -1017,6 +1017,18 @@ impl Tracker for Monday {
         Monday::set_date(self, board, item, column, value)
     }
 
+    fn set_title(&self, board: &str, item: &str, title: &str) -> Result<(), TrackerError> {
+        self.change_simple_value(board, item, "name", title)
+    }
+
+    fn delete_item(&self, _board: &str, item: &str) -> Result<(), TrackerError> {
+        self.query(
+            "mutation ($item: ID!) { delete_item(item_id: $item) { id } }",
+            json!({ "item": item }),
+        )
+        .map(drop)
+    }
+
     fn me(&self) -> Result<Account, TrackerError> {
         let data = self.query(
             "query { me { id name email account { id name slug } } }",
