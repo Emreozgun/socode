@@ -329,7 +329,8 @@ pub struct StatusChange {
     pub label: String,
 }
 
-/// The people column's new value (the old people plus the user).
+/// The people column's new value (the old people plus the user; the user
+/// alone where an item has one assignee).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PeopleChange {
     pub column: String,
@@ -444,7 +445,12 @@ pub fn plan(ctx: &StartContext, choices: &StartChoices) -> Result<StartPlan, Str
     };
     let assign = match (choices.assign_me, ctx.me, ctx.roles.get(Role::People)) {
         (true, Some(me), Some(column)) if !card.people_ids.iter().any(|p| p == me) => {
-            let mut people = card.people_ids.clone();
+            // One-assignee trackers take the user in place of whoever had it.
+            let mut people = if card.provider.single_assignee() {
+                Vec::new()
+            } else {
+                card.people_ids.clone()
+            };
             people.push(me.to_owned());
             Some(PeopleChange {
                 column: column.to_owned(),

@@ -90,6 +90,11 @@ impl Provider {
         }
     }
 
+    /// Whether an item has one assignee at most (Linear, Jira).
+    pub fn single_assignee(self) -> bool {
+        matches!(self, Provider::Linear | Provider::Jira)
+    }
+
     /// Whether it signs in with a token SOCode keeps (GitHub signs in
     /// through the GitHub CLI).
     pub fn uses_token(self) -> bool {

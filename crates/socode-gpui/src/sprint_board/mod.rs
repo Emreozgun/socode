@@ -1157,6 +1157,11 @@ struct Loaded {
 /// board picker's and a note's boards (monday.com, the only one so far).
 pub(crate) const FALLBACK_PROVIDER: Provider = Provider::Monday;
 
+/// The tracker a kanban task's `source.provider` id names.
+pub(crate) fn provider_named(id: &str) -> Option<Provider> {
+    Provider::ALL.into_iter().find(|p| p.id() == id)
+}
+
 /// The icon of `provider`'s brand.
 pub(crate) fn provider_icon(provider: Provider) -> &'static str {
     match provider {

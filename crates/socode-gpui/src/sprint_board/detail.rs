@@ -291,15 +291,7 @@ impl SprintBoardView {
         self.edit(
             id,
             "Changing the assignees",
-            move |card| {
-                if let Some(ix) = card.people_ids.iter().position(|p| *p == person) {
-                    card.people_ids.remove(ix);
-                    card.people.retain(|n| *n != name);
-                } else {
-                    card.people_ids.push(person);
-                    card.people.push(name);
-                }
-            },
+            move |card| card.toggle_person(&person, &name),
             move |client, card| {
                 client.set_people(&card.board_id, &card.id, &column, &card.people_ids)
             },

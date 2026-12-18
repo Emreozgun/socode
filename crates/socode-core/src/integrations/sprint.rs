@@ -345,6 +345,22 @@ impl Card {
         }
     }
 
+    /// Assigns `id` (shown as `name`), or unassigns them when assigned. A
+    /// tracker with one assignee per item replaces whoever had it.
+    pub fn toggle_person(&mut self, id: &str, name: &str) {
+        if let Some(ix) = self.people_ids.iter().position(|p| p == id) {
+            self.people_ids.remove(ix);
+            self.people.retain(|n| n != name);
+            return;
+        }
+        if self.provider.single_assignee() {
+            self.people_ids.clear();
+            self.people.clear();
+        }
+        self.people_ids.push(id.to_owned());
+        self.people.push(name.to_owned());
+    }
+
     /// Past its due date and not done.
     pub fn overdue(&self, today: NaiveDate) -> bool {
         !self.done && self.due.is_some_and(|due| due < today)
@@ -923,5 +939,22 @@ pub(crate) mod tests {
         assert!(is_done("completed", &[], None));
         assert!(!is_done("test completed", &[], None));
         assert!(is_done("Merged", &[], Some("merged")));
+    }
+
+    #[test]
+    fn one_assignee_trackers_replace_the_assignee() {
+        let schema = sprint_schema();
+        let roles = BoardRoles::detect(&schema);
+        let mut card = Card::from_item(&item("1", None, vec![]), &schema, &roles, None);
+        card.toggle_person("8", "Grace");
+        assert_eq!(card.people_ids, ["7", "8"], "monday keeps both");
+        card.toggle_person("7", "Zoë");
+        assert_eq!(card.people, ["Grace"]);
+        card.provider = Provider::Linear;
+        card.toggle_person("9", "Ada");
+        assert_eq!(
+            (card.people_ids.as_slice(), card.people.as_slice()),
+            (&["9".to_owned()][..], &["Ada".to_owned()][..])
+        );
     }
 }

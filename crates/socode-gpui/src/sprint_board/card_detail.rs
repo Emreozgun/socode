@@ -705,15 +705,7 @@ fn apply(card: &mut Card, edit: &Edit, column: &str, facts: &Facts) {
                     }),
             )
         }
-        Edit::Person { id, name } => {
-            if let Some(ix) = card.people_ids.iter().position(|p| p == id) {
-                card.people_ids.remove(ix);
-                card.people.retain(|n| n != name);
-            } else {
-                card.people_ids.push(id.clone());
-                card.people.push(name.clone());
-            }
-        }
+        Edit::Person { id, name } => card.toggle_person(id, name),
         Edit::Points(points) => card.points = *points,
         Edit::Due(due) => card.due = *due,
     }
