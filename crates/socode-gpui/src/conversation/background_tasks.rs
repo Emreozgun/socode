@@ -4,6 +4,7 @@
 //! agent working again.
 use super::*;
 use crate::transcript::subagents::Subagent;
+use socode_core::code::run;
 use socode_core::provider::BackgroundTask;
 use socode_core::provider::workflow::{self, AgentState, WorkflowAgent, WorkflowRun};
 use std::collections::{HashMap, HashSet};
@@ -28,6 +29,39 @@ pub(super) struct BackgroundTasks {
     pub workflows: HashMap<String, WorkflowRun>,
     /// Rereads the workflows' journals while any runs.
     pub workflow_poll: Option<gpui::Task<()>>,
+    /// The ports each backgrounded shell command listens on.
+    pub ports: HashMap<String, Vec<u16>>,
+    /// Looks for those ports while any such command runs.
+    pub port_poll: Option<gpui::Task<()>>,
+    /// Commands asked to stop so they can start again in a terminal tab,
+    /// once their task is gone.
+    pub handing_over: HashMap<String, Handover>,
+    /// Tasks already handed over (or being), never handed twice.
+    pub handed: HashSet<String>,
+}
+
+/// A backgrounded shell command on its way to a terminal tab.
+#[derive(Clone)]
+pub(super) struct Handover {
+    pub label: String,
+    pub command: String,
+    pub cwd: String,
+}
+
+/// How often the ports of backgrounded commands are looked for.
+const PORT_POLL: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long a stopped task may take to go before its tab starts anyway.
+const HANDOVER_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// A moment for the stopped process to let go of its ports.
+const PORT_RELEASE: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// A shell command an agent backgrounded: what can move to a terminal tab.
+fn shell_command(task: &BackgroundTask) -> Option<&str> {
+    (!task.agent && task.workflow.is_none())
+        .then_some(task.command.as_deref())
+        .flatten()
+        .map(str::trim)
+        .filter(|command| !command.is_empty())
 }
 
 impl Conversation {
@@ -43,7 +77,10 @@ impl Conversation {
         let live: HashSet<&str> = tasks.iter().map(|task| task.id.as_str()).collect();
         (self.background.expanded).retain(|id| live.contains(id.as_str()));
         (self.background.stopping).retain(|id| live.contains(id.as_str()));
+        (self.background.ports).retain(|id, _| live.contains(id.as_str()));
         self.background.tasks = tasks;
+        self.finish_handovers(cx);
+        self.watch_ports(cx);
         self.watch_workflows(cx);
         self.publish_subagents(cx);
         cx.notify();
@@ -55,6 +92,146 @@ impl Conversation {
         self.background.stopping.clear();
         self.background.workflows.clear();
         self.background.workflow_poll = None;
+        self.background.ports.clear();
+        self.background.port_poll = None;
+    }
+
+    /// While the agent has shell commands running in the background, looks
+    /// for the ports they listen on. A command that serves on a port is a
+    /// server the agent left for the user: it moves to a terminal tab.
+    fn watch_ports(&mut self, cx: &mut Context<Self>) {
+        if !self
+            .background
+            .tasks
+            .iter()
+            .any(|t| shell_command(t).is_some())
+        {
+            self.background.port_poll = None;
+            self.background.ports.clear();
+            return;
+        }
+        if self.background.port_poll.is_some() {
+            return;
+        }
+        self.background.port_poll = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(commands) = this.read_with(cx, |this, _| {
+                    (this.background.tasks.iter())
+                        .filter(|task| !this.background.handed.contains(&task.id))
+                        .filter_map(|task| Some((task.id.clone(), shell_command(task)?.to_owned())))
+                        .collect::<Vec<_>>()
+                }) else {
+                    break;
+                };
+                if !commands.is_empty() {
+                    let lines: Vec<String> = commands.iter().map(|(_, c)| c.clone()).collect();
+                    let found = cx
+                        .background_executor()
+                        .spawn(async move { run::ports_of_commands(&lines) })
+                        .await;
+                    let updated = this.update(cx, |this, cx| {
+                        let mut changed = false;
+                        for ((id, _), ports) in commands.into_iter().zip(found) {
+                            if !this.background.tasks.iter().any(|task| task.id == id) {
+                                continue;
+                            }
+                            if ports.is_empty() {
+                                changed |= this.background.ports.remove(&id).is_some();
+                                continue;
+                            }
+                            if this.background.ports.get(&id) != Some(&ports) {
+                                this.background.ports.insert(id.clone(), ports);
+                                changed = true;
+                            }
+                            this.hand_over(&id, cx);
+                        }
+                        if changed {
+                            cx.notify();
+                        }
+                    });
+                    if updated.is_err() {
+                        break;
+                    }
+                }
+                cx.background_executor().timer(PORT_POLL).await;
+            }
+        }));
+    }
+
+    /// Whether a backgrounded shell command can move to a terminal tab:
+    /// only Claude stops one task and leaves the rest running.
+    fn can_hand_over(&self, task: &BackgroundTask) -> bool {
+        self.can_stop_task()
+            && shell_command(task).is_some()
+            && !self.background.handed.contains(&task.id)
+    }
+
+    /// Stops the agent's backgrounded command `id` and starts it again in
+    /// a terminal tab of the dock, where the user keeps it: the agent's turn
+    /// no longer waits on it.
+    pub(super) fn hand_over(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(task) = self.background.tasks.iter().find(|t| t.id == id).cloned() else {
+            return;
+        };
+        if !self.can_hand_over(&task) {
+            return;
+        }
+        let Some(command) = shell_command(&task).map(str::to_owned) else {
+            return;
+        };
+        self.background.handed.insert(task.id.clone());
+        self.background.handing_over.insert(
+            task.id.clone(),
+            Handover {
+                label: task.description.clone(),
+                command,
+                cwd: self.execution_cwd().to_owned(),
+            },
+        );
+        self.stop_background_task(&task.id, cx);
+        // A task that does not go in time starts its tab anyway; the tab
+        // says so if the port is still taken.
+        let id = task.id.clone();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(HANDOVER_WAIT).await;
+            let _ = this.update(cx, |this, cx| this.start_handover(&id, cx));
+        })
+        .detach();
+    }
+
+    /// Starts the tabs of the handed-over commands whose tasks are gone.
+    fn finish_handovers(&mut self, cx: &mut Context<Self>) {
+        let gone: Vec<String> = (self.background.handing_over.keys())
+            .filter(|id| !self.background.tasks.iter().any(|task| &task.id == *id))
+            .cloned()
+            .collect();
+        for id in gone {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(PORT_RELEASE).await;
+                let _ = this.update(cx, |this, cx| this.start_handover(&id, cx));
+            })
+            .detach();
+        }
+    }
+
+    fn start_handover(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(handover) = self.background.handing_over.remove(id) else {
+            return;
+        };
+        let session = self.summary.id;
+        let outcome = crate::run_ui::start_agent_command(
+            session,
+            handover.label,
+            &handover.command,
+            &handover.cwd,
+            cx,
+        );
+        // A start that fails says why where the user sees it.
+        cx.background_executor()
+            .spawn(async move {
+                let _ = outcome.recv().await;
+            })
+            .detach();
     }
 
     /// A Workflow is one task to the provider; its agents show from the
@@ -155,6 +332,11 @@ impl Conversation {
             })
             .role(Role::Button)
             .aria_label(if stopping { "Stopping…" } else { "Stop task" })
+            .tooltip(crate::theme::tip(if stopping {
+                "Stopping…"
+            } else {
+                "Stop task"
+            }))
             .size(px(22.))
             .flex_shrink_0()
             .rounded_md()
@@ -175,6 +357,54 @@ impl Conversation {
             .child(icon("square", 10.))
     }
 
+    /// The ports a task listens on, as the row says them.
+    fn ports_line(&self, task: &BackgroundTask) -> Option<String> {
+        let ports = self.background.ports.get(&task.id)?;
+        let list: Vec<String> = ports
+            .iter()
+            .map(|port| format!("localhost:{port}"))
+            .collect();
+        Some(format!("Listening on {}", list.join(", ")))
+    }
+
+    /// Moves a backgrounded command to a terminal tab of the dock.
+    fn handover_button(&self, task: &BackgroundTask, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.can_hand_over(task) || self.background.stopping.contains(&task.id) {
+            return None;
+        }
+        let id = task.id.clone();
+        Some(
+            div()
+                .id(SharedString::from(format!(
+                    "background-handover-{}",
+                    task.id
+                )))
+                .debug_selector({
+                    let id = task.id.clone();
+                    move || format!("background-handover-{id}")
+                })
+                .role(Role::Button)
+                .aria_label("Move to terminal")
+                .tooltip(crate::theme::tip("Move to terminal"))
+                .size(px(22.))
+                .flex_shrink_0()
+                .rounded_md()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(content(0.45))
+                .cursor_pointer()
+                .hover(|s| s.bg(content(0.1)).text_color(content(0.95)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.hand_over(&id, cx);
+                }))
+                .child(icon("terminal", 11.))
+                .into_any_element(),
+        )
+    }
+
     fn background_row(
         &self,
         task: &BackgroundTask,
@@ -192,7 +422,9 @@ impl Conversation {
                 .map(|s| (s.row.id.clone(), s.row.display_name()))
         });
         let id = task.id.clone();
+        let handover = self.handover_button(task, cx);
         let stop = can_stop.then(|| self.stop_button(task, cx));
+        let ports = self.ports_line(task);
         let summary = div()
             .min_h(px(ROW_HEIGHT))
             .flex()
@@ -251,6 +483,15 @@ impl Conversation {
                                 .child(progress),
                         )
                     })
+                    .when_some(ports, |d, ports| {
+                        d.child(
+                            div()
+                                .truncate()
+                                .text_size(px(11.))
+                                .text_color(gpui::rgb(LIVE))
+                                .child(ports),
+                        )
+                    })
                     .when_some(owner.clone().filter(|_| !nested), |d, (_, name)| {
                         d.child(
                             div()
@@ -262,6 +503,7 @@ impl Conversation {
                     }),
             )
             .child(live_clock(&task.id, task.started_at))
+            .children(handover)
             .children(stop)
             .child(
                 div()
@@ -422,9 +664,10 @@ impl Conversation {
                     .truncate()
                     .text_color(content(0.35))
                     .child(if let Some(task) = single {
-                        match self.workflow_progress(task) {
-                            Some(progress) => format!("{progress} · {}", task.description),
-                            None => task.description.clone(),
+                        match (self.workflow_progress(task), self.ports_line(task)) {
+                            (Some(progress), _) => format!("{progress} · {}", task.description),
+                            (None, Some(ports)) => format!("{} · {ports}", task.description),
+                            (None, None) => task.description.clone(),
                         }
                     } else if collapsed {
                         tasks
@@ -439,6 +682,10 @@ impl Conversation {
             .when_some(single, |d, task| {
                 d.child(live_clock(&task.id, task.started_at))
             })
+            .when_some(
+                single.and_then(|task| self.handover_button(task, cx)),
+                |d, button| d.child(button),
+            )
             .when_some(single.filter(|_| self.can_stop_task()), |d, task| {
                 d.child(self.stop_button(task, cx))
             })
@@ -881,6 +1128,51 @@ mod tests {
             visual.debug_bounds("background-details-dev").is_some(),
             "stop does not toggle the row"
         );
+    }
+
+    #[gpui::test]
+    fn a_command_moves_to_the_terminal_once_and_says_its_ports(cx: &mut TestAppContext) {
+        let (window, received) = busy_conversation(cx);
+        window
+            .update(cx, |view, _, cx| {
+                cx.set_reduce_motion(true);
+                view.set_background(vec![task("dev", false), task("review", true)], cx);
+                view.background.ports.insert("dev".into(), vec![3000, 3001]);
+            })
+            .unwrap();
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        // A subagent has nothing to move.
+        assert!(visual.debug_bounds("background-handover-review").is_none());
+        window
+            .update(visual, |view, _, _| {
+                let dev = view.background.tasks[0].clone();
+                assert_eq!(
+                    view.ports_line(&dev).as_deref(),
+                    Some("Listening on localhost:3000, localhost:3001")
+                );
+            })
+            .unwrap();
+
+        let button = visual.debug_bounds("background-handover-dev").unwrap();
+        visual.simulate_click(button.center(), Default::default());
+        visual.refresh().unwrap();
+        let control = received.try_recv().expect("the task is stopped first");
+        assert_eq!(control.id, "dev");
+        assert!(matches!(control.decision, Decision::StopTask));
+        assert!(
+            visual.debug_bounds("background-handover-dev").is_none(),
+            "a command is handed over once"
+        );
+        window
+            .update(visual, |view, _, cx| {
+                let handover = view.background.handing_over.get("dev").cloned().unwrap();
+                assert_eq!(handover.command, "npm run dev");
+                assert_eq!(handover.label, "Task dev");
+                view.hand_over("dev", cx);
+            })
+            .unwrap();
+        assert!(received.try_recv().is_err(), "asking again changes nothing");
     }
 
     #[gpui::test]
