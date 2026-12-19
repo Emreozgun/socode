@@ -5967,9 +5967,16 @@ impl Shell {
         let mut events = Vec::new();
         let (label, items, width, style) = self.menu_items(&target, &mut events, window, cx);
         let menu = cx.new(|cx| {
-            Menu::new(label, items, window, cx)
+            let menu = Menu::new(label, items, window, cx)
                 .width(width)
-                .style(style)
+                .style(style);
+            // A source's submenu names the agents' access levels in full
+            // ("Agents: Read & write, never ask").
+            if target == MenuTarget::Databases {
+                menu.submenu_width(280.)
+            } else {
+                menu
+            }
         });
         events.push(
             cx.subscribe_in(&menu, window, |this, _, event: &MenuEvent, window, cx| {

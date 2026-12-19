@@ -507,7 +507,7 @@ impl Shell {
         if !sources.is_empty() {
             items.push(MenuItem::Note(
                 format!(
-                    "Agents (socode_db): {visible} of {} source{} visible, {writable} writable · \
+                    "Agents (socode_db): {visible} of {} source{} visible, {writable} · \
                      {calls} call{} this run.",
                     sources.len(),
                     if sources.len() == 1 { "" } else { "s" },
