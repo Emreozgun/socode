@@ -112,10 +112,11 @@ impl Line {
     }
 }
 
-/// Phone or tablet by the device type's family when known, else by name
-/// (B2: /ipad/i, /tablet/i); a device that is not running has no shape yet.
+/// Phone or tablet as the backend read it from the device type, else by
+/// name (B2: /ipad/i, /tablet/i); a device that is not running has no shape
+/// yet.
 pub(super) fn form_factor(device: &Device) -> FormFactor {
-    match frame::frame_kind(&device.name, None, None) {
+    match frame::frame_kind(&device.name, device.form_factor, None) {
         frame::FrameKind::Tablet => FormFactor::Tablet,
         frame::FrameKind::Phone => FormFactor::Phone,
     }
@@ -960,6 +961,16 @@ mod tests {
             group_of(&android("e", "Pixel_9", DeviceKind::Emulator).device),
             Group::Phones
         );
+        // The backend's form factor wins over the name.
+        use socode_emulator::contract::FormFactor as Kind;
+        let big = with(ios("y", "Big Screen"), |d| d.form_factor = Kind::Tablet);
+        assert_eq!(group_of(&big.device), Group::IPad);
+        let odd = with(ios("z", "iPad lookalike"), |d| d.form_factor = Kind::Phone);
+        assert_eq!(group_of(&odd.device), Group::IPhone);
+        let wide = with(android("avd:w", "Custom_AVD", DeviceKind::Avd), |d| {
+            d.form_factor = Kind::Tablet
+        });
+        assert_eq!(group_of(&wide.device), Group::Tablets);
     }
 
     #[test]

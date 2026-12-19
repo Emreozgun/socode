@@ -6,7 +6,7 @@
 //! bezel and corner sizes, and how the shell and screen fit into the pane.
 //! Every rectangle is in pane pixels, relative to the pane's top-left.
 
-use socode_emulator::contract::Orientation;
+use socode_emulator::contract::{FormFactor, Orientation};
 
 /// Horizontal room between the pane's edge and the device.
 pub const PANE_PADDING_X: f32 = 12.0;
@@ -65,21 +65,14 @@ pub enum FrameKind {
     Tablet,
 }
 
-/// Which frame a device gets: the device type's product family (iOS) first,
-/// then the name, then the raw stream's shape (a tall default before the
-/// first frame).
-pub fn frame_kind(
-    name: &str,
-    product_family: Option<&str>,
-    stream: Option<(f32, f32)>,
-) -> FrameKind {
-    if let Some(family) = product_family {
-        if family.contains("iPad") {
-            return FrameKind::Tablet;
-        }
-        if family.contains("iPhone") {
-            return FrameKind::Phone;
-        }
+/// Which frame a device gets: the backend's form factor (the device type)
+/// first, then the name, then the raw stream's shape (a tall default before
+/// the first frame).
+pub fn frame_kind(name: &str, form: FormFactor, stream: Option<(f32, f32)>) -> FrameKind {
+    match form {
+        FormFactor::Tablet => return FrameKind::Tablet,
+        FormFactor::Phone => return FrameKind::Phone,
+        FormFactor::Unknown => {}
     }
     let name = name.to_ascii_lowercase();
     if name.contains("ipad") || name.contains("tablet") {
@@ -387,40 +380,49 @@ mod tests {
     }
 
     #[test]
-    fn kind_prefers_product_family_then_name_then_shape() {
+    fn kind_prefers_form_factor_then_name_then_shape() {
         assert_eq!(
-            frame_kind("Big Screen", Some("iPad"), Some((390.0, 844.0))),
+            frame_kind("Big Screen", FormFactor::Tablet, Some((390.0, 844.0))),
             FrameKind::Tablet
         );
         assert_eq!(
-            frame_kind("iPad lookalike", Some("iPhone"), Some((1000.0, 1000.0))),
+            frame_kind("iPad lookalike", FormFactor::Phone, Some((1000.0, 1000.0))),
             FrameKind::Phone
         );
         assert_eq!(
-            frame_kind("iPad Pro 13-inch (M5)", None, None),
+            frame_kind("iPad Pro 13-inch (M5)", FormFactor::Unknown, None),
             FrameKind::Tablet
         );
-        assert_eq!(frame_kind("Pixel Tablet", None, None), FrameKind::Tablet);
-        assert_eq!(frame_kind("IPHONE 18 Pro", None, None), FrameKind::Phone);
+        assert_eq!(
+            frame_kind("Pixel Tablet", FormFactor::Unknown, None),
+            FrameKind::Tablet
+        );
+        assert_eq!(
+            frame_kind("IPHONE 18 Pro", FormFactor::Unknown, None),
+            FrameKind::Phone
+        );
         // Unknown family falls through to the name and the shape.
         assert_eq!(
-            frame_kind("Medium", Some("Apple Watch"), Some((1600.0, 2560.0))),
+            frame_kind("Medium", FormFactor::Unknown, Some((1600.0, 2560.0))),
             FrameKind::Tablet
         );
         assert_eq!(
-            frame_kind("Pixel 9", None, Some((1080.0, 2424.0))),
+            frame_kind("Pixel 9", FormFactor::Unknown, Some((1080.0, 2424.0))),
             FrameKind::Phone
         );
         assert_eq!(
-            frame_kind("Desktop", None, Some((1920.0, 1080.0))),
+            frame_kind("Desktop", FormFactor::Unknown, Some((1920.0, 1080.0))),
             FrameKind::Phone
         );
         assert_eq!(
-            frame_kind("Fold", None, Some((1800.0, 2000.0))),
+            frame_kind("Fold", FormFactor::Unknown, Some((1800.0, 2000.0))),
             FrameKind::Tablet
         );
         // Before the first frame the shape is a tall phone.
-        assert_eq!(frame_kind("Pixel 9", None, None), FrameKind::Phone);
+        assert_eq!(
+            frame_kind("Pixel 9", FormFactor::Unknown, None),
+            FrameKind::Phone
+        );
     }
 
     #[test]

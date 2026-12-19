@@ -34,7 +34,8 @@ use gpui::{
     prelude::*, px,
 };
 use socode_emulator::contract::{
-    Button, DeviceId, FrameSource, InputEvent, InputSink, Orientation, Platform, TouchPoint,
+    Button, DeviceId, FormFactor, FrameSource, InputEvent, InputSink, Orientation, Platform,
+    TouchPoint,
 };
 use socode_emulator::hub::EmulatorHub;
 use socode_emulator::hub_api::{
@@ -208,6 +209,10 @@ impl Drop for EmulatorView {
         // C9: nothing stays pressed on the device after the tab goes.
         if let Some(input) = self.stream.as_ref().and_then(|s| s.input.clone()) {
             let _ = input.send(InputEvent::ReleaseAll);
+        }
+        // L9: nothing draws its device any more.
+        if self.stream.is_some() {
+            self.hub.stream_viewed(&self.worktree, None);
         }
     }
 }
@@ -549,10 +554,11 @@ impl EmulatorView {
     }
 
     fn release_stream(&mut self) {
-        if let Some(stream) = self.stream.take()
-            && let Some(input) = stream.input
-        {
-            let _ = input.send(InputEvent::ReleaseAll);
+        if let Some(stream) = self.stream.take() {
+            if let Some(input) = stream.input {
+                let _ = input.send(InputEvent::ReleaseAll);
+            }
+            self.hub.stream_viewed(&self.worktree, None);
         }
         self.device_hub = None;
         self.device_hub_checked = None;
@@ -588,6 +594,8 @@ impl EmulatorView {
             }
         });
         stream.following = Some((subscription, task));
+        // L9: drawn again, so the device's stream resumes.
+        self.hub.stream_viewed(&self.worktree, Some(&stream.device));
     }
 
     /// One frame signal: repaint, or park when nothing drew the view for a
@@ -605,6 +613,8 @@ impl EmulatorView {
             if let Some((subscription, _task)) = stream.following.take() {
                 drop(subscription);
             }
+            // L9: nothing draws the device now: its stream pauses.
+            self.hub.stream_viewed(&self.worktree, None);
             return false;
         }
         if stream.frames.latest().is_some() {
@@ -973,7 +983,11 @@ impl EmulatorView {
     fn frame_kind(&self) -> FrameKind {
         let name = self.device_name().unwrap_or_default();
         let size = self.stream_size().map(|(w, h)| (w as f32, h as f32));
-        frame::frame_kind(&name, None, size)
+        let form = self
+            .session
+            .as_ref()
+            .map_or(FormFactor::Unknown, |s| self.hub.form_factor(&s.device));
+        frame::frame_kind(&name, form, size)
     }
 
     fn layout(&self) -> Option<(Bounds<Pixels>, FrameLayout, frame::VisualGeometry)> {
