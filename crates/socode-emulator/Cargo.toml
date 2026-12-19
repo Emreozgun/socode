@@ -46,3 +46,17 @@ objc2-video-toolbox = "0.3"
 objc2-core-media = "0.3"
 # The IOSurface and frame signals cross from the helper over a Mach port.
 mach2 = "0.6"
+
+# `sim_preview` (P1): a GPUI window showing a booted simulator through the
+# helper, with the vendored GPUI the app uses (patched in the workspace).
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.9", default-features = false, features = ["test-support"] }
+# `--snapshot`: the same Metal renderer, headless, to save what it draws.
+gpui_apple = { package = "gpui-pre-apple", version = "=0.3.9", features = ["test-support", "runtime_shaders"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.9", default-features = false, features = ["font-kit", "runtime_shaders"] }
+async-channel = "2"
+
+[[example]]
+name = "sim_preview"
+path = "examples/sim_preview.rs"

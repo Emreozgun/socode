@@ -6812,8 +6812,13 @@ dependencies = [
 name = "socode-emulator"
 version = "0.1.15"
 dependencies = [
+ "async-channel",
  "block2 0.6.2",
  "dispatch2",
+ "gpui-pre",
+ "gpui-pre-apple",
+ "gpui-pre-platform",
+ "image",
  "libc",
  "mach2",
  "objc2 0.6.4",
