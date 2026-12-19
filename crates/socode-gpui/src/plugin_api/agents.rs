@@ -18,7 +18,8 @@ pub(super) fn call(request: Request, cx: &mut App) {
     match request.method.as_str() {
         "agents.providers" => providers(request, cx),
         "agents.sessions" | "agents.launch" | "agents.send" | "agents.transcript"
-        | "agents.stop" | "agents.archive" | "agents.focus" | "agents.ask" => on_shell(request, cx),
+        | "agents.stop" | "agents.archive" | "agents.focus" | "agents.ask" | "agents.usage"
+        | "agents.limits" => on_shell(request, cx),
         _ => request.unknown(),
     }
 }

@@ -424,7 +424,7 @@ impl Protocol {
             self.acp_send(
                 Stage::Prompt,
                 "session/prompt",
-                json!({"sessionId":self.acp.session,"prompt":self.request.acp_content()?}),
+                json!({"sessionId":self.acp.session,"prompt":self.request.acp_content_with(self.plugin_instructions.as_deref())?}),
                 stdin,
             )
         }

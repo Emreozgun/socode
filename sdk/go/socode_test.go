@@ -751,3 +751,38 @@ func TestAgentViewNode(t *testing.T) {
 		t.Fatalf("unexpected %+v", n)
 	}
 }
+
+func TestAgentUsageAndLimitsWrappers(t *testing.T) {
+	f := start(t, func(h *Host) error {
+		h.Command("go", func(ctx context.Context, _ json.RawMessage, _ CommandContext) (string, error) {
+			usage, err := h.Agents.Usage(ctx, "42")
+			if err != nil {
+				return "", err
+			}
+			limits, err := h.Agents.Limits(ctx, "claude")
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("%d %d %d %v %d %s %.0f %d %s", usage.Turns, usage.InputTokens,
+				*usage.ContextWindow, usage.CostUSD == nil, len(limits), limits[0].Windows[0].Label,
+				limits[0].Windows[0].UsedPercent, limits[0].Windows[0].ResetsAt, limits[1].Error), nil
+		})
+		return nil
+	})
+	f.handshake()
+	f.request(2, "command.invoke", map[string]any{"command": "go", "context": map[string]any{}})
+	expect := func(method, params, result string) {
+		t.Helper()
+		call := f.next()
+		if call.Kind != KindRequest || call.Method != method || string(call.Params) != params {
+			t.Fatalf("want %s %s, got %+v (%s)", method, params, call, call.Params)
+		}
+		f.send(Message{Kind: KindResponse, ID: call.ID, Result: json.RawMessage(result)})
+	}
+	expect("agents.usage", `{"session":"42"}`, `{"session":"42","provider":"claude","messages":4,"turns":2,"inputTokens":17,"outputTokens":8,"cacheReadTokens":0,"cacheWriteTokens":0,"contextUsed":1200,"contextWindow":200000}`)
+	expect("agents.limits", `{"provider":"claude"}`, `{"providers":[{"provider":"claude","windows":[{"label":"5 hours","usedPercent":40,"resetsAt":1700000000}]},{"provider":"codex","windows":[],"error":"Not signed in"}]}`)
+	res := f.response(2)
+	if !strings.Contains(string(res.Result), `"2 17 200000 true 2 5 hours 40 1700000000 Not signed in"`) {
+		t.Fatalf("unexpected %s (%v)", res.Result, res.Error)
+	}
+}

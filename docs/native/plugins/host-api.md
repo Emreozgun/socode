@@ -260,6 +260,8 @@ project's last run.
 | `agents.archive` | S N | `agent:control` | ✓ | `{ session }` → `{}`; stops it, archives it and closes its pane (an archived one answers `{}`) |
 | `agents.focus` | S N | `agent:control` | ✓ | `{ session }` → `{}`; opens it in the main view, as a click in the sidebar does |
 | `agents.ask` | S N | `agent:launch` | | `{ prompt, system?, provider?, model? }` → `{ text, provider, model? }` |
+| `agents.usage` | S N | `agent:read` | | `{ session }` → `{ session, provider, model?, messages, turns, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd?, contextUsed?, contextWindow? }` |
+| `agents.limits` | S N | `agent:read` | | `{ provider? }` → `{ providers: [{ provider, windows: [{ label, usedPercent, resetsAt? }], credits?, error? }] }` |
 
 Session ids are strings (`"42"`); params take a string or a number.
 `agents.send`, `agents.stop`, `agents.archive` and `agents.focus` act only
@@ -293,6 +295,25 @@ input, output }`, `input` the tool's arguments as JSON. Each text, input and
 output is cut at 32 KiB and then ends in `[cut: N more bytes]`. `index`
 counts the messages from the start of the conversation. An unknown or hidden
 session (a Mono's own chat, an orchestration worker) fails with `not_found`.
+
+`agents.usage` adds up the tokens each turn of a session `agents.sessions`
+lists reported, as saved (a running turn counts once it has finished).
+`messages` counts the user's and the agent's messages, `turns` the agent's
+runs (in conversations from before SOCode saved turn receipts, the user's
+prompts). Numbers no turn reported are 0; `model` is the last turn's;
+`contextUsed` and `contextWindow` are the context window's use at the last
+turn, when the provider said. SOCode keeps no cost yet, so `costUsd` is left
+out. An unknown or hidden session fails with `not_found`.
+
+`agents.limits` gives the plan limits SOCode's usage view shows (Claude,
+Codex, OpenCode, Pi, Antigravity, Devin), for the account selected in the
+focused project. Without `provider` it lists those the user is signed in to;
+an unknown `provider` fails with `invalid_params`, and one SOCode reads no
+limits for, or the user is not signed in to, answers an entry with `error`.
+`label` is the window's length (`5 hours`, `Weekly`, `Weekly (Opus)` for a
+one-model limit), `resetsAt` Unix seconds. The answer comes from the app's
+own cache; a provider not read lately is read first (plugins cause at most
+one read per provider a minute, and the answer waits up to 30 s for it).
 
 `agentTools` and `hooks` are served, not called: the host sends `tool.call`
 and `hook.run` to the plugin ([protocol.md](protocol.md) §5).
@@ -466,6 +487,7 @@ capability of its domain.
 | `run.started` / `run.finished` | `run:read` | `{ run, config?, code? }` |
 | `agent.statusChanged` | `agent:read` | `{ session, status }` |
 | `agent.turnFinished` | `agent:read` | `{ session, outcome, text, error? }` |
+| `worktree.created` / `worktree.removed` | `workspace:read` | `{ project, path, branch? }` |
 | `theme.changed` | — | `{ scheme }` |
 
 `project.added` / `project.removed` follow the open projects (those open at
@@ -477,6 +499,11 @@ start are not announced); `agent.statusChanged` carries `waiting`,
 cut at 32 KiB (empty for a plugin without `agent:transcripts`); `session`
 is a string in both; `run.finished`
 carries `code` when the process exited by itself.
+`worktree.created` / `worktree.removed` fire once for each worktree SOCode
+creates or deletes, whoever asked (the user, an agent, a plugin); `project`
+is the repository's main checkout and `branch` is missing only for a
+removed worktree that had none. Worktrees made or deleted with Git outside
+SOCode are not announced.
 
 `editor.decorate` kinds: `error`, `warning`, `info`, `hint` (underlines
 with the message on hover) and `note`, `noteSuccess`, `noteError` (a

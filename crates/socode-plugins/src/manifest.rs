@@ -456,6 +456,11 @@ impl Manifest {
                 "agent hooks",
             ),
             (
+                c.hooks.iter().any(|h| h.on.starts_with("worktree.")),
+                Kind::WorkspaceWorktrees,
+                "worktree hooks",
+            ),
+            (
                 c.hooks.iter().any(|h| h.on == "terminal.send"),
                 Kind::TerminalSend,
                 "the terminal.send hook",

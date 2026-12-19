@@ -940,6 +940,58 @@ func (a AgentsAPI) Ask(ctx context.Context, ask AgentAsk) (AgentAnswer, error) {
 	return invoke[AgentAnswer](ctx, a.h, "agents.ask", ask)
 }
 
+// AgentUsage is the tokens a session used (AgentsAPI.Usage). Numbers no turn
+// reported are 0; the pointer fields are nil when unknown.
+type AgentUsage struct {
+	Session          string   `json:"session"`
+	Provider         string   `json:"provider"`
+	Model            string   `json:"model,omitempty"`
+	Messages         int      `json:"messages"`
+	Turns            int      `json:"turns"`
+	InputTokens      int64    `json:"inputTokens"`
+	OutputTokens     int64    `json:"outputTokens"`
+	CacheReadTokens  int64    `json:"cacheReadTokens"`
+	CacheWriteTokens int64    `json:"cacheWriteTokens"`
+	CostUSD          *float64 `json:"costUsd,omitempty"`
+	ContextUsed      *int64   `json:"contextUsed,omitempty"`
+	ContextWindow    *int64   `json:"contextWindow,omitempty"`
+}
+
+// Usage returns the tokens a session used, summed over its turns
+// (capability agent:read).
+func (a AgentsAPI) Usage(ctx context.Context, session string) (AgentUsage, error) {
+	return invoke[AgentUsage](ctx, a.h, "agents.usage", agentSession{session})
+}
+
+// UsageWindow is one of a plan's usage windows.
+type UsageWindow struct {
+	// Label is such as "5 hours", "Weekly" or "Weekly (Opus)".
+	Label       string  `json:"label"`
+	UsedPercent float64 `json:"usedPercent"`
+	// ResetsAt is Unix seconds, 0 when unknown.
+	ResetsAt int64 `json:"resetsAt,omitempty"`
+}
+
+// ProviderLimits is a provider's plan limits; Error says why none could be
+// read.
+type ProviderLimits struct {
+	Provider string        `json:"provider"`
+	Windows  []UsageWindow `json:"windows"`
+	Credits  string        `json:"credits,omitempty"`
+	Error    string        `json:"error,omitempty"`
+}
+
+// Limits returns the plan limits of provider ("" for every provider the
+// user is signed in to) (capability agent:read).
+func (a AgentsAPI) Limits(ctx context.Context, provider string) ([]ProviderLimits, error) {
+	res, err := invoke[struct {
+		Providers []ProviderLimits `json:"providers"`
+	}](ctx, a.h, "agents.limits", struct {
+		Provider string `json:"provider,omitempty"`
+	}{provider})
+	return res.Providers, err
+}
+
 // --- browser ---
 
 // BrowserAPI is the project's browser tabs (browser.*): browser:read to

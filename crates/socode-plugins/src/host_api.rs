@@ -119,6 +119,9 @@ pub const METHODS: &[Method] = &[
     method("agents.archive", Some(Kind::AgentControl), true),
     method("agents.focus", Some(Kind::AgentControl), true),
     method("agents.ask", Some(Kind::AgentLaunch), true),
+    // Token use per conversation, and the providers' plan limits.
+    method("agents.usage", Some(Kind::AgentRead), false),
+    method("agents.limits", Some(Kind::AgentRead), false),
     // Worktrees and what changed in a checkout.
     method("workspace.worktrees", Some(Kind::WorkspaceRead), false),
     method(
@@ -214,6 +217,7 @@ pub fn event_capability(event: &str) -> Option<Option<Kind>> {
         "code.diagnosticsChanged" => Some(Kind::CodeRead),
         "run.started" | "run.finished" => Some(Kind::RunRead),
         "agent.statusChanged" | "agent.turnFinished" => Some(Kind::AgentRead),
+        "worktree.created" | "worktree.removed" => Some(Kind::WorkspaceRead),
         "theme.changed" => None,
         _ => return None,
     })

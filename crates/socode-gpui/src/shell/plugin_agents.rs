@@ -3,8 +3,9 @@
 //! with a prompt the way the app access bridge's `sessions.start` does,
 //! sending a prompt to one the way its `sessions.send` does, stopping,
 //! archiving and opening one (`agent:control`), one-off questions to a model
-//! (`agents.ask`), and the `agent.statusChanged` and `agent.turnFinished`
-//! events. Plugins see sessions, their metadata and status; a
+//! (`agents.ask`), token use and plan limits (`agents.usage` and
+//! `agents.limits`, in `plugin_usage`), and the `agent.statusChanged` and
+//! `agent.turnFinished` events. Plugins see sessions, their metadata and status; a
 //! conversation's messages only through `agents.transcript`
 //! (`agent:transcripts`) and a turn's last reply through
 //! `agent.turnFinished`. Session ids reach plugins as strings.
@@ -71,6 +72,11 @@ impl Shell {
                 self.plugin_control(request, window, cx)
             }
             "agents.ask" => self.plugin_ask(request, cx),
+            "agents.usage" => self.plugin_usage(request, cx),
+            "agents.limits" => {
+                let project = self.workspace.project.clone();
+                super::plugin_usage::limits(request, &project, cx)
+            }
             _ => request.unknown(),
         }
     }
@@ -587,6 +593,20 @@ impl Shell {
                 }
             })
             .detach();
+    }
+
+    /// `agents.usage`: the tokens a session plugins see used, summed off the
+    /// main thread (`plugin_usage`).
+    fn plugin_usage(&mut self, request: Request, cx: &mut Context<Self>) {
+        let id = match session_param(&request.params) {
+            Ok(id) => id,
+            Err((code, message)) => return request.fail(code, message),
+        };
+        if !self.plugin_visible(id, cx) {
+            return request.fail(ErrorCode::NotFound, format!("No session {id}"));
+        }
+        let provider = self.session_metadata(id, cx).summary.provider.clone();
+        super::plugin_usage::usage(request, id, provider, self.store.clone(), cx);
     }
 
     /// Tells plugins when a session's status changes (`agent.statusChanged`)

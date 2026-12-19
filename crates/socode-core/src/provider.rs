@@ -28,6 +28,7 @@ pub(crate) mod devin;
 mod discovery;
 mod follow_up;
 mod kind;
+mod launch_hook;
 mod lifecycle;
 mod limits;
 mod live_options;
@@ -52,12 +53,14 @@ pub fn configure_idle_timeout(minutes: u64) {
 /// [`crate::process::owned_by`] with the request the turn will send, prompt
 /// aside. Only Claude Code, and only while idle agents are kept; it does
 /// nothing when that process is already waiting or starting. Blocks only for
-/// the spawn.
+/// the spawn. Skipped while a plugin watches `agent.launch.before`: the
+/// turn's own launch runs the hook.
 pub fn prewarm(request: Request) {
     if request.kind != Kind::Claude
         || request.settings.text_only
         || request.settings.remote_turn != crate::agent::RemoteTurn::None
         || request.settings.remote_control.is_some()
+        || crate::plugin_hooks::subscribed(socode_plugins::hooks::LAUNCH_BEFORE)
     {
         return;
     }
@@ -440,6 +443,10 @@ struct Protocol {
     /// The process's Remote Control session; it outlives the turn.
     remote: Option<RemoteSession>,
     remote_pending: Option<&'static str>,
+    /// What plugins' `agent.launch.before` added to the agent's
+    /// instructions when the process started (Codex and ACP agents, which
+    /// take them per thread or prompt; Claude has them in its command).
+    plugin_instructions: Option<String>,
 }
 impl Protocol {
     fn new(request: Request) -> Self {
@@ -483,6 +490,7 @@ impl Protocol {
             async_answers: HashMap::new(),
             remote: None,
             remote_pending: None,
+            plugin_instructions: None,
         }
     }
     fn text(&mut self, key: &str, text: &str, snapshot: bool, events: &mut Vec<Event>) {
@@ -709,13 +717,10 @@ impl Protocol {
                             )
                             .into();
                         }
-                        if let Some(extra) = self
-                            .request
-                            .settings
-                            .extra_instructions
-                            .as_deref()
-                            .filter(|text| !text.trim().is_empty())
-                        {
+                        if let Some(extra) = launch_hook::join(
+                            self.request.settings.extra_instructions.as_deref(),
+                            self.plugin_instructions.as_deref(),
+                        ) {
                             params["developerInstructions"] = format!(
                                 "{}\n\n{extra}",
                                 params["developerInstructions"].as_str().unwrap_or_default()
@@ -2001,12 +2006,37 @@ fn run_operation(
             // any cancelled process still draining for this provider binding.
             parked::discard_session(&request);
         }
-        (
-            parked::Wire::spawn(&mut command, &request)?,
-            Protocol::new(request),
-            false,
-        )
+        let launch = if launch_hook::wanted(&request, probe || command_probe) {
+            let launch = launch_hook::run(&request)?;
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Stopped".into());
+            }
+            if request.kind == Kind::Claude && launch.instructions.is_some() {
+                // Claude takes instructions on its command line, with the
+                // session's own (`--append-system-prompt`).
+                let mut with = request.clone();
+                with.settings.extra_instructions = launch_hook::join(
+                    request.settings.extra_instructions.as_deref(),
+                    launch.instructions.as_deref(),
+                );
+                command =
+                    launch_command(&with, claude_new_session.as_deref(), probe, command_probe)?;
+            }
+            launch_hook::apply_env(&mut command, &launch.env);
+            Some(launch)
+        } else {
+            None
+        };
+        let mut wire = parked::Wire::spawn(&mut command, &request)?;
+        if let Some(launch) = launch {
+            wire.launch_hooked = true;
+            if request.kind != Kind::Claude {
+                wire.plugin_instructions = launch.instructions;
+            }
+        }
+        (wire, Protocol::new(request), false)
     };
+    protocol.plugin_instructions = wire.plugin_instructions.clone();
     let rx = &wire.rx;
     let tail = &wire.tail;
     let mut stdin = &mut wire.stdin;

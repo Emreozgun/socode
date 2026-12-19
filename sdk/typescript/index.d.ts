@@ -816,6 +816,55 @@ export interface AgentSessionParams {
   session: string;
 }
 
+export interface AgentsUsageParams {
+  session: string;
+}
+
+/** Tokens a conversation used, as its agent reported them. */
+export interface AgentsUsageResult {
+  session: string;
+  provider: string;
+  model?: string;
+  /** Messages in the conversation (yours and the agent's). */
+  messages: number;
+  turns: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  /** In US dollars, when the provider reports a cost. */
+  costUsd?: number;
+  /** The context window's use at the last turn, when known. */
+  contextUsed?: number;
+  contextWindow?: number;
+}
+
+export interface AgentsLimitsParams {
+  /** One provider; all signed-in ones when left out. */
+  provider?: string;
+}
+
+export interface UsageWindow {
+  /** Such as `5 hours`, `Weekly` or `Weekly (Opus)`. */
+  label: string;
+  usedPercent: number;
+  /** Unix seconds. */
+  resetsAt?: number;
+}
+
+export interface ProviderLimits {
+  provider: string;
+  windows: UsageWindow[];
+  /** Credits or spend left, as the provider words it. */
+  credits?: string;
+  /** Why nothing could be read (not signed in, the provider does not say). */
+  error?: string;
+}
+
+export interface AgentsLimitsResult {
+  providers: ProviderLimits[];
+}
+
 export interface AgentsAskParams {
   prompt: string;
   /** Instructions given before the prompt. */
@@ -1987,6 +2036,8 @@ export interface HostMethods {
   "agents.archive": { params: AgentSessionParams; result: Empty };
   "agents.focus": { params: AgentSessionParams; result: Empty };
   "agents.ask": { params: AgentsAskParams; result: AgentsAskResult };
+  "agents.usage": { params: AgentsUsageParams; result: AgentsUsageResult };
+  "agents.limits": { params: AgentsLimitsParams; result: AgentsLimitsResult };
   "workspace.worktrees": { params: WorkspaceWorktreesParams; result: WorkspaceWorktreesResult };
   "workspace.createWorktree": { params: WorkspaceCreateWorktreeParams; result: Worktree };
   "workspace.mergeWorktree": { params: WorkspaceMergeWorktreeParams; result: WorkspaceMergeWorktreeResult };
@@ -2136,6 +2187,9 @@ export interface AgentsApi {
   focus: HostCall<"agents.focus">;
   /** A one-off question to a model, with no conversation and no tools. */
   ask: HostCall<"agents.ask">;
+  usage: HostCall<"agents.usage">;
+  /** The providers' plan limits (the same numbers as SOCode's usage view). */
+  limits: HostCall<"agents.limits">;
 }
 
 export interface GitApi {
@@ -2213,6 +2267,30 @@ export interface ToolAfterPayload extends ToolBeforePayload {
   isError: boolean;
 }
 
+export interface LaunchBeforePayload {
+  session: string;
+  agentSession: string;
+  provider: string;
+  cwd: string;
+  model?: string;
+  /** Variables added to the agent's environment; SOCode's own, `PATH` and `HOME` are refused. */
+  env: Record<string, string>;
+  /** Text added to the agent's system instructions. */
+  instructions: string;
+}
+
+export interface WorktreeCreateBeforePayload {
+  project: string;
+  branch: string;
+  base?: string;
+}
+
+export interface WorktreeCreateAfterPayload {
+  project: string;
+  path: string;
+  branch: string;
+}
+
 export interface SaveBeforePayload {
   path: string;
   language: string;
@@ -2229,6 +2307,12 @@ export interface TerminalSendPayload {
 
 /** Hooks a plugin may declare in `contributes.hooks`, with their payloads. */
 export interface HookMap {
+  /** `agent:hooks`; may change `env` and `instructions`; 500 ms. */
+  "agent.launch.before": LaunchBeforePayload;
+  /** `workspace:worktrees`; may change `branch` or deny; 500 ms. */
+  "worktree.create.before": WorktreeCreateBeforePayload;
+  /** `workspace:worktrees`; observes only. */
+  "worktree.create.after": WorktreeCreateAfterPayload;
   /** `agent:hooks`; may change `text`; 500 ms. */
   "agent.prompt.before": PromptBeforePayload;
   /** `agent:hooks`; may change `input`; 500 ms. */
@@ -2393,6 +2477,12 @@ export interface AgentStatusEvent {
   status: string;
 }
 
+export interface WorktreeEvent {
+  project: string;
+  path: string;
+  branch?: string;
+}
+
 export interface AgentTurnFinishedEvent {
   session: string;
   /** `done`, `failed` (an error ended it) or `stopped` (someone stopped it). */
@@ -2435,6 +2525,10 @@ export interface EventMap {
   "agent.statusChanged": AgentStatusEvent;
   /** `agent:read`. */
   "agent.turnFinished": AgentTurnFinishedEvent;
+  /** `workspace:read`: a worktree was made, by anyone (the user, an agent, a plugin). */
+  "worktree.created": WorktreeEvent;
+  /** `workspace:read`. */
+  "worktree.removed": WorktreeEvent;
   /** No capability needed. */
   "theme.changed": ThemeChangedEvent;
 }

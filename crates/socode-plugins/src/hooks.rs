@@ -14,6 +14,9 @@ use serde_json::{Map, Value};
 
 use crate::contributions::HookFailure;
 
+pub const LAUNCH_BEFORE: &str = "agent.launch.before";
+pub const WORKTREE_CREATE_BEFORE: &str = "worktree.create.before";
+pub const WORKTREE_CREATE_AFTER: &str = "worktree.create.after";
 pub const PROMPT_BEFORE: &str = "agent.prompt.before";
 pub const TOOL_BEFORE: &str = "agent.tool.before";
 pub const TOOL_AFTER: &str = "agent.tool.after";
@@ -38,15 +41,25 @@ pub fn deadline(hook: &str) -> Duration {
 /// | `agent.prompt.before` | `{ session, agentSession, provider, cwd, text }` | `text` |
 /// | `agent.tool.before` | `{ session, agentSession, provider, cwd, tool, input }` | `input` |
 /// | `agent.tool.after` | `{ session, agentSession, provider, cwd, tool, input, output, isError }` | — |
+/// | `editor.save.before` | `{ path, language, text }` | `text` |
+/// | `terminal.send` | `{ terminal, cwd?, text, source }` | `text` |
+/// | `agent.launch.before` | `{ session, agentSession, provider, cwd, model, env, instructions }` | `env`, `instructions` |
+/// | `worktree.create.before` | `{ project, branch, base }` | `branch` |
+/// | `worktree.create.after` | `{ project, path, branch }` | — |
 ///
 /// `session` is SOCode's conversation id (as `agents.sessions` names it);
 /// `agentSession` is the agent's own session id.
-/// | `editor.save.before` | `{ path, language, text }` | `text` |
-/// | `terminal.send` | `{ terminal, cwd?, text, source }` | `text` |
+///
+/// `agent.launch.before` runs when SOCode starts an agent's process: `env`
+/// is the variables plugins add (an object of strings; SOCode's own and
+/// `PATH`/`HOME` are refused), `instructions` text added to the agent's
+/// system instructions.
 pub fn mutable_fields(hook: &str) -> &'static [&'static str] {
     match hook {
         PROMPT_BEFORE | SAVE_BEFORE | TERMINAL_SEND => &["text"],
         TOOL_BEFORE => &["input"],
+        LAUNCH_BEFORE => &["env", "instructions"],
+        WORKTREE_CREATE_BEFORE => &["branch"],
         _ => &[],
     }
 }
@@ -54,7 +67,7 @@ pub fn mutable_fields(hook: &str) -> &'static [&'static str] {
 /// Whether the hook can stop what it watches. `agent.tool.after` only
 /// observes: the tool already ran.
 pub fn may_deny(hook: &str) -> bool {
-    hook != TOOL_AFTER
+    hook != TOOL_AFTER && hook != WORKTREE_CREATE_AFTER
 }
 
 /// One plugin's answer to `hook.run`.

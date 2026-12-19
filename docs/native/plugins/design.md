@@ -750,6 +750,15 @@ P4, done (2026-12-19):
       `removeWorktree` (`workspace:worktrees`), `git.diff`, and the
       `agent.turnFinished` event. Session ids reach plugins as strings.
 
+- [x] Launch, worktree and usage hooks (2026-12-19):
+      `agent.launch.before` (adds environment variables and system
+      instructions, or stops the start; prewarming pauses while a plugin
+      listens), `worktree.create.before` (renames the branch or stops it) and
+      `worktree.create.after`, the `worktree.created` / `worktree.removed`
+      events from core's one create and remove path, and `agents.usage`
+      (tokens per conversation) / `agents.limits` (plan limits from the
+      usage view's cache).
+
 P4, follow-ups:
 
 - [ ] Plugin cards show missed hook deadlines (`plugin_hooks::missed`) and

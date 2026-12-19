@@ -487,9 +487,14 @@ pub const EVENTS: &[&str] = &[
     "run.finished",
     "agent.statusChanged",
     "agent.turnFinished",
+    "worktree.created",
+    "worktree.removed",
     "theme.changed",
 ];
 pub const HOOKS: &[&str] = &[
+    "agent.launch.before",
+    "worktree.create.before",
+    "worktree.create.after",
     "agent.prompt.before",
     "agent.tool.before",
     "agent.tool.after",

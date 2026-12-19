@@ -101,6 +101,7 @@ pub fn capability(hook: &str) -> Kind {
     match hook {
         hooks::SAVE_BEFORE => Kind::EditorWrite,
         hooks::TERMINAL_SEND => Kind::TerminalSend,
+        hooks::WORKTREE_CREATE_BEFORE | hooks::WORKTREE_CREATE_AFTER => Kind::WorkspaceWorktrees,
         _ => Kind::AgentHooks,
     }
 }

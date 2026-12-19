@@ -498,7 +498,7 @@ it.
 A hook lets a plugin look at something before (or after) it happens, change
 the fields it may change, or stop it. Needs `agent:hooks` for `agent.*`,
 `editor:write` for `editor.save.before`, `terminal:send` for
-`terminal.send`. A plugin with hooks is resident: its worker starts once the
+`terminal.send`, `workspace:worktrees` for `worktree.*`. A plugin with hooks is resident: its worker starts once the
 plugin is approved and is never stopped for being idle (architecture.md).
 
 **Who is asked.** A plugin answers a hook when its manifest declares it, it
@@ -512,8 +512,11 @@ payload as the ones before it left it. The first `deny` ends the chain.
 | `agent.prompt.before` | `{ session, agentSession, provider, cwd, text }` | `text` | 500 ms |
 | `agent.tool.before` | `{ session, agentSession, provider, cwd, tool, input }` | `input` (Claude Code only) | 500 ms |
 | `agent.tool.after` | `{ session, agentSession, provider, cwd, tool, input, output, isError }` | nothing; it cannot deny | 500 ms |
+| `agent.launch.before` | `{ session, agentSession, provider, cwd, model, env: {}, instructions: "" }` | `env`, `instructions` | 500 ms |
 | `editor.save.before` | `{ path, language, text }` | `text` | 200 ms |
 | `terminal.send` | `{ terminal, cwd?, text, source }` | `text` | 200 ms |
+| `worktree.create.before` | `{ project, branch, base? }` | `branch` | 500 ms |
+| `worktree.create.after` | `{ project, path, branch }` | nothing; it cannot deny | 500 ms |
 
 `session` is SOCode's conversation id, the one `agents.sessions`,
 `agents.transcript` and `chat.message` buttons use (empty in the rare case
@@ -535,11 +538,54 @@ deadlines.
   composer when that is empty, and a notice names the plugin and its reason.
   A changed `text` is what the agent receives.
 - `agent.tool.before`: the agent is told the call was denied.
+- `agent.launch.before`: the agent's process is not started and the turn
+  fails with an error naming the plugin and its reason.
 - `editor.save.before`: the file is not written and a notice says why. A
   changed `text` is written and replaces the editor's text. Custom editors'
   byte saves are not hooked.
 - `terminal.send`: the text is not typed (Return included) and a notice says
   why. Keystrokes and the terminal's own replies never go through the hook.
+- `worktree.create.before`: no worktree or branch is made; the creation
+  fails with an error naming the plugin and its reason, wherever that
+  creation reports errors (the New worktree dialog, the composer, an
+  agent's or a plugin's `createWorktree`).
+
+**Worktree hooks.** Every worktree SOCode creates goes through them: the
+dialog, the start card, a session's own worktree, agents' `worktrees.create`
+and plugins' `workspace.createWorktree`. `project` is the repository's main
+checkout, `branch` the branch the worktree is about to get (the one asked
+for, or the name SOCode picked), `base` what it starts from (missing when an
+existing branch is checked out). A changed `branch` must be a name Git
+accepts (`git check-ref-format --branch`, not starting with `-` or `@`) and
+not an existing branch, or the creation fails saying so; the folder keeps
+its name. Checking out an existing branch keeps its name: a rename is
+ignored with a warning. The chain runs before Git does anything, on the
+thread creating the worktree, never the UI's. `worktree.create.after` is
+sent once the worktree exists (before its setup script runs), on its own
+thread; nobody waits for it. For worktrees created or removed by anyone,
+the `worktree.created` and `worktree.removed` events (host-api.md §4) need
+only `workspace:read`.
+
+**Agent launches.** `agent.launch.before` runs on the provider's thread
+each time SOCode starts an agent's process for a conversation's turn
+(Claude Code, Codex, ACP agents, Pi, OpenCode's server), never for a warm
+process a later turn reuses: what plugins answered stays with that process.
+Prewarming (starting Claude Code while the message is typed) is skipped
+while a plugin declares the hook, and an idle process started before a
+plugin declared it is not reused. Model-catalog probes and SOCode's own
+text requests (titles, summaries) are not hooked. `model` is `null` when
+the agent's default is used.
+
+- `env` (an object of strings) is added to the process's environment.
+  A name must match `^[A-Z_][A-Z0-9_]{0,63}$`, a value be at most 4 KiB;
+  at most 32 are kept. `PATH`, `HOME`, `SOCODE_*`, `MONOCODE_*` and every
+  variable SOCode itself sets for that agent are refused. Refused variables
+  are dropped with a line in the app's log.
+- `instructions` (at most 8 KiB; longer text is dropped) is added after
+  SOCode's own extra instructions: Claude Code's `--append-system-prompt`,
+  Codex's developer instructions, the instructions block that leads each
+  ACP prompt. Pi and OpenCode take no instructions from SOCode and get only
+  `env`.
 
 **Where agent tool calls are seen.**
 

@@ -20,6 +20,7 @@ use socode_core::plugin_host::{self, Granted, HostApi};
 use socode_core::plugin_worker::{self, Spec, Worker};
 use socode_core::plugins::socode_plugins::host_api::may_receive;
 use socode_core::plugins::socode_plugins::protocol::{ErrorCode, WireError};
+use socode_core::worktree;
 
 use crate::code_editor::{DocumentEvent, DocumentInfo, HubEvent};
 use crate::code_shell::chips::{self, ChipItem, ChipState, FooterChip, Tone};
@@ -259,6 +260,7 @@ pub(crate) fn init(data_dir: std::path::PathBuf, cx: &mut App) {
     })
     .detach();
     crate::plugin_api::init_run_events(cx);
+    init_worktree_events(cx);
     // Editor events come from the editors' hub.
     let hub = crate::code_editor::hub(cx);
     cx.subscribe(&hub, |_, event: &DocumentEvent, cx| {
@@ -602,6 +604,9 @@ pub(crate) fn reconcile(specs: Vec<Spec>, cx: &mut App) {
         ensure(key, cx, |_, _| {});
     }
     publish_hooks(cx);
+    worktree::events::set_wanted(
+        subscribes(WORKTREE_CREATED, cx) || subscribes(WORKTREE_REMOVED, cx),
+    );
 }
 
 /// A hook stopped something (`what`: "sending this message", "saving",
@@ -889,6 +894,60 @@ pub(crate) fn touch(key: &str, cx: &mut App) {
         cx.global_mut::<Workers>()
             .last_used
             .insert(key.to_owned(), Instant::now());
+    }
+}
+
+const WORKTREE_CREATED: &str = "worktree.created";
+const WORKTREE_REMOVED: &str = "worktree.removed";
+
+/// Worktrees created or removed anywhere (core announces them from the
+/// thread that did the work) reach plugins as `worktree.created` /
+/// `worktree.removed`. Core announces nothing while no plugin subscribes.
+fn init_worktree_events(cx: &mut App) {
+    let (send, receive) = async_channel::unbounded();
+    worktree::events::listen(move |change| {
+        let _ = send.try_send(change);
+    });
+    cx.spawn(async move |cx| {
+        while let Ok(change) = receive.recv().await {
+            cx.update(|cx| {
+                let (event, payload) = worktree_event(change);
+                emit(event, payload, cx);
+            });
+        }
+    })
+    .detach();
+}
+
+/// A worktree change as its plugin event.
+fn worktree_event(change: worktree::events::Change) -> (&'static str, Value) {
+    match change {
+        worktree::events::Change::Created {
+            project,
+            path,
+            branch,
+        } => (
+            WORKTREE_CREATED,
+            json!({
+                "project": project.to_string_lossy(),
+                "path": path.to_string_lossy(),
+                "branch": branch,
+            }),
+        ),
+        worktree::events::Change::Removed {
+            project,
+            path,
+            branch,
+        } => {
+            let mut payload = json!({
+                "project": project.to_string_lossy(),
+                "path": path.to_string_lossy(),
+            });
+            if let Some(branch) = branch {
+                payload["branch"] = branch.into();
+            }
+            (WORKTREE_REMOVED, payload)
+        }
     }
 }
 

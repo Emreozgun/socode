@@ -307,12 +307,15 @@ fn connect(
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     drop(listener);
-    let mut child = process::spawn(command(request)?.args([
-        "serve",
-        "--hostname=127.0.0.1",
-        &format!("--port={port}"),
-    ]))
-    .map_err(|e| e.to_string())?;
+    let mut command = command(request)?;
+    command.args(["serve", "--hostname=127.0.0.1", &format!("--port={port}")]);
+    // Plugins' `agent.launch.before`: OpenCode takes no system instructions
+    // from SOCode, so only a stop and variables apply.
+    if super::launch_hook::wanted(request, false) {
+        let launch = super::launch_hook::run(request)?;
+        super::launch_hook::apply_env(&mut command, &launch.env);
+    }
+    let mut child = process::spawn(&mut command).map_err(|e| e.to_string())?;
     let registration = process::register(child.id());
     let account = crate::accounts::track(child.id(), request.kind, &request.settings.account);
     let stdout = child.stdout.take().unwrap();
