@@ -95,8 +95,11 @@ mod particle_text;
 mod phase_tile;
 mod pickers;
 mod plugin_api;
+mod plugin_buttons;
 mod plugin_dev;
 mod plugin_editors;
+mod plugin_providers;
+mod plugin_tools;
 mod plugin_views;
 mod plugin_workers;
 mod plugins;
@@ -455,6 +458,19 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        return;
+    }
+    // Claude Code's command hook for plugins' `agent.tool.before`: asks the
+    // running app and prints Claude's hook output (nothing when the app is
+    // closed, so the agent is never blocked by SOCode).
+    if cli_args
+        .first()
+        .is_some_and(|a| a == socode_core::plugin_hooks::SUBCOMMAND)
+    {
+        let hook = cli_args.get(1).cloned().unwrap_or_default();
+        let database = plugin_database(&cli_args[1..]);
+        let data_dir = database.parent().unwrap_or(std::path::Path::new("."));
+        socode_core::plugin_hooks::claude_hook_command(&hook, data_dir);
         return;
     }
     // The plugin authoring MCP server agents get (`socode_plugins`). The

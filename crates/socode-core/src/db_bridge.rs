@@ -25,6 +25,9 @@
 //!   allows it, once per run ([`allow_connect`]).
 //! - Limits: rows, statement timeout, cell and answer size.
 //! - Passwords never appear in an answer or in the audit log.
+//!
+//! Plugins (`db.*` host methods) call through [`plugin_call`] under the same
+//! rules; their questions name the plugin.
 use crate::db::{
     self, introspect::TableKind, runtime::runtime, source, Connection, DataSource, DataSourceStore,
     DbError, DbKind, McpAccess, QueryResult,
@@ -263,6 +266,9 @@ pub struct Ask {
     pub statement: Option<String>,
     /// A write on a source nothing is connected to also connects.
     pub connects: bool,
+    /// Who asks when it is not an agent session: a plugin's name
+    /// ([`plugin_call`]).
+    pub asker: Option<String>,
     reply: Arc<Mutex<Option<std::sync::mpsc::Sender<bool>>>>,
 }
 
@@ -306,6 +312,7 @@ impl Ask {
             database: None,
             statement: statement.map(str::to_owned),
             connects: false,
+            asker: None,
             reply: Arc::new(Mutex::new(Some(reply))),
         };
         (ask, answer)
@@ -440,6 +447,7 @@ fn question(source: &DataSource, kind: AskKind, session: i64, database: Option<&
         database: database.map(str::to_owned),
         statement: None,
         connects: false,
+        asker: ASKER.with(|asker| asker.borrow().clone()),
         reply: Arc::default(),
     }
 }
@@ -1024,6 +1032,57 @@ fn single_statement(kind: DbKind, statement: Option<&str>) -> Result<String, Str
         }
         DbKind::Redis => Err("Redis data sources are not available to agents yet.".into()),
     }
+}
+
+// ---------------------------------------------------------------- plugins
+
+/// The session plugin calls are recorded under: no agent session has it.
+pub const PLUGIN_SESSION: i64 = -1;
+
+thread_local! {
+    /// The plugin whose call this thread runs, named in its questions.
+    static ASKER: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Clears [`ASKER`] when a plugin's call ends, however it ends.
+struct AskerGuard;
+
+impl Drop for AskerGuard {
+    fn drop(&mut self) {
+        ASKER.with(|asker| asker.borrow_mut().take());
+    }
+}
+
+/// A plugin's call (`db_list_sources`, `db_query` or `db_execute`) under
+/// the agents' rules: the sources shared with agents in `cwd`, reads in a
+/// read-only session, writes only on "Read & write" sources and approved
+/// each time unless the source never asks, and a source nothing is
+/// connected to only once the user allows it. The questions name `plugin`
+/// instead of an agent. Blocks (a question waits on the user): call it off
+/// the main thread. The answer is the tool's JSON
+/// (`{sources}`, or `{columns, rows, has_more, truncated?, affected?}`).
+pub fn plugin_call(
+    plugin: &str,
+    cwd: &str,
+    tool: &str,
+    arguments: &Value,
+) -> Result<Value, String> {
+    if !matches!(tool, "db_list_sources" | "db_query" | "db_execute") {
+        return Err(format!("Plugins cannot call {tool}"));
+    }
+    ASKER.with(|asker| *asker.borrow_mut() = Some(plugin.to_owned()));
+    let _guard = AskerGuard;
+    let text = run(PLUGIN_SESSION, cwd, tool, arguments)?;
+    Ok(answer_json(&text))
+}
+
+/// A tool's answer without its untrusted lead, as JSON (text that is not
+/// JSON comes back as a string).
+fn answer_json(text: &str) -> Value {
+    let body = text
+        .strip_prefix(UNTRUSTED)
+        .map_or(text, |rest| rest.trim_start_matches('\n'));
+    serde_json::from_str(body).unwrap_or_else(|_| Value::String(body.to_owned()))
 }
 
 fn call(session: i64, cwd: &str, tool: &str, arguments: &Value) -> String {
@@ -2014,6 +2073,36 @@ mod tests {
             redacted_uri("mongodb+srv://me:secret@cluster0.example.net/app?tls=true"),
             "mongodb+srv://cluster0.example.net/app"
         );
+    }
+
+    #[test]
+    fn plugin_answers_are_json_and_their_questions_name_the_plugin() {
+        let result = QueryResult {
+            statement: "select".into(),
+            columns: vec![db::ResultColumn { name: "a".into() }],
+            rows: vec![vec![Some("1".into())], vec![None]],
+            affected: Some(2),
+            has_more: true,
+            execution_ms: 1.,
+            elapsed_ms: 1.,
+        };
+        let body = answer_json(&rendered(result, true).text);
+        assert_eq!(body["columns"], json!(["a"]));
+        assert_eq!(body["rows"], json!([["1"], [null]]));
+        assert_eq!(body["has_more"], true);
+        assert_eq!(body["affected"], 2);
+        assert_eq!(answer_json(r#"{"sources":[]}"#), json!({"sources": []}));
+        assert_eq!(answer_json("plain"), json!("plain"));
+        assert!(plugin_call("P", "/nowhere", "db_list_tables", &json!({})).is_err());
+        let source = source("asked", McpAccess::Write, &[]);
+        assert_eq!(question(&source, AskKind::Write, 1, None).asker, None);
+        ASKER.with(|asker| *asker.borrow_mut() = Some("Todo".into()));
+        {
+            let _guard = AskerGuard;
+            let asked = question(&source, AskKind::Write, PLUGIN_SESSION, None);
+            assert_eq!(asked.asker.as_deref(), Some("Todo"));
+        }
+        assert_eq!(question(&source, AskKind::Write, 1, None).asker, None);
     }
 
     #[test]

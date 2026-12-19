@@ -880,6 +880,29 @@ impl Protocol {
                         )?;
                         return Ok(events);
                     }
+                    // Plugins' `agent.tool.before`; ACP agents cannot take
+                    // a changed input, so only a deny counts.
+                    if !planning {
+                        let name = tool["title"]
+                            .as_str()
+                            .or_else(|| known.map(|t| t.name.as_str()))
+                            .or(kind)
+                            .unwrap_or("tool")
+                            .to_owned();
+                        if let Err((by, reason)) = self.tool_hook(&name, tool) {
+                            events.push(Event::Status(format!(
+                                "The plugin {by} blocked this tool call: {reason}"
+                            )));
+                            self.respond(
+                                Control {
+                                    id,
+                                    decision: Decision::Deny,
+                                },
+                                stdin,
+                            )?;
+                            return Ok(events);
+                        }
+                    }
                     if planning || auto {
                         self.respond(
                             Control {

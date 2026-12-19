@@ -70,6 +70,7 @@ under the line.
 |---|---|---|---|
 | `workspace:read` | — | `workspace.*` and `project.*` reads, the focused checkout and file | See your projects, checkouts and the focused file |
 | `workspace:write` | — | open files and tabs, run built-in actions, rename | Open files, tabs and projects, and run built-in actions |
+| `workspace:worktrees` | — | `workspace.createWorktree`, `workspace.mergeWorktree`, `workspace.removeWorktree` in open projects, through the app's own worktree actions (busy worktrees refused, conversations moved); a forced delete that would lose uncommitted changes asks the user in a prompt naming the plugin | Create, merge and delete your projects' worktrees |
 | `fs:read` | `paths` | `fs.read`, `fs.list`, `fs.stat`, `fs.watch` (`script` only) | Read files in the folders listed |
 | `fs:write` | `paths` | `fs.write`, `fs.delete`, `fs.rename` (`script` only) | Change files in the folders listed |
 | `net` | `hosts` | `net.fetch` (`script` only) | Connect to the hosts listed |
@@ -80,15 +81,21 @@ under the line.
 | `run:read` | — | `run.list`, run output | See run configurations and their output |
 | `run:control` | — | `run.start`, `run.stop` | Start and stop run configurations |
 | `code:read` | — | diagnostics, symbols, definitions, references | See diagnostics, symbols and definitions from language servers |
-| `agent:read` | — | `agents.list`, session status (never the conversation) | See agent sessions and their status (not conversations) |
-| `agent:launch` | — | `agents.launch`, `agents.prompt` | Start agent sessions with a prompt |
+| `agent:read` | — | `agents.sessions`, session status (never the conversation: `agent.turnFinished` carries a finished turn's last reply only to plugins that also hold `agent:transcripts`) | See agent sessions and their status (not conversations) |
+| `agent:launch` | — | `agents.launch` (access only lowered to read-only, never raised; a new worktree also needs `workspace:worktrees`), `agents.send`, `agents.ask` (a text-only run: no tools, nothing saved) | Start agent sessions with a prompt |
 | `agent:tools` | — | `agentTools` contribution, served by `socode_plugins` | Give agents tools of its own |
 | `agent:hooks` | — | `hooks` on agent prompts and tool calls | Inspect and block agent prompts and tool calls |
 | `editor:read` | — | open documents' text and selection; `editorProviders` | Read open editor documents |
 | `editor:write` | — | edits to open documents, `editor.save.before` | Change open editor documents |
 | `browser:read` | — | tab list, URL, title, page text of project tabs | See the project's browser tabs and their pages |
 | `browser:open` | — | open a page in a project tab | Open pages in the project's browser |
-| `db:read` | — | read-only queries on the user's Database sources | Run read-only queries on your database connections |
+| `browser:control` | — | `browser.goto`, `browser.click`, `browser.fill`, `browser.press`, `browser.eval` on the focused project's tabs and the tabs it opened (no per-call prompt; the agents' browser tools' checks) | Use the project's browser tabs: go to pages, click, type and run scripts in them |
+| `db:read` | — | `db.sources`, `db.query`: read-only queries on the Database sources shared with agents in the focused project | Run read-only queries on your database connections |
+| `db:write` | — | `db.execute`, only on sources set to "Read & write"; the user approves each call in a dialog naming the plugin, unless the source never asks | Change data on connections you set to Read & write (you approve each change) |
+| `app:settings` | — | `app.theme.set`, `app.settings.get`, `app.settings.set`: the workspace theme and only the appearance keys host-api.md lists (never accounts, tokens, paths, agent access or plugin approvals); changes go through Settings and are saved | Change SOCode's theme and appearance settings |
+| `agent:transcripts` | — | `agents.transcript`: the saved messages of sessions `agents.sessions` lists (user, assistant, tool calls with input and output), each text cut at 32 KiB | Read your agent conversations |
+| `agent:control` | — | `agents.stop`, `agents.archive`, `agents.focus` on the user's sessions `agents.sessions` lists (never a Mono's); no per-call prompt | Stop, archive and open agent conversations |
+| `plugins:call` | `plugins` | `plugins.call` to the plugins listed, and only to services they declare; no calls to itself, chains at most 4 deep and never back to a plugin already in them. The called plugin acts with its own capabilities | Use the services of the plugins listed |
 | `notifications:show` | — | `notifications.show` | Show notifications |
 | `clipboard:read` | — | `clipboard.read` (needs a user gesture) | Read the clipboard |
 | `clipboard:write` | — | `clipboard.write` (needs a user gesture) | Write to the clipboard |
@@ -109,6 +116,8 @@ Scope syntax (1–32 entries per scope):
 - `programs`: program names resolved on `PATH`, or absolute paths. Arguments
   are passed as a list, never through a shell. Shells and interpreters are
   refused as programs, since they would turn the scope into "run anything".
+- `plugins`: plugin keys (`<publisher>.<id>`). Unlike the other scopes it
+  limits what the host does for the plugin, so `native` plugins may list it.
 
 Some contributions carry authority without a capability, and are listed on
 the consent screen from the manifest: `hooks` (and their `onError`),

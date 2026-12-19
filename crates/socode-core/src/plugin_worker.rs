@@ -148,6 +148,11 @@ pub struct Handlers {
     pub views: Vec<String>,
     pub agent_tools: Vec<String>,
     pub hooks: Vec<String>,
+    pub services: Vec<String>,
+    /// Editor provider kinds (`completion`, `hover`, …).
+    pub providers: Vec<String>,
+    /// HTML panels whose messages it answers.
+    pub panels: Vec<String>,
 }
 
 impl Handlers {
@@ -170,6 +175,9 @@ impl Handlers {
             views: list("views"),
             agent_tools: list("agentTools"),
             hooks: list("hooks"),
+            services: list("services"),
+            providers: list("providers"),
+            panels: list("panels"),
         }
     }
 
@@ -209,6 +217,44 @@ impl Handlers {
             )
         })
         .or_else(|| declared(&self.hooks, c.hooks.iter().map(|x| x.on.as_str()).collect()))
+        .or_else(|| {
+            declared(
+                &self.services,
+                c.services.iter().map(|x| x.id.as_str()).collect(),
+            )
+        })
+        .or_else(|| {
+            declared(
+                &self.providers,
+                c.editor_providers.iter().map(|x| x.kind.as_str()).collect(),
+            )
+        })
+        .or_else(|| {
+            declared(
+                &self.panels,
+                c.panels
+                    .iter()
+                    .filter(|x| x.entry.is_some())
+                    .map(|x| x.id.as_str())
+                    .collect(),
+            )
+        })
+    }
+
+    /// Whether it serves `kind` (`hooks`, `agentTools`, …) named `name`.
+    pub fn serves(&self, kind: &str, name: &str) -> bool {
+        let list = match kind {
+            "commands" => &self.commands,
+            "events" => &self.events,
+            "views" => &self.views,
+            "agentTools" => &self.agent_tools,
+            "hooks" => &self.hooks,
+            "services" => &self.services,
+            "providers" => &self.providers,
+            "panels" => &self.panels,
+            _ => return false,
+        };
+        list.iter().any(|n| n == name)
     }
 }
 

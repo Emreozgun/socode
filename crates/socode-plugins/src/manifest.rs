@@ -89,6 +89,10 @@ pub struct Manifest {
     pub contributes: Contributes,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capabilities: Vec<Capability>,
+    /// Plugin keys (`<publisher>.<id>`) that must be on for this one to
+    /// run; it stays off, saying which is missing, until they are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<String>,
     /// Read from an Orca plugin's `orca-plugin.json` (crate::orca).
     #[serde(skip)]
     pub orca: bool,
@@ -276,8 +280,37 @@ impl Manifest {
         }
         self.contributes.validate(tier)?;
         capabilities::validate(&self.capabilities, tier)?;
+        self.validate_requires()?;
         self.validate_worker()?;
         self.validate_required_capabilities()?;
+        Ok(())
+    }
+
+    fn validate_requires(&self) -> Result<()> {
+        if self.requires.len() > 16 {
+            return Err(Error::invalid("at most 16 plugins in \"requires\""));
+        }
+        for key in &self.requires {
+            let ok = key.split_once('.').is_some_and(|(publisher, id)| {
+                [publisher, id].iter().all(|part| {
+                    !part.is_empty()
+                        && part.len() <= 64
+                        && part.bytes().all(|b| {
+                            b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_'
+                        })
+                })
+            });
+            if !ok {
+                return Err(Error::invalid(format!(
+                    "requires \"{key}\" must be a plugin key such as local.formatter"
+                )));
+            }
+            if key.rsplit_once('.').is_some_and(|(_, id)| id == self.id) {
+                return Err(Error::invalid(format!(
+                    "requires \"{key}\" names this plugin itself"
+                )));
+            }
+        }
         Ok(())
     }
 

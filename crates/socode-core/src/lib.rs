@@ -62,6 +62,7 @@ pub mod image_annotation;
 pub mod orchestration;
 pub mod plugin_check;
 pub mod plugin_dev;
+pub mod plugin_hooks;
 pub mod plugin_host;
 pub mod plugin_mcp;
 pub mod plugin_script;
