@@ -36,7 +36,10 @@ fn backends() -> Vec<Arc<dyn EmulatorBackend>> {
         return backends;
     }
     #[cfg(target_os = "macos")]
-    backends.push(Arc::new(socode_emulator::ios::backend::IosBackend::default()));
+    {
+        use socode_emulator::ios::backend::IosBackend;
+        backends.push(Arc::new(IosBackend::default()));
+    }
     backends
 }
 
