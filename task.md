@@ -1464,17 +1464,17 @@ bundled like `socode-pty-exec` (decision 5). It also has a `probe` mode.
 | Everything | `xcrun simctl list -j` | 15 s | `devicetypes`, `runtimes`, `devices`, `pairs` in one call (~0.25 s, ~108 KB here) |
 | Census | `xcrun simctl list -j devices booted` | 5 s | runtime arrays may be empty |
 | Boot | `xcrun simctl boot <udid>` | 45 s | error text with "booted" or "current state" counts as success |
-| Boot wait | poll the list every 700 ms until Booted, then `xcrun simctl bootstatus <udid>` without `-b` | 60 s | `-b` can hang; a non-zero bootstatus is ignored when the list says Booted; `Booted` comes before SpringBoard is ready, so early taps are lost and AX answers 503 |
+| Boot wait | poll the list every 700 ms until Booted, then `xcrun simctl bootstatus <udid>` without `-b` | 60 s | `-b` can hang; a non-zero bootstatus is ignored when the list says Booted; `Booted` comes before SpringBoard is ready, so early taps are lost and AX answers 503; without `-b` it returns once the data migration is done (open question 13) |
 | Shutdown | `xcrun simctl shutdown <udid>` | 30 s | `/\bcurrent state:\s*shutdown\b/i` counts as success |
 | Device Hub | `xcrun simctl spawn <udid> notifyutil -g com.apple.coredevice.dtuhidd.active` | 5 s | blocked only if exit 0 and stdout is exactly `"<key> 1"` |
-| Screenshot fallback | `xcrun simctl io <udid> screenshot --type=png -` | 15 s | PNG on stdout |
+| Screenshot fallback | `xcrun simctl io <udid> screenshot --type=png <file>` | 15 s | a temporary file, read and removed; on Xcode 27.2 `-` is not stdout but writes a file named `-` (P3) |
 | Install | `xcrun simctl install <udid> <App.app>` | 120 s | |
 | Launch | `xcrun simctl launch [--terminate-running-process] <udid> <bundle-id> [args]` | 30 s | prints `<bundle-id>: <pid>` |
 | Terminate | `xcrun simctl terminate <udid> <bundle-id>` | 15 s | |
 | Apps | `xcrun simctl listapps <udid>` piped to `plutil -convert json -o - -` | 15 s | |
 | Open URL | `xcrun simctl openurl <udid> <url>` | 15 s | |
 | Permissions | `xcrun simctl privacy <udid> grant\|revoke\|reset <service> [bundle-id]` | 15 s | services on 27.2: all, calendar, contacts-limited, contacts, location, location-always, photos-add, photos, media-library, microphone, motion, reminders, siri |
-| Logs | `xcrun simctl spawn <udid> log show --last <n>s --style ndjson [--predicate …]` | 20 s | fields `timestamp`, `messageType`, `subsystem`, `category`, `processImagePath`, `eventMessage` (to confirm on a booted device) |
+| Logs | `xcrun simctl spawn <udid> log show --last <n>s --style ndjson [--info] [--debug] [--predicate …]` | 20 s | confirmed on iOS 27.0 (open question 12, "P3 findings") |
 
 `simctl list -j` device entries look like (real output):
 
@@ -2032,6 +2032,136 @@ Other things P1 learned:
   `start_capture`, and `Booted` alone is not "ready" (as T1 noted).
 - When the app exits, the helper exits too (stdin EOF); no helper was left
   over after any test run.
+
+#### P3 findings (iOS backend)
+
+Observed by P3 on Xcode 27.2 (27B52), iOS 27.0, iPhone 17e (1170x2532),
+macOS 27.2.1, with `IosBackend` (`crates/socode-emulator/src/ios/backend.rs`),
+the ignored tests in `src/ios/device_tests.rs` and an agent-style run of the
+`socode_emulator` bridge's dispatch (`emulator_bridge::tools::run_with`)
+over a real `EmulatorHub` with the iOS backend: devices, attach (booted the
+simulator, 6 s), launch Settings, AX, tap General, screenshot (live JPEG),
+status, logs, swipe home, stop with shutdown (powered off, no helper left).
+Open questions 9, 11, 12 and 13 are answered here.
+
+- Q9, non-ASCII typing: `simctl pbcopy <udid>` then a Cmd-V HID chord
+  (0xE3 around 0x19) pastes any Unicode into the focused field, with no
+  paste prompt (Settings' search field, a fresh simulator's keyboard
+  settings). iOS smart paste may put a space before the text ("Wi ş").
+  Decision: `type_text` types up to 400 characters of US-keyboard text key
+  by key (4 ms apart, 48 frames a chunk) and sends longer or other text
+  through the pasteboard, which also keeps a 4 KiB text inside the tool's
+  30 s; the tab's `InputEvent::Paste` takes the same route and `Text` is
+  typed when the US table covers it (both answered `emulator_unsupported`
+  in P0's plan; additive). Not checked: Xcode 26, the software keyboard
+  forced on.
+- Q11: yes. `-[SimDevice darwinNotificationGetState:name:error:]`
+  (`B@:^Q@^@`) reads `com.apple.coredevice.dtuhidd.active` in the helper
+  and agrees with `notifyutil -g` (0 with Device Hub not running). The
+  backend asks the helper when a session is live and spawns `notifyutil`
+  otherwise (unknown counts as clear), caching the answer 5 s. The repair
+  (D20) clears the flag with `darwinNotificationSetState:name:error:`
+  (falls back to `notifyutil -s`), runs `simctl spawn <udid> launchctl
+  kickstart -k system/com.apple.backboardd` and starts a fresh helper into
+  the same frame source; it refuses without `confirmed`. Not run against a
+  real Device Hub takeover: provoking one needs Device Hub to hold the
+  simulator, and quitting Device Hub shuts its simulators down (P1).
+- Q12: every line is a JSON object; log lines have `eventType` `logEvent`
+  (activities and signposts are skipped) and `timestamp` ("2026-12-19
+  17:42:12.189588+0100", turned into RFC 3339), `messageType` (Debug, Info,
+  Default, Error, Fault → D, I, I, E, F), `subsystem`, `category`,
+  `processID`, `processImagePath`, `eventMessage`. `tag` is
+  `Process[subsystem:category]`. `log show` leaves Info and Debug out unless
+  asked: the backend passes `--info`/`--debug` unless the level is higher,
+  and W or E becomes `messageType == error OR messageType == fault`.
+  Decision for `app`: `process == "<app>" OR process == "<executable>" OR
+  subsystem == "<app>" OR subsystem BEGINSWITH "<app>."`, the executable
+  read from `simctl appinfo` (`CFBundleExecutable`) when `app` is a bundle
+  id. Speed: 5 s of history without a predicate took 17 s; 60 s with a
+  predicate 9 s; 60 s for Settings 2.2 s. The output keeps the newest
+  lines within 256 KiB. stderr carries a meaningless `getpwuid_r did not
+  find a match for uid 501`.
+- Q13: yes. On a first boot `simctl boot` returned in 4.6 s (Booted) and
+  `bootstatus` without `-b` waited 36 s for the data migration, then exited
+  0; on later boots it returns about at once. Boot to first frame: 7 s.
+- Q10 and Q14 stay open: Q10 belongs to P6's keyboard route; Q14 is a
+  product decision (P3 needed no in-simulator binary).
+
+Other things P3 learned and decided:
+
+- Settings does not rotate on iPhone; Safari does. The properties callback
+  fires only when the UI turns (`uiOrientation` 3 after `landscape_left`, 1
+  after `portrait`). The swipe home follows `uiOrientation` (the
+  framebuffer stays portrait): 1 bottom edge upwards, 3 the framebuffer's
+  right edge (edge 4) leftwards, 4 the left edge (edge 1), 2 the top edge
+  (edge 2); 1 and 3 checked (Safari in landscape went to SpringBoard), 2
+  and 4 derived.
+- AX: `AXPTranslator` works in the helper without Simulator.app or
+  AppKit's run loop; a walk of Settings takes about 3 s (the grid probes
+  are most of it), the first one after a launch up to 9 s with a partial
+  tree. Roles are the AX role without its `AX` prefix (`Button`,
+  `StaticText`, `TextField`, `Heading`, `CheckBox` for switches with value
+  "1"/"0", `Group`), falling back to the role description: closer to
+  Android's class names than Orca's role descriptions. `AxNode.id` is the
+  accessibility identifier (`com.apple.settings.general`).
+- A27 without a new code: the same name in two runtimes, or a substring
+  matching several, answers `emulator_device_not_found` with "names several
+  simulators" and the UDIDs (the hub already passes such a message on);
+  `error.rs` stays as P0 froze it.
+- A7 is in code but was not provoked: no way was found to make a booted
+  simulator lose its framebuffer. A start that answers
+  `framebuffer_missing` shuts down, boots and starts once; a second miss
+  gives the erase sentence. Other start failures never recycle; a helper
+  that dies before `hello`/`start_capture` answer is tried twice (A21).
+- F5: a killed helper is restarted once into the same `FrameSource` (the
+  tab keeps its surface; the hub's pidfile keeps the old pid, which the
+  startup sweep then ignores as not running); the second death answers
+  `emulator_helper_failed` with the stderr tail. The Mach receiver logs
+  "the dead-name request ... failed with 0x4" around a restart (P1's
+  receiver; harmless here, worth a look in P6).
+- A15/A28: the helper reads `stateString` every second and at once on
+  `registerNotificationHandlerOnQueue:handler:` notifications; after 5 s
+  not Booted it sends `device_gone` and exits (5.4 s after an outside
+  `simctl shutdown`). The backend marks the session gone and the frame
+  source disconnected.
+- A8: the helper exits on stdin EOF and on its parent's exit (kqueue
+  `EVFILT_PROC`/`NOTE_EXIT`; it refuses to start with parent pid 1).
+  `stop_session` with `include_orphaned` also SIGTERMs `socode-sim-helper
+  serve --udid <udid>` processes whose parent is launchd, after
+  `proc_pidpath` confirms the binary. The hub's startup sweep
+  (`hub/pidfiles.rs`, P2) checks the command line with `ps`;
+  `ios::backend::executable_name` is there if P6 wants `proc_pidpath`.
+- F6: `probe` checks the core APIs (`missing`, fatal) and, per feature,
+  what P3 added (`unavailable_features`: keyboard, hardware_buttons,
+  accessibility, device_state, device_hub_state, memory_warning); a
+  missing feature makes only its commands answer
+  `private_api_unavailable`. All present on 27.2.
+- C12: the chrome's buttons come from the device type's capabilities.plist
+  (`displays[].chromeIdentifier`, e.g. `phone13`) and DeviceKit's
+  chrome.json; volume and power go through
+  `IndigoHIDMessageForHIDArbitrary` on 0x32 (sent without error; the
+  effect was not looked at). `home` stays the SpringBoard relaunch, which
+  does not close an open app switcher (P1); on Face ID devices
+  `swipe_home` is the real gesture.
+- `emulator_exec` on iOS: `xcrun simctl` or `simctl` in front is dropped,
+  `{device}` becomes the UDID, and `erase`, `delete`, `create`, `clone`,
+  `rename`, `boot`, `shutdown`, `pair`, `unpair`, `all`, `booted` and
+  other UDIDs are refused.
+- F7: `camera` and `notifications` answer `emulator_unsupported`;
+  `simctl privacy` services are checked against Xcode 27.2's list.
+- `simctl launch` runs with `--terminate-running-process`; `activity` is
+  refused on iOS.
+- Helper bundling: `scripts/build.sh` builds `socode-sim-helper`;
+  `scripts/bundle-macos.sh` copies it to `Contents/MacOS/` and signs it
+  (required for release bundles, optional for development ones, which
+  print a note: `scripts/dev.sh` does not build it yet). `find_helper`
+  takes `SOCODE_SIM_HELPER`, then the executable's directory and up to five
+  parents (the bundle's `Contents/MacOS`; Cargo's `target/<profile>`, also
+  from `build/<crate>/<hash>/out` test binaries).
+- Duplication for P6: Android's `uiautomator.rs` keeps its own
+  normalization over pixel bounds; `crate::ax::normalize` takes any units
+  and could replace it. iOS reuses P4's `android::command::run` (timeouts,
+  output caps) for simctl; it could move to a shared module.
 
 ### UI: the emulator tab, input, settings (B, C, E)
 
@@ -2807,20 +2937,12 @@ this list.
 iOS, phase 1: questions 1 to 8 are answered in "P1 findings (on a real
 simulator)" (iOS section); the numbers below keep their places.
 
-iOS, later phases:
+iOS, later phases (P3 answered 9, 11, 12 and 13 in "P3 findings (iOS
+backend)"):
 
-9. Non-ASCII typing: is `simctl pbcopy` followed by a Cmd+V HID chord
-   reliable on Xcode 26 and 27 with the hardware keyboard on and off? Until
-   then such text answers `emulator_unsupported`.
 10. Device Hub keyboard route: it needs the macOS Accessibility permission.
     Which process does TCC attribute it to (the helper inside SOCode.app, or
     SOCode), and how do we prompt?
-11. Can `darwinNotificationGetState:name:error:` replace the `notifyutil`
-    spawn for the Device Hub check?
-12. `log show --style ndjson` field names inside `simctl spawn` on iOS 27,
-    and whether `app` maps to a process predicate or a subsystem.
-13. Does `simctl bootstatus <udid>` without `-b` return reliably on Xcode
-    27.2 once Booted?
 14. Should in-simulator binaries (L1, L5, L6) be allowed as prebuilt pinned
     assets like the scrcpy jar? Decision 1 forbids building them.
 
@@ -2965,3 +3087,30 @@ Shared:
   frame source is reused by the Mach tests. The example's dev-dependencies
   (gpui with test-support, gpui_apple, image, async-channel) build with the
   crate's tests.
+- 2026-12-19: P3 done (iOS backend). `IosBackend`
+  (`crates/socode-emulator/src/ios/backend.rs`) implements
+  `EmulatorBackend` on `socode-sim-helper`: `simctl list -j` devices (iOS
+  runtimes only, "iOS 27.0 (24A434)"), selector resolution with ambiguity,
+  shared boots with `bootstatus`, sessions with A21's two tries, A7's one
+  reboot, F5's one restart into the same frame source, Device Hub detection
+  in the helper and the confirmed repair, tap, gesture, typing (keys or the
+  pasteboard), buttons (Indigo, chrome HID, swipe home), rotation, the
+  AXPTranslator tree normalized by the new shared `src/ax.rs`, apps, URLs,
+  privacy, logs, exec and the screenshot fallback; extra calls for P6's
+  tools and the tab: `repair_input`, `memory_warning`,
+  `toggle_software_keyboard`, `frontmost_app`, `push_notification`,
+  `paste_text`, `ui_orientation`. New modules `src/keyboard.rs` (US HID
+  table) and `ios/{simctl,logs,chrome,accessibility,backend,device_tests}`;
+  the helper gained multi-touch, gestures, keys, chrome buttons, AX on its
+  own thread, the frontmost app, memory warning, the software keyboard
+  toggle, the Device Hub flag, parent and device watchers, and per-feature
+  API checks in `probe`. The helper is bundled by `scripts/build.sh` and
+  `scripts/bundle-macos.sh`, and the app's hub gets the iOS backend
+  (`shell/emulator_agent.rs`). No frozen contract changed; additive: the
+  helper protocol's new commands, iOS `InputEvent::Text`/`Paste` accepted.
+  Checked on an iPhone 17e simulator P3 booted and shut down: every ignored
+  test in `ios/device_tests.rs` and the agent-style bridge run in "P3
+  findings". Not checked: the framebuffer-missing recovery (not
+  provokable), a real Device Hub takeover, `SOCode.app` from
+  `scripts/build.sh` (the app did not build while P5's files were in
+  flight). Open questions 9, 11, 12 and 13 answered; 10 and 14 left.
