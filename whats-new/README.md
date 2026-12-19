@@ -82,7 +82,7 @@ return (t, step) => visual.canvas(STEPS[step](t), {width: 800, height: 450});
 Besides the shapes chat visuals have, a tour draws its pictures with
 `visual.image(name, x, y, width, height, {opacity, radius, frame})`, and uses
 `opacity`, `radius` and `stroke` on rectangles and circles and `size`,
-`weight`, `align` and `background` on labels (`0.1.14.tour.js` is an
+`weight`, `align` and `background` on labels (`0.1.15.tour.js` is an
 example). Colors are the semantic ones, `surface` included.
 
 The pictures are WebP files served from
