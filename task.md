@@ -319,6 +319,62 @@ Defined in the T1 findings below; listed here so the IDs stay unique.
   waits for the next key frame; iOS draws in place and costs almost nothing
   while still (P6 findings).
 
+### Round 2 (decided 2026-12-19, after P6)
+
+User decisions:
+
+- Open question 14: allowed. In-simulator binaries may ship as prebuilt,
+  pinned assets (like the scrcpy jar). Prefer Rust built for
+  `aarch64-apple-ios-sim` (Rust-only source, built with the simulator SDK
+  that Xcode provides); C/ObjC only where Rust cannot do it. The normal app
+  build never compiles them: a script under `scripts/` rebuilds them, and
+  each asset is committed with its SHA-256 checked in a test.
+- The Accessibility and Screen Recording permissions cannot be granted on
+  this machine. Visual checks use the self-test's `render_to_image`; the
+  Device Hub keyboard route stays covered by unit tests only.
+- Device Hub takeover is simulated by setting the guest's
+  `com.apple.coredevice.dtuhidd.active` flag to 1 on a simulator SOCode
+  booted (never by launching or quitting Device Hub).
+- The idea of moving simulators opened by build tools (`expo run:ios`)
+  into the SOCode pane is skipped for now.
+- L8 (a ring of helper surfaces) stays Later: nobody can look for tearing.
+
+Work, in two waves. Wave A runs four agents in parallel, each owning its
+files; wave B wires everything into tools, UI and docs.
+
+- R1. Fixes and Device Hub simulation. The helper restart after switching
+  a tab from iPhone to Android; phone/tablet from the device type
+  (additive `form_factor` on `Device`, set by both backends; the picker uses
+  it); `home` must close an open app switcher; L9 (pause a device's stream
+  while no tab draws it, resume instantly on show; agents' screenshots
+  still work). Device Hub takeover simulated end to end (banner, input
+  blocked answers, Repair Input). Owns `src/ios/**` except `src/ios/guest/**`,
+  `src/hub/**`, `src/contract.rs` (additive), `crates/socode-gpui/src/emulator/**`.
+- R2. L7 Android audio and multiple displays: scrcpy `audio=true` with
+  `audio_codec=raw` (PCM, no codec dependency) played through CoreAudio;
+  display list and `display_id`; Android `form_factor` from
+  `ro.build.characteristics` / AVD config. Owns `src/android/**`,
+  `src/video/**`, new `src/audio/**`, socode-emulator `Cargo.toml`
+  dependency lines.
+- R3. In-simulator binaries: the build script, the Rust guest crate,
+  pinned assets; L6 (accessibility settings), L1 (camera fixture
+  injection), L5 (iPhone Duo / foldables) if the device type exists on this
+  Xcode. Owns `crates/socode-sim-guest/`, `scripts/build-sim-guest.sh`,
+  `crates/socode-emulator/assets/sim-guest/`, `src/ios/guest/**` (and the
+  one `pub mod guest;` line in `src/ios.rs`).
+- R4. L4 physical iOS devices: list paired devices (`xcrun devicectl`),
+  screen through AVFoundation screen-capture devices over USB (CoreMediaIO
+  `kCMIOHardwarePropertyAllowScreenCaptureDevices`, frames straight into
+  `FrameSource`), app install/launch/list/logs through `devicectl`; touch
+  input is not possible without an on-device test runner, so input tools
+  answer `emulator_unsupported` on physical devices. The user's own iPhone
+  is paired: only read-only checks and screen capture without asking.
+  Owns new `src/ios_device/**` (and its `pub mod` line in `src/lib.rs`).
+- R5 (wave B). L2 screen recording (`simctl io recordVideo`, `adb shell
+  screenrecord`, saved into the project), L3 continuous log stream in a
+  terminal tab, and the tools, bridge, server instructions, UI and docs for
+  everything R1–R4 added.
+
 ## Rules for agents working on this
 
 - Repository language is English only (CLAUDE.md), this file included.
@@ -3687,3 +3743,6 @@ Questions 24 to 26 are answered in "P5 findings" (UI section).
   `SOCODE_EMULATOR_SELFTEST_PICKER=1` runs only the picker pictures
   (first use, over a live screen, arrows, "tablet", "unauth", no match,
   Escape).
+- 2026-12-19: Round 2 planned (see "Round 2"): open question 14 allowed,
+  permissions unavailable, Device Hub takeover simulated, the build-tool
+  simulator idea skipped; R1–R4 in parallel, then R5.
