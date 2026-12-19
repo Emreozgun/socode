@@ -10,12 +10,16 @@ use super::adb::{self, Adb, AdbDevice, AdbState};
 use super::apps;
 use super::avd::{self, LaunchedEmulator};
 use super::command::{self, quote, tail_chars};
+use super::displays::{self, AndroidDisplay};
+use super::form_factor;
 use super::input::{AndroidInputSink, Input, GESTURE_DURATION_MS};
 use super::logcat;
 use super::scrcpy::control;
-use super::scrcpy::session::ScrcpySession;
+use super::scrcpy::server::{self, AudioSource, StreamOptions};
+use super::scrcpy::session::{AudioStatus, ScrcpySession, StartOptions};
 use super::sdk::{self, AndroidEnv, SdkTools};
 use super::uiautomator;
+use crate::audio::JitterStats;
 use crate::contract::{
     Availability, AxNode, BootOutcome, Button, Capabilities, Device, DeviceAction, DeviceId,
     DeviceKind, DeviceState, EmulatorBackend, FrameSource, Image, InputSink, LogEntry, LogQuery,
@@ -104,6 +108,33 @@ fn once<T: Clone>(
     result
 }
 
+/// What the user chose for a device's stream; kept until the session stops.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct StreamPrefs {
+    options: StreamOptions,
+    audio_muted: bool,
+}
+
+/// A device's audio, for the tab and the tools (L7).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AndroidAudio {
+    /// The stream asks the server for audio.
+    pub enabled: bool,
+    pub muted: bool,
+    pub source: AudioSource,
+    /// `Off` when no stream is running.
+    pub status: AudioStatus,
+    /// Why the Mac's output did not start while audio arrives.
+    pub output_error: Option<String>,
+    /// Counters of the running player.
+    pub stats: Option<JitterStats>,
+}
+
+/// Android 11: the first level scrcpy captures audio on.
+pub const AUDIO_MIN_API: u32 = 30;
+/// `list_displays` pushes the jar and starts a JVM.
+const LIST_DISPLAYS_TIMEOUT: Duration = Duration::from_secs(30);
+
 #[derive(Clone)]
 struct Stream {
     session: Arc<ScrcpySession>,
@@ -122,6 +153,8 @@ pub struct AndroidBackend {
     boots: Mutex<HashMap<String, Arc<Shared<String>>>>,
     starts: Mutex<HashMap<String, Arc<Shared<SessionInfo>>>>,
     streams: Mutex<HashMap<String, Stream>>,
+    /// Audio and display choices per serial (L7).
+    prefs: Mutex<HashMap<String, StreamPrefs>>,
     /// Emulators SOCode launched, by serial once booted.
     launched: Mutex<HashMap<String, (String, LaunchedEmulator)>>,
     /// AVD names being booted (listed as Booting).
@@ -162,6 +195,7 @@ impl AndroidBackend {
             boots: Mutex::new(HashMap::new()),
             starts: Mutex::new(HashMap::new()),
             streams: Mutex::new(HashMap::new()),
+            prefs: Mutex::new(HashMap::new()),
             launched: Mutex::new(HashMap::new()),
             booting: Mutex::new(Vec::new()),
             facts: Mutex::new(HashMap::new()),
@@ -273,7 +307,21 @@ impl AndroidBackend {
                 .and_then(|v| v.trim().parse().ok()),
             runtime_id: None,
             last_used_at: None,
-            form_factor: Default::default(),
+            form_factor: form_factor::of_device(
+                (!facts.props.is_empty()).then(|| {
+                    facts
+                        .props
+                        .get("ro.build.characteristics")
+                        .map(String::as_str)
+                        .unwrap_or("")
+                }),
+                facts
+                    .avd
+                    .as_deref()
+                    .zip(self.config().env.avd_home())
+                    .map(|(name, home)| avd::read_avd(&home, name))
+                    .as_ref(),
+            ),
         };
         (row, facts.avd)
     }
@@ -319,7 +367,7 @@ impl AndroidBackend {
                 api_level: info.api_level,
                 runtime_id: None,
                 last_used_at: None,
-                form_factor: Default::default(),
+                form_factor: form_factor::of_avd(&info),
             });
         }
         *self.known.lock().unwrap_or_else(|e| e.into_inner()) = rows.clone();
@@ -643,6 +691,244 @@ impl AndroidBackend {
     }
 
     /// Emulators a crashed earlier run launched (A8), to offer stopping.
+    fn prefs_of(&self, serial: &str) -> StreamPrefs {
+        self.prefs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(serial)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Starts a scrcpy session with the device's current choices, retrying
+    /// once (F9). `replacing` hands it the running stream's frame source and
+    /// keeps it on standby until it takes over.
+    fn start_stream(
+        &self,
+        serial: &str,
+        replacing: Option<&ScrcpySession>,
+    ) -> Result<Arc<ScrcpySession>, EmulatorError> {
+        let adb = self.adb()?;
+        let cache = self.jar_cache();
+        let prefs = self.prefs_of(serial);
+        let start = StartOptions {
+            stream: prefs.options,
+            frames: replacing.map(|old| old.frames()),
+            standby: replacing.is_some(),
+            audio_muted: prefs.audio_muted,
+        };
+        match ScrcpySession::start_with(&adb, serial, &cache, start.clone()) {
+            Ok(session) => Ok(session),
+            Err(first) if first.code == ErrorCode::HelperFailed => {
+                super::probe(|| {
+                    format!("{serial}: stream start failed, retrying: {}", first.message)
+                });
+                // F9: the adb server may have restarted; one more try.
+                std::thread::sleep(RESTART_PAUSE);
+                ScrcpySession::start_with(&adb, serial, &cache, start).map_err(|_| first)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Changes a device's stream choices. A running stream whose options
+    /// differ is replaced by a new scrcpy session that publishes into the
+    /// same frame source, with the same input sink, so the tab notices only
+    /// a short pause; until then the old stream keeps showing. Without a
+    /// running stream the choice applies to the next one.
+    fn change_stream(
+        &self,
+        device: &DeviceId,
+        change: impl Fn(&mut StreamPrefs),
+    ) -> Result<(), EmulatorError> {
+        let serial = self.serial_for(device)?;
+        let before = {
+            let mut prefs = self.prefs.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = prefs.entry(serial.clone()).or_default();
+            let before = *entry;
+            change(entry);
+            before
+        };
+        loop {
+            let Some(stream) = self.live_stream(&serial) else {
+                return Ok(());
+            };
+            let wanted = self.prefs_of(&serial);
+            stream.session.set_audio_muted(wanted.audio_muted);
+            if stream.session.options == wanted.options {
+                return Ok(());
+            }
+            let result = once(&self.starts, &serial, || {
+                let Some(old) = self.live_stream(&serial) else {
+                    return Err(EmulatorError::new(
+                        ErrorCode::NotReady,
+                        "The Android stream ended while it was being changed.",
+                    ));
+                };
+                let booted_by_socode = self
+                    .launched
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains_key(&serial);
+                if old.session.options == self.prefs_of(&serial).options {
+                    return Ok(session_info(&old.session, booted_by_socode));
+                }
+                let session = self.start_stream(&serial, Some(&old.session))?;
+                let info = session_info(&session, booted_by_socode);
+                // Listed before the old one closes, so the device never
+                // looks stream-less; the old one stops publishing before the
+                // new one starts.
+                self.streams
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(
+                        serial.clone(),
+                        Stream {
+                            session: session.clone(),
+                            sink: old.sink.clone(),
+                        },
+                    );
+                old.sink.retarget(&session);
+                old.session.retire();
+                session.go_live();
+                Ok(info)
+            });
+            match result {
+                // Also after joining another caller's start: look again.
+                Ok(_) => continue,
+                Err(err) => {
+                    // The running stream stays; so do its choices.
+                    let mut prefs = self.prefs.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(stream) = self.live_stream(&serial) {
+                        let entry = prefs.entry(serial.clone()).or_default();
+                        entry.options = stream.session.options;
+                    } else {
+                        prefs.insert(serial.clone(), before);
+                    }
+                    return Err(err);
+                }
+            }
+        }
+    }
+
+    /// Device audio on the Mac (L7), off by default. Turning it on or off
+    /// restarts the device's running stream (the tab keeps its frames and
+    /// input); with no stream running it applies to the next one. Needs
+    /// Android 11 (API 30); an `Auto` source becomes `playback` on Android 13
+    /// and newer, else `output`.
+    pub fn set_audio(&self, device: &DeviceId, enabled: bool) -> Result<(), EmulatorError> {
+        let mut api = None;
+        if enabled {
+            let serial = self.serial_for(device)?;
+            api = self
+                .adb()?
+                .getprop_one(&serial, "ro.build.version.sdk")
+                .and_then(|v| v.trim().parse::<u32>().ok());
+            if let Some(api) = api.filter(|api| *api < AUDIO_MIN_API) {
+                return Err(EmulatorError::unsupported(format!(
+                    "Device audio needs Android 11 (API {AUDIO_MIN_API}) or newer; this device runs API {api}."
+                )));
+            }
+        }
+        self.change_stream(device, |prefs| {
+            prefs.options.audio = enabled;
+            if enabled {
+                prefs.options.audio_source = prefs.options.audio_source.resolve(api);
+            }
+        })
+    }
+
+    /// Where the device audio is captured; restarts a running stream with
+    /// audio on.
+    pub fn set_audio_source(
+        &self,
+        device: &DeviceId,
+        source: AudioSource,
+    ) -> Result<(), EmulatorError> {
+        self.change_stream(device, |prefs| prefs.options.audio_source = source)
+    }
+
+    /// Mutes the Mac's playback without restarting anything.
+    pub fn set_audio_muted(&self, device: &DeviceId, muted: bool) -> Result<(), EmulatorError> {
+        self.change_stream(device, |prefs| prefs.audio_muted = muted)
+    }
+
+    /// The device's audio choices and what the running stream reports.
+    pub fn audio(&self, device: &DeviceId) -> Result<AndroidAudio, EmulatorError> {
+        let serial = self.serial_for(device)?;
+        let prefs = self.prefs_of(&serial);
+        let session = self.live_stream(&serial).map(|stream| stream.session);
+        let player = session.as_ref().and_then(|s| s.audio_player());
+        Ok(AndroidAudio {
+            enabled: prefs.options.audio,
+            muted: prefs.audio_muted,
+            source: prefs.options.audio_source,
+            status: session
+                .as_ref()
+                .map(|s| s.audio_status())
+                .unwrap_or(AudioStatus::Off),
+            output_error: player
+                .as_ref()
+                .and_then(|p| p.output_error().map(str::to_string)),
+            stats: player.as_ref().map(|p| p.stats()),
+        })
+    }
+
+    /// The device's displays (scrcpy's `list_displays`), main display first,
+    /// without the virtual displays scrcpy itself mirrors through.
+    pub fn displays(&self, device: &DeviceId) -> Result<Vec<AndroidDisplay>, EmulatorError> {
+        let serial = self.serial_for(device)?;
+        let adb = self.adb()?;
+        let jar = server::ensure_cached(&self.jar_cache())?;
+        let scid = server::new_scid();
+        let device_jar = server::device_jar_path(scid);
+        let push = adb.on(
+            &serial,
+            &["push", &jar.to_string_lossy(), &device_jar],
+            Duration::from_secs(60),
+        )?;
+        if !push.success() {
+            return Err(push.failure("adb push scrcpy-server"));
+        }
+        let out = adb.shell(
+            &serial,
+            &server::list_displays_command(scid),
+            LIST_DISPLAYS_TIMEOUT,
+        );
+        // The server removes its jar when it exits; make sure.
+        let _ = adb.shell(
+            &serial,
+            &format!("rm -f {device_jar}"),
+            Duration::from_secs(10),
+        );
+        let out = out?;
+        let text = out.stdout_text();
+        let mut list = displays::parse_display_list(&text);
+        if list.is_empty() {
+            return Err(out.failure("scrcpy-server list_displays"));
+        }
+        // A running stream's own mirror display is not one to pick.
+        list.retain(|d| !d.is_scrcpy_mirror());
+        list.sort_by_key(|d| d.id);
+        Ok(list)
+    }
+
+    /// The display the device's stream shows (0 = main).
+    pub fn display_id(&self, device: &DeviceId) -> Result<u32, EmulatorError> {
+        Ok(self.prefs_of(&self.serial_for(device)?).options.display_id)
+    }
+
+    /// Shows another display, and sends input to it; restarts a running
+    /// stream. The display must be one [`displays`](Self::displays) lists.
+    pub fn set_display(&self, device: &DeviceId, display_id: u32) -> Result<(), EmulatorError> {
+        if display_id != 0 && !self.displays(device)?.iter().any(|d| d.id == display_id) {
+            return Err(EmulatorError::invalid_argument(format!(
+                "The device has no display {display_id}; emulator displays lists them."
+            )));
+        }
+        self.change_stream(device, |prefs| prefs.options.display_id = display_id)
+    }
+
     pub fn orphaned_launches(&self) -> Vec<avd::LaunchRecord> {
         avd::orphaned_records(&self.data_dir())
     }
@@ -650,6 +936,18 @@ impl AndroidBackend {
 
 /// D25's panels (the contract's [`PanelAction`]).
 pub use crate::contract::PanelAction as Panel;
+
+fn session_info(session: &ScrcpySession, booted_by_socode: bool) -> SessionInfo {
+    SessionInfo {
+        device: DeviceId::new(&session.serial),
+        platform: Platform::Android,
+        stream: StreamKind::Scrcpy {
+            local_port: session.local_port,
+            socket_name: session.socket_name.clone(),
+        },
+        booted_by_socode,
+    }
+}
 
 /// Host pixel deltas (content-motion sign) to Android scroll notches.
 /// Android's `AXIS_VSCROLL` is positive when scrolling up, which moves the
@@ -922,15 +1220,7 @@ impl EmulatorBackend for AndroidBackend {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .contains_key(&serial);
-        let info = |session: &ScrcpySession| SessionInfo {
-            device: DeviceId::new(&session.serial),
-            platform: Platform::Android,
-            stream: StreamKind::Scrcpy {
-                local_port: session.local_port,
-                socket_name: session.socket_name.clone(),
-            },
-            booted_by_socode,
-        };
+        let info = |session: &ScrcpySession| session_info(session, booted_by_socode);
         if let Some(stream) = self.live_stream(&serial) {
             return Ok(info(&stream.session));
         }
@@ -938,20 +1228,7 @@ impl EmulatorBackend for AndroidBackend {
             if let Some(stream) = self.live_stream(&serial) {
                 return Ok(info(&stream.session));
             }
-            let adb = self.adb()?;
-            let cache = self.jar_cache();
-            let session = match ScrcpySession::start(&adb, &serial, &cache) {
-                Ok(session) => session,
-                Err(first) if first.code == ErrorCode::HelperFailed => {
-                    super::probe(|| {
-                        format!("{serial}: stream start failed, retrying: {}", first.message)
-                    });
-                    // F9: the adb server may have restarted; one more try.
-                    std::thread::sleep(RESTART_PAUSE);
-                    ScrcpySession::start(&adb, &serial, &cache).map_err(|_| first)?
-                }
-                Err(err) => return Err(err),
-            };
+            let session = self.start_stream(&serial, None)?;
             let sink = AndroidInputSink::new(&session);
             let result = info(&session);
             self.streams
@@ -972,6 +1249,10 @@ impl EmulatorBackend for AndroidBackend {
         };
         let stream = self
             .streams
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&serial);
+        self.prefs
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&serial);

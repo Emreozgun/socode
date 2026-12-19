@@ -15,11 +15,14 @@
 //! start.
 
 use super::backend::{AndroidBackend, AndroidConfig};
+use super::scrcpy::server::AudioSource;
+use super::scrcpy::session::AudioStatus;
 use super::sdk::AndroidEnv;
 use crate::contract::{
-    AxNode, Button, DeviceId, DeviceState, EmulatorBackend, InputEvent, LogQuery, Orientation,
-    Phase, StopScope, TouchPoint, PIXEL_FORMAT_NV12_FULL,
+    AxNode, Button, DeviceId, DeviceState, EmulatorBackend, FormFactor, InputEvent, LogQuery,
+    Orientation, Phase, StopScope, TouchPoint, PIXEL_FORMAT_NV12_FULL,
 };
+use crate::error::ErrorCode;
 use std::time::{Duration, Instant};
 
 fn backend() -> AndroidBackend {
@@ -487,6 +490,205 @@ fn typing(backend: &AndroidBackend, device: &DeviceId) {
     backend.button(device, Button::Home).unwrap();
 
     backend.stop_session(device, StopScope::default());
+}
+
+/// L7 and R2: form factor, audio off by default, audio on through a
+/// transparent restart (same frame source and input sink), PCM that is not
+/// silence while a ringtone plays, mute, audio off again, and a second
+/// display (an overlay display the test adds and removes).
+fn media(backend: &AndroidBackend, device: &DeviceId) {
+    let row = backend
+        .list_devices()
+        .unwrap()
+        .into_iter()
+        .find(|d| &d.id == device)
+        .unwrap();
+    log("form factor", row.form_factor.as_str());
+    assert_eq!(row.form_factor, FormFactor::Phone);
+
+    // Audio is off by default: the server is not asked for it.
+    let info = backend.start_session(device).expect("start_session");
+    let session = backend.session(device).unwrap();
+    assert!(!session.options.audio);
+    assert_eq!(session.audio_status(), AudioStatus::Off);
+    let frames = backend.frame_source(device).unwrap();
+    let sink = backend.input_sink(device).unwrap();
+
+    // Muted first, so nothing plays out loud on this Mac.
+    backend.set_audio_muted(device, true).unwrap();
+    let started = Instant::now();
+    backend.set_audio(device, true).expect("audio on");
+    log(
+        "audio on",
+        format!("restart in {:.1} s", started.elapsed().as_secs_f64()),
+    );
+    let restarted = backend.session(device).unwrap();
+    assert!(restarted.options.audio);
+    assert_eq!(
+        restarted.options.audio_source,
+        AudioSource::Playback,
+        "Android 13+ captures playback"
+    );
+    assert!(restarted.scid != session.scid, "a new server");
+    assert!(session.is_closed(), "the old stream closed");
+    assert!(!frames.is_disconnected(), "the restart is not a disconnect");
+    let generation = frames.generation();
+    assert!(
+        frames.wait_newer(generation, Duration::from_secs(3)) > generation,
+        "frames keep coming into the same source"
+    );
+    assert!(std::sync::Arc::ptr_eq(
+        &sink,
+        &backend.input_sink(device).unwrap()
+    ));
+    assert!(backend.session_alive(&backend.start_session(device).unwrap()));
+    assert_ne!(info, backend.start_session(device).unwrap());
+    let status = wait_until(Duration::from_secs(10), || {
+        let status = restarted.audio_status();
+        (status != AudioStatus::Starting).then_some(status)
+    })
+    .expect("the server answers the audio request");
+    log("audio status", format!("{status:?}"));
+    assert_eq!(status, AudioStatus::Playing);
+    let player = restarted.audio_player().expect("a player");
+    assert!(player.is_muted());
+    log(
+        "audio output",
+        format!(
+            "playing out: {}, error: {:?}",
+            player.is_playing_out(),
+            player.output_error()
+        ),
+    );
+    // A ringtone through the audio preview player.
+    let ringtone = backend
+        .exec(device, "ls /product/media/audio/ringtones/ /system/media/audio/ringtones/ 2>/dev/null | grep -m1 '\\.ogg$'")
+        .unwrap();
+    let ringtone = ringtone.trim();
+    log("ringtone", ringtone);
+    let dir = if backend
+        .exec(
+            device,
+            &format!("ls /product/media/audio/ringtones/{ringtone}"),
+        )
+        .is_ok_and(|out| !out.contains("No such file"))
+    {
+        "/product/media/audio/ringtones"
+    } else {
+        "/system/media/audio/ringtones"
+    };
+    player.take_peak();
+    let before = player.stats();
+    backend
+        .exec(
+            device,
+            &format!(
+                "am start -a android.intent.action.VIEW -t audio/ogg -d file://{dir}/{ringtone}"
+            ),
+        )
+        .unwrap();
+    let peak = wait_until(Duration::from_secs(20), || {
+        let peak = player.take_peak();
+        (peak > 1000).then_some(peak)
+    });
+    let after = player.stats();
+    log(
+        "audio stats",
+        format!("{before:?} -> {after:?}, peak {peak:?}"),
+    );
+    assert!(
+        after.frames_received > before.frames_received + 4_800,
+        "PCM keeps arriving"
+    );
+    assert!(peak.is_some(), "the ringtone is not silence");
+    if player.is_playing_out() {
+        assert!(
+            after.frames_played > before.frames_played,
+            "the output pulls"
+        );
+    }
+    let audio = backend.audio(device).unwrap();
+    assert!(audio.enabled && audio.muted);
+    backend.set_audio_muted(device, false).unwrap();
+    assert!(!player.is_muted(), "mute needs no restart");
+    backend.set_audio_muted(device, true).unwrap();
+    let _ = backend.exec(device, "input keyevent 4");
+    let _ = backend.force_stop(device, "com.google.android.apps.youtube.music");
+
+    // Audio off again.
+    backend.set_audio(device, false).unwrap();
+    let off = backend.session(device).unwrap();
+    assert!(!off.options.audio);
+    assert_eq!(off.audio_status(), AudioStatus::Off);
+    assert!(restarted.is_closed());
+    assert!(player.is_muted());
+
+    // Displays: the main one, then an overlay display.
+    let displays = backend.displays(device).expect("displays");
+    log("displays", format!("{displays:?}"));
+    assert_eq!(displays[0].id, 0);
+    assert!(displays[0].size.is_some());
+    assert_eq!(
+        backend.set_display(device, 4242).unwrap_err().code,
+        ErrorCode::InvalidArgument
+    );
+    backend
+        .exec(
+            device,
+            "settings put global overlay_display_devices 720x480/142",
+        )
+        .unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let overlay = wait_until(Duration::from_secs(10), || {
+            backend
+                .displays(device)
+                .ok()?
+                .into_iter()
+                .find(|d| d.id != 0)
+        })
+        .expect("the overlay display is listed");
+        log("overlay", format!("{overlay:?}"));
+        let before = off.video_sessions();
+        backend
+            .set_display(device, overlay.id)
+            .expect("switch display");
+        assert_eq!(backend.display_id(device).unwrap(), overlay.id);
+        let on_overlay = backend.session(device).unwrap();
+        assert_eq!(on_overlay.options.display_id, overlay.id);
+        let size = on_overlay.video_size().unwrap();
+        log("overlay video", format!("{size:?} (was session {before})"));
+        assert_eq!(size, (720, 480));
+        let frame = frames.latest().unwrap();
+        assert_eq!((frame.buffer.width(), frame.buffer.height()), size);
+        // Input goes to that display.
+        backend.tap(device, 0.5, 0.5).expect("tap on the overlay");
+        backend.set_display(device, 0).unwrap();
+        let main = backend.session(device).unwrap().video_size().unwrap();
+        log("main video", format!("{main:?}"));
+        assert!(main.1 > main.0, "the phone's portrait screen again");
+    }));
+    let _ = backend.exec(device, "settings delete global overlay_display_devices");
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
+    backend.stop_session(device, StopScope::default());
+    assert_eq!(
+        backend.display_id(device).unwrap(),
+        0,
+        "choices end with the session"
+    );
+}
+
+#[test]
+#[ignore = "needs the Pixel_4_XL_API_33 AVD"]
+fn pixel_4_xl_api_33_media() {
+    with_device("Pixel_4_XL_API_33", media);
+}
+
+#[test]
+#[ignore = "needs the diavo_api36 AVD"]
+fn diavo_api36_media() {
+    with_device("diavo_api36", media);
 }
 
 #[test]

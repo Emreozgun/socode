@@ -21,6 +21,7 @@ pub mod hub_api;
 pub mod tools;
 
 pub mod android;
+pub mod audio;
 pub mod ax;
 pub mod command;
 pub mod hub;

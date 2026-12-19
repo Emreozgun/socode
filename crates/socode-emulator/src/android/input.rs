@@ -11,7 +11,7 @@ use crate::contract::{Button, InputEvent, InputSink, Phase, TouchPoint};
 use crate::error::{EmulatorError, ErrorCode};
 use std::collections::BTreeMap;
 use std::sync::mpsc;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 /// Replayed gestures last 300 ms by default, in 16 ms steps (D4).
@@ -321,18 +321,32 @@ impl Input<'_> {
 /// The tab's input channel: events queue to one worker thread per session,
 /// which sends them in order (C1–C6). Pointer ids: one finger uses the
 /// generic finger (−2), a pinch uses ids 0 and 1.
+///
+/// The sink outlives a stream restart (audio or display changes, L7):
+/// [`retarget`](Self::retarget) points it at the new session, so the tab
+/// keeps the sink it has.
 pub struct AndroidInputSink {
     tx: mpsc::Sender<InputEvent>,
+    session: Arc<Mutex<Weak<ScrcpySession>>>,
 }
 
 impl AndroidInputSink {
     pub fn new(session: &Arc<ScrcpySession>) -> Arc<Self> {
         let (tx, rx) = mpsc::channel::<InputEvent>();
-        let weak = Arc::downgrade(session);
+        let current = Arc::new(Mutex::new(Arc::downgrade(session)));
+        let worker = current.clone();
         let _ = std::thread::Builder::new()
             .name("socode-android-input".into())
-            .spawn(move || input_worker(weak, rx));
-        Arc::new(AndroidInputSink { tx })
+            .spawn(move || input_worker(worker, rx));
+        Arc::new(AndroidInputSink {
+            tx,
+            session: current,
+        })
+    }
+
+    /// Sends later events to `session`.
+    pub fn retarget(&self, session: &Arc<ScrcpySession>) {
+        *self.session.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(session);
     }
 }
 
@@ -430,14 +444,23 @@ fn handle_event(
     }
 }
 
-fn input_worker(session: Weak<ScrcpySession>, rx: mpsc::Receiver<InputEvent>) {
+/// Runs until the sink is dropped; events for a closed session are
+/// dropped (a restart retargets the sink to the next one).
+fn input_worker(current: Arc<Mutex<Weak<ScrcpySession>>>, rx: mpsc::Receiver<InputEvent>) {
     let mut pressed = Pressed::default();
+    let mut last: *const ScrcpySession = std::ptr::null();
     while let Ok(event) = rx.recv() {
-        let Some(session) = session.upgrade() else {
-            return;
+        let session = current.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
+        let Some(session) = session else {
+            continue;
         };
         if session.is_closed() {
-            return;
+            continue;
+        }
+        if Arc::as_ptr(&session) != last {
+            // Nothing is held down on a new stream.
+            last = Arc::as_ptr(&session);
+            pressed = Pressed::default();
         }
         if let Err(err) = handle_event(&session, &mut pressed, event) {
             crate::android::probe(|| format!("input failed: {err}"));

@@ -103,13 +103,79 @@ pub fn socket_name(scid: u32) -> String {
     format!("scrcpy_{}", scid_hex(scid))
 }
 
+/// Where scrcpy captures audio (`audio_source`). Either way the device
+/// itself goes quiet while it is captured, so an emulator's own sound on
+/// the Mac does not play twice.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AudioSource {
+    /// [`Playback`](Self::Playback) on Android 13 and newer, else
+    /// [`Output`](Self::Output); the backend picks when audio is turned on
+    /// (a stream started with `Auto` asks for `output`).
+    #[default]
+    Auto,
+    /// The whole output (`REMOTE_SUBMIX`), Android 11+. Emulators capture
+    /// only silence this way (seen on API 33).
+    Output,
+    /// What apps play, through an audio policy loop-back (apps may opt
+    /// out), Android 13+.
+    Playback,
+}
+
+impl AudioSource {
+    /// The source for a device at `api` (`None`: unknown).
+    pub fn resolve(self, api: Option<u32>) -> AudioSource {
+        match self {
+            AudioSource::Auto if api.is_some_and(|api| api >= 33) => AudioSource::Playback,
+            AudioSource::Auto => AudioSource::Output,
+            other => other,
+        }
+    }
+}
+
+/// What a stream asks the server for (L7).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StreamOptions {
+    /// Device audio as raw PCM; off by default, and then the server is not
+    /// asked for it at all.
+    pub audio: bool,
+    pub audio_source: AudioSource,
+    /// The display to show and to send input to; 0 is the main display.
+    pub display_id: u32,
+}
+
 /// The `adb shell` line that starts the server.
-pub fn server_command(scid: u32) -> String {
+pub fn server_command(scid: u32, options: &StreamOptions) -> String {
+    let audio = if options.audio {
+        match options.audio_source {
+            AudioSource::Auto | AudioSource::Output => {
+                "audio=true audio_codec=raw audio_source=output"
+            }
+            AudioSource::Playback => "audio=true audio_codec=raw audio_source=playback",
+        }
+    } else {
+        "audio=false"
+    };
+    let display = if options.display_id == 0 {
+        String::new()
+    } else {
+        format!(" display_id={}", options.display_id)
+    };
     format!(
         "CLASSPATH={jar} app_process / com.genymobile.scrcpy.Server {VERSION} scid={scid} \
-         log_level=info tunnel_forward=true audio=false control=true cleanup=true \
+         log_level=info tunnel_forward=true {audio} control=true cleanup=true \
          clipboard_autosync=false power_on=true keep_active=true video_codec=h264 \
-         max_size={MAX_SIZE} max_fps={MAX_FPS}",
+         max_size={MAX_SIZE} max_fps={MAX_FPS}{display}",
+        jar = device_jar_path(scid),
+        scid = scid_hex(scid),
+    )
+}
+
+/// The `adb shell` line that prints the device's displays and exits (the
+/// server removes its jar afterwards, `cleanup`).
+pub fn list_displays_command(scid: u32) -> String {
+    format!(
+        "CLASSPATH={jar} app_process / com.genymobile.scrcpy.Server {VERSION} scid={scid} \
+         log_level=info list_displays=true",
         jar = device_jar_path(scid),
         scid = scid_hex(scid),
     )
@@ -151,7 +217,7 @@ mod tests {
         for _ in 0..100 {
             assert!(new_scid() <= 0x7FFF_FFFF);
         }
-        let command = server_command(0x2a);
+        let command = server_command(0x2a, &StreamOptions::default());
         assert!(command.starts_with(
             "CLASSPATH=/data/local/tmp/socode-scrcpy-0000002a.jar app_process / com.genymobile.scrcpy.Server 5.1 scid=0000002a "
         ));
@@ -169,5 +235,43 @@ mod tests {
             assert!(command.contains(option), "{option}");
         }
         assert!(!command.contains("  "));
+        assert!(!command.contains("display_id"));
+        assert!(!command.contains("audio_codec"));
+    }
+
+    #[test]
+    fn audio_and_display_options() {
+        let command = server_command(
+            1,
+            &StreamOptions {
+                audio: true,
+                audio_source: AudioSource::Output,
+                display_id: 2,
+            },
+        );
+        assert!(command.contains(" audio=true audio_codec=raw audio_source=output "));
+        assert!(!command.contains("audio=false"));
+        assert!(command.ends_with(" max_fps=60 display_id=2"));
+        assert!(!command.contains("  "));
+        let command = server_command(
+            1,
+            &StreamOptions {
+                audio: true,
+                audio_source: AudioSource::Playback,
+                display_id: 0,
+            },
+        );
+        assert!(command.contains(" audio=true audio_codec=raw audio_source=playback "));
+        assert!(!command.contains("audio_dup"));
+        assert_eq!(AudioSource::Auto.resolve(Some(33)), AudioSource::Playback);
+        assert_eq!(AudioSource::Auto.resolve(Some(32)), AudioSource::Output);
+        assert_eq!(AudioSource::Auto.resolve(None), AudioSource::Output);
+        assert_eq!(AudioSource::Output.resolve(Some(36)), AudioSource::Output);
+        let list = list_displays_command(0x2a);
+        assert!(list.starts_with(
+            "CLASSPATH=/data/local/tmp/socode-scrcpy-0000002a.jar app_process / com.genymobile.scrcpy.Server 5.1 scid=0000002a "
+        ));
+        assert!(list.ends_with(" list_displays=true"));
+        assert!(!list.contains("  "));
     }
 }

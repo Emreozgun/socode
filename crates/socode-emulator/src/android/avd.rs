@@ -84,6 +84,12 @@ pub struct AvdInfo {
     pub api_level: Option<u32>,
     /// `hw.lcd.width` x `hw.lcd.height`: the frame aspect before boot.
     pub lcd: Option<(u32, u32)>,
+    /// `hw.lcd.density` (dpi).
+    pub density: Option<u32>,
+    /// `hw.device.name` (`pixel_8`, `pixel_tablet`).
+    pub device_name: Option<String>,
+    /// `skin.name`.
+    pub skin_name: Option<String>,
     pub path: Option<PathBuf>,
     /// `image.sysdir.1`.
     pub sysdir: Option<String>,
@@ -123,6 +129,10 @@ pub fn read_avd(avd_home: &Path, name: &str) -> AvdInfo {
     info.sysdir = config.get("image.sysdir.1").cloned();
     let lcd = |key: &str| config.get(key).and_then(|v| v.parse::<u32>().ok());
     info.lcd = lcd("hw.lcd.width").zip(lcd("hw.lcd.height"));
+    info.density = lcd("hw.lcd.density").filter(|d| *d > 0);
+    let text = |key: &str| config.get(key).filter(|v| !v.is_empty()).cloned();
+    info.device_name = text("hw.device.name");
+    info.skin_name = text("skin.name");
     if info.api_level.is_none() {
         // Newer AVDs may carry the level only in the system image path
         // (`system-images/android-36/...`).

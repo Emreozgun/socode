@@ -8,7 +8,7 @@
 //! - [`scrcpy`]: the server jar, the video framing, control messages and the
 //!   session with its threads.
 //! - [`input`]: taps, gestures, text, paste, buttons, scroll, the tab's sink.
-//! - [`uiautomator`], [`logcat`], [`apps`]: reading the device.
+//! - [`uiautomator`], [`logcat`], [`apps`], [`displays`]: reading the device.
 //! - [`backend`]: [`AndroidBackend`], the [`EmulatorBackend`](crate::contract::EmulatorBackend).
 
 pub mod adb;
@@ -16,6 +16,8 @@ pub mod apps;
 pub mod avd;
 pub mod backend;
 pub mod command;
+pub mod displays;
+pub mod form_factor;
 pub mod input;
 pub mod logcat;
 pub mod scrcpy;

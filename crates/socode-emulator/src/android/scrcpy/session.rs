@@ -7,15 +7,18 @@
 //!   v5.1 server quits after a 10 s send timeout;
 //! - decoder: VideoToolbox, publishing into the session's [`FrameSource`];
 //! - control reader: clipboard messages and paste acknowledgements;
+//! - audio reader (only with audio on, L7): raw PCM into an [`AudioPlayer`];
 //! - server output: a tail of `adb shell`'s output for errors, and the
 //!   "Ignore touch event" count (F8).
 
+use super::audio::{AudioCodec, AudioDemuxer, AudioEvent};
 use super::control::{self, DeviceMessage, DeviceMessageParser};
 use super::demux::{Codec, VideoDemuxer, VideoEvent};
-use super::server;
+use super::server::{self, StreamOptions};
 use crate::android::adb::Adb;
 use crate::android::avd::last_lines;
-use crate::contract::{Callbacks, FrameSource, Subscription};
+use crate::audio::{AudioPlayer, JitterConfig};
+use crate::contract::{Callbacks, FrameSource, PixelBuffer, Subscription};
 use crate::error::{EmulatorError, ErrorCode};
 use crate::video::{PacketQueue, Push};
 use std::collections::VecDeque;
@@ -52,6 +55,26 @@ struct VideoSize {
     sessions: u64,
 }
 
+/// Where a session's device audio stands (L7).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AudioStatus {
+    /// The stream did not ask for audio.
+    Off,
+    /// Asked for; the server has not answered yet (it answers once the
+    /// capture starts).
+    Starting,
+    /// Raw PCM is arriving.
+    Playing,
+    /// The device turned it down or the audio stream ended; video goes on.
+    Unavailable(String),
+}
+
+struct AudioState {
+    status: AudioStatus,
+    player: Option<Arc<AudioPlayer>>,
+    muted: bool,
+}
+
 #[derive(Default)]
 struct Clipboard {
     next_sequence: u64,
@@ -70,8 +93,18 @@ struct Shared {
     ignored_touches: AtomicU32,
     server_tail: Mutex<VecDeque<u8>>,
     frames: FrameSource,
+    /// Whether decoded frames go to `frames` (a stream started to replace
+    /// another keeps its frames until it takes over).
+    live: AtomicBool,
+    /// The newest frame decoded while not live.
+    pending: Mutex<Option<PixelBuffer>>,
+    /// Frames decoded by this session.
+    decoded: Mutex<u64>,
+    decoded_changed: Condvar,
     queue: PacketQueue,
     control: Mutex<Option<TcpStream>>,
+    audio: Mutex<AudioState>,
+    audio_socket: Mutex<Option<TcpStream>>,
 }
 
 impl Shared {
@@ -82,10 +115,56 @@ impl Shared {
                 *failure = Some(why);
             }
         }
-        self.frames.set_disconnected(true);
+        if self.live.load(Ordering::Acquire) {
+            self.frames.set_disconnected(true);
+        }
         self.queue.close();
         self.size_changed.notify_all();
         self.clipboard_changed.notify_all();
+        self.decoded_changed.notify_all();
+        self.stop_audio(None);
+    }
+
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn note_decoded(&self, frame: PixelBuffer) {
+        {
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            if self.live.load(Ordering::Acquire) {
+                drop(pending);
+                self.frames.publish(frame);
+            } else {
+                *pending = Some(frame);
+            }
+        }
+        *self.decoded.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        self.decoded_changed.notify_all();
+    }
+
+    fn audio(&self) -> std::sync::MutexGuard<'_, AudioState> {
+        self.audio.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Ends audio playback; `why` marks it unavailable (else it keeps its
+    /// status).
+    fn stop_audio(&self, why: Option<String>) {
+        let player = {
+            let mut audio = self.audio();
+            if let Some(why) = why {
+                if audio.status != AudioStatus::Off {
+                    audio.status = AudioStatus::Unavailable(why);
+                }
+            }
+            audio.player.take()
+        };
+        if let Some(socket) = self
+            .audio_socket
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+        drop(player);
     }
 
     fn server_tail(&self) -> String {
@@ -112,6 +191,8 @@ impl Shared {
 /// A live scrcpy session.
 pub struct ScrcpySession {
     pub serial: String,
+    /// What this stream asked the server for.
+    pub options: StreamOptions,
     pub scid: u32,
     pub local_port: u16,
     pub socket_name: String,
@@ -198,15 +279,44 @@ fn connect_video(port: u16, server_alive: impl Fn() -> bool) -> Result<TcpStream
     )))
 }
 
+/// How a session starts beyond its [`StreamOptions`].
+#[derive(Clone, Debug, Default)]
+pub struct StartOptions {
+    pub stream: StreamOptions,
+    /// Publish into this source (a restarted stream keeps the tab's
+    /// source); a new one when `None`.
+    pub frames: Option<FrameSource>,
+    /// Hold decoded frames until [`ScrcpySession::go_live`] instead of
+    /// publishing them at once (a replacement for a running stream).
+    pub standby: bool,
+    /// Start the audio muted.
+    pub audio_muted: bool,
+}
+
 impl ScrcpySession {
     /// Deploys the jar, starts the server and connects both sockets; waits
     /// for the device meta, the first session packet and the first decoded
-    /// frame (10 s).
+    /// frame (10 s). Video only, main display.
     pub fn start(
         adb: &Adb,
         serial: &str,
         jar_cache: &Path,
     ) -> Result<Arc<ScrcpySession>, EmulatorError> {
+        Self::start_with(adb, serial, jar_cache, StartOptions::default())
+    }
+
+    /// [`start`](Self::start) with audio, another display, or a given frame
+    /// source. With audio the server is asked for raw PCM and a third socket
+    /// (video, audio, control) carries it; a device that cannot capture
+    /// audio still streams video ([`audio_status`](Self::audio_status)
+    /// says why).
+    pub fn start_with(
+        adb: &Adb,
+        serial: &str,
+        jar_cache: &Path,
+        start: StartOptions,
+    ) -> Result<Arc<ScrcpySession>, EmulatorError> {
+        let options = start.stream;
         let started = Instant::now();
         let step = |what: &str| {
             let elapsed = started.elapsed();
@@ -250,10 +360,15 @@ impl ScrcpySession {
         };
 
         let mut cmd = Command::new(adb.path());
-        cmd.args(["-s", serial, "shell", &server::server_command(scid)])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        cmd.args([
+            "-s",
+            serial,
+            "shell",
+            &server::server_command(scid, &options),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
         let mut child = match cmd.spawn() {
             Ok(child) => child,
             Err(err) => {
@@ -272,9 +387,23 @@ impl ScrcpySession {
             device_clipboard: Callbacks::default(),
             ignored_touches: AtomicU32::new(0),
             server_tail: Mutex::new(VecDeque::new()),
-            frames: FrameSource::new(),
+            frames: start.frames.clone().unwrap_or_default(),
+            live: AtomicBool::new(!start.standby),
+            pending: Mutex::new(None),
+            decoded: Mutex::new(0),
+            decoded_changed: Condvar::new(),
             queue: PacketQueue::new(),
             control: Mutex::new(None),
+            audio: Mutex::new(AudioState {
+                status: if options.audio {
+                    AudioStatus::Starting
+                } else {
+                    AudioStatus::Off
+                },
+                player: None,
+                muted: start.audio_muted,
+            }),
+            audio_socket: Mutex::new(None),
         });
         if let Some(pipe) = child.stdout.take() {
             let shared = shared.clone();
@@ -315,6 +444,24 @@ impl ScrcpySession {
         let video = match connect_video(local_port, &alive) {
             Ok(socket) => socket,
             Err(err) => return Err(fail_start(err.message, &shared, &child)),
+        };
+        // The server accepts video, audio, control in that order.
+        let audio_socket = if options.audio {
+            match TcpStream::connect_timeout(
+                &SocketAddr::from(([127, 0, 0, 1], local_port)),
+                Duration::from_secs(2),
+            ) {
+                Ok(socket) => Some(socket),
+                Err(err) => {
+                    return Err(fail_start(
+                        format!("The scrcpy audio socket did not open ({err})"),
+                        &shared,
+                        &child,
+                    ))
+                }
+            }
+        } else {
+            None
         };
         let control_socket = match TcpStream::connect_timeout(
             &SocketAddr::from(([127, 0, 0, 1], local_port)),
@@ -393,6 +540,7 @@ impl ScrcpySession {
 
         let session = Arc::new(ScrcpySession {
             serial: serial.to_string(),
+            options,
             scid,
             local_port,
             socket_name,
@@ -406,6 +554,13 @@ impl ScrcpySession {
 
         Self::spawn_video_reader(&shared, video, demuxer, events)?;
         Self::spawn_control_reader(&shared, control_socket)?;
+        if let Some(socket) = audio_socket {
+            *shared
+                .audio_socket
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = socket.try_clone().ok();
+            Self::spawn_audio_reader(&shared, socket)?;
+        }
         Self::spawn_decoder(&shared)?;
 
         if let Err(err) = session.wait_first_frame(FIRST_FRAME_TIMEOUT) {
@@ -539,7 +694,7 @@ impl ScrcpySession {
                 pipeline::run(
                     &shared.queue,
                     &mut decode,
-                    |frame| shared.frames.publish(frame),
+                    |frame| shared.note_decoded(frame),
                     || {
                         let _ = shared.send(&control::reset_video());
                     },
@@ -558,24 +713,165 @@ impl ScrcpySession {
         ))
     }
 
+    fn spawn_audio_reader(
+        shared: &Arc<Shared>,
+        mut socket: TcpStream,
+    ) -> Result<(), EmulatorError> {
+        let shared = shared.clone();
+        std::thread::Builder::new()
+            .name("socode-scrcpy-audio".into())
+            .spawn(move || {
+                let mut demuxer = AudioDemuxer::new();
+                let mut events = Vec::new();
+                let mut player: Option<Arc<AudioPlayer>> = None;
+                // Raw blocks are at most 4096 bytes.
+                let mut buf = vec![0u8; 64 << 10];
+                loop {
+                    let n = match socket.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => n,
+                        Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(_) => break,
+                    };
+                    if let Err(why) = demuxer.feed(&buf[..n], &mut events) {
+                        // Unread audio would stall the server (10 s send
+                        // timeout), so a desync ends the whole stream.
+                        shared.fail(format!("The audio stream is out of step ({why})"));
+                        return;
+                    }
+                    for event in events.drain(..) {
+                        match event {
+                            AudioEvent::Codec(AudioCodec::Raw) => {
+                                let mut audio = shared.audio();
+                                let created = Arc::new(AudioPlayer::new(
+                                    JitterConfig::default(),
+                                    audio.muted,
+                                ));
+                                if let Some(why) = created.output_error() {
+                                    crate::android::probe(|| format!("audio output: {why}"));
+                                }
+                                audio.player = Some(created.clone());
+                                audio.status = AudioStatus::Playing;
+                                player = Some(created);
+                            }
+                            AudioEvent::Codec(codec) => {
+                                // Give the server's log a moment to say why.
+                                std::thread::sleep(Duration::from_millis(100));
+                                let tail = last_lines(&shared.server_tail(), 2);
+                                let why = match codec {
+                                    AudioCodec::ConfigError => {
+                                        "The device could not configure audio capture"
+                                    }
+                                    _ => {
+                                        "The device did not start audio capture (it needs Android 11 or newer, and on Android 11 an unlocked screen)"
+                                    }
+                                };
+                                let why = if tail.is_empty() {
+                                    format!("{why}.")
+                                } else {
+                                    format!("{why}: {tail}")
+                                };
+                                shared.audio().status = AudioStatus::Unavailable(why);
+                                // Nothing more comes; keep the socket open,
+                                // the server never writes to it again.
+                                return;
+                            }
+                            AudioEvent::Pcm { data, .. } => {
+                                if let Some(player) = &player {
+                                    player.push(&data);
+                                }
+                            }
+                        }
+                    }
+                }
+                if !shared.closed.load(Ordering::Acquire) {
+                    shared.stop_audio(Some("The device's audio stream ended.".into()));
+                }
+            })
+            .map(|_| ())
+            .map_err(|err| failed(format!("Thread spawn failed: {err}.")))
+    }
+
     fn wait_first_frame(&self, timeout: Duration) -> Result<(), EmulatorError> {
-        let frames = &self.shared.frames;
         let deadline = Instant::now() + timeout;
+        let mut decoded = self
+            .shared
+            .decoded
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         loop {
-            if let Some(why) = self.failure() {
-                return Err(self.with_tail(why));
-            }
-            if frames.latest().is_some() {
+            if *decoded > 0 {
                 return Ok(());
+            }
+            if let Some(why) = self.failure() {
+                drop(decoded);
+                return Err(self.with_tail(why));
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
+                drop(decoded);
                 return Err(self.with_tail(
                     "No video frame was decoded within 10 s of starting the stream".into(),
                 ));
             }
-            frames.wait_newer(frames.generation(), left.min(Duration::from_millis(200)));
+            decoded = self
+                .shared
+                .decoded_changed
+                .wait_timeout(decoded, left.min(Duration::from_millis(200)))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
         }
+    }
+
+    /// A standby stream takes over its frame source: its newest frame shows
+    /// at once and later ones follow.
+    pub fn go_live(&self) {
+        let mut pending = self
+            .shared
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        self.shared.live.store(true, Ordering::Release);
+        if let Some(frame) = pending.take() {
+            self.shared.frames.publish(frame);
+        }
+    }
+
+    /// Closes a stream another one replaces: it stops publishing first, so
+    /// the shared frame source is never marked disconnected.
+    pub fn retire(&self) {
+        {
+            let _pending = self
+                .shared
+                .pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            self.shared.live.store(false, Ordering::Release);
+        }
+        self.close();
+    }
+
+    /// Where the device audio stands.
+    pub fn audio_status(&self) -> AudioStatus {
+        self.shared.audio().status.clone()
+    }
+
+    /// The player while audio is arriving.
+    pub fn audio_player(&self) -> Option<Arc<AudioPlayer>> {
+        self.shared.audio().player.clone()
+    }
+
+    /// Mutes or unmutes the Mac's playback (the device keeps sending).
+    pub fn set_audio_muted(&self, muted: bool) {
+        let mut audio = self.shared.audio();
+        audio.muted = muted;
+        if let Some(player) = &audio.player {
+            player.set_muted(muted);
+        }
+    }
+
+    pub fn audio_muted(&self) -> bool {
+        self.shared.audio().muted
     }
 
     fn with_tail(&self, why: String) -> EmulatorError {
@@ -717,10 +1013,14 @@ impl ScrcpySession {
         {
             let _ = control.shutdown(Shutdown::Both);
         }
+        self.shared.stop_audio(None);
         self.shared.queue.close();
-        self.shared.frames.set_disconnected(true);
+        if self.shared.live.load(Ordering::Acquire) {
+            self.shared.frames.set_disconnected(true);
+        }
         self.shared.size_changed.notify_all();
         self.shared.clipboard_changed.notify_all();
+        self.shared.decoded_changed.notify_all();
         if !self.forward_removed.swap(true, Ordering::AcqRel) {
             let _ = self.adb.on(
                 &self.serial,
