@@ -1,14 +1,18 @@
-//! End-to-end checks on real AVDs, run by hand:
+//! End-to-end checks on real AVDs, run by hand one at a time (each boots its
+//! AVD; two at once would fight over it):
 //!
 //! ```text
 //! cargo nextest run --manifest-path crates/socode-gpui/Cargo.toml \
-//!   -p socode-emulator --all-features --run-ignored only -E 'test(/android::device_tests/)'
+//!   -p socode-emulator --all-features --lib --run-ignored only -j 1 \
+//!   -E 'test(/android::device_tests::/)'
 //! ```
 //!
 //! Each test needs the AVD it names (Android Studio's Device Manager) and the
 //! SDK in `~/Library/Android/sdk` or `ANDROID_HOME`. A test boots the AVD
 //! by name when it is not running and shuts it down at the end; an AVD that
-//! was already running is left running.
+//! was already running is left running. They are split by area so each stays
+//! under nextest's 120 s limit; `SOCODE_EMULATOR_PROBE=1` logs the stream
+//! start.
 
 use super::backend::{AndroidBackend, AndroidConfig};
 use super::sdk::AndroidEnv;

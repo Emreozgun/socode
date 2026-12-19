@@ -2785,8 +2785,9 @@ a nonzero exit is data for the caller. Commands that exit 0 on failure:
 
 Jar: `scrcpy-server-v5.1`, 734 514 bytes, SHA-256
 `7adb82c9634e015df3b34d7eef44a2a0fde4cd2a5d302a886e438e47f15c1739` (GitHub
-asset digest and `install_release.sh:6` agree). `minSdkVersion 21`. Store as
-`crates/socode-gpui/assets/scrcpy/scrcpy-server-v5.1`. Bumping the pin
+asset digest and `install_release.sh:6` agree). `minSdkVersion 21`. Stored as
+`crates/socode-emulator/assets/scrcpy/scrcpy-server-v5.1` (P4; the crate
+that embeds it). Bumping the pin
 changes the version string, the hash and the bytes, and reruns the protocol
 fixture tests. (For reference, Orca's v2.4 asset: 69 007 bytes, SHA-256
 `93c272b7438605c055e127f7444064ed78fa9ca49f81156777fd201e79ce7ba3`.)
@@ -2935,6 +2936,114 @@ COPY 278, PASTE 279.
   waits for the other instance; stop leaves every unowned forward
   (`backends/android-emulator-backend.test.ts:62-175`).
 
+#### P4 findings (Android backend)
+
+Code: `crates/socode-emulator/src/android.rs` and `src/android/`
+(`sdk`, `command`, `adb`, `avd`, `uiautomator`, `logcat`, `apps`, `input`,
+`backend`, `sha256`, `scrcpy/{server,demux,control,session}`,
+`device_tests`), `src/video.rs` and `src/video/` (`annexb`, `pipeline`,
+`videotoolbox`, a 64x40 H.264 fixture from ffmpeg's `testsrc`). Checked on
+`Pixel_4_XL_API_33` (Android 13) and `diavo_api36` (Android 16), each booted
+by AVD name from a test and shut down after it: stream to decoded '420f'
+frames, AX, tap, Back, swipe, scroll both ways, typing ASCII and Unicode,
+paste, HID key frames through the input sink, rotation both ways with the
+video size following, a deep link, logcat (count, level, `since`, app),
+the screencap fallback, exec with its exit status, the notification shade,
+the package list, stop, shutdown, and two concurrent boots of one AVD
+launching it once.
+
+- Boot by name: 9-20 s from the Quick Boot snapshot (35-45 s while other
+  agents' builds loaded the Mac), 19-20 s cold. `emu kill` saves the
+  snapshot first, so shutdown takes 1-20 s; it waits until adb no longer
+  lists the serial and the emulator process SOCode started has exited
+  (`emulator` may hand off to its qemu child and exit at once, so an ended
+  launcher alone proves nothing), then SIGTERMs our pid after 15 s.
+- Stream start: 0.7-6 s (jar push 0.1-0.3 s, sockets 0.6-1.5 s, device
+  meta, first decoded frame); `SOCODE_EMULATOR_PROBE=1` logs each step.
+  `max_size=1280` makes a 1080x2400 screen a 576x1280 video; the decoded
+  buffers have that size.
+- AX: `uiautomator dump` takes 2-3 s; on a screen that keeps changing (a
+  page with a ticking value, a just-booted device) it waits 10-12 s and
+  prints "ERROR: could not get idle state.", which answers
+  `emulator_not_ready`. Android Settings' search field is an `EditText`;
+  roles are short class names. The phone launcher (Pixel) is
+  portrait-only: `user_rotation` is stored but the screen stays upright
+  until an app that rotates is in front.
+- Rotation: `settings put system user_rotation 1` gives a 1280x576 session
+  packet within a second on both levels, and decoded frames follow.
+- The shared AX normalization of P3 (`src/ax.rs`) arrived after P4's
+  `android/uiautomator.rs`, which normalizes on its own with the same
+  rules (4 decimals, off-screen nodes dropped, depth-first budget,
+  `truncated`); unifying them is left to P6.
+- `uiautomator.rs` labels: content-desc, else text, else hint; value is
+  the text except for password fields.
+- Permissions: Android needs `app`; `reset` without `permission` revokes
+  every granted runtime permission of that package (from `dumpsys
+  package`), skipping system-fixed ones (exit 255); `reset` with
+  `permission` revokes that one. There is no all-apps reset.
+- `emulator_logs` with `app` answers `emulator_not_ready` when the app is
+  not running (`pidof` finds nothing).
+- Device ids: an AVD that is not running is `avd:<name>`; `ensure_booted`
+  answers its serial (`emulator-5554`). `resolve` maps an AVD name to the
+  running serial (A29), exact names before substrings, and lists the
+  candidates when a substring is ambiguous.
+- Adb versions: this Mac runs a Homebrew adb 35 server; the SDK's adb 34
+  client works with it (same protocol 41), so no restart war was seen.
+- Not done in P4: an APK install and launch on a real device (no test APK
+  on this Mac; `install`, `launch`, D26's `uninstall`, `clear_data` and
+  `force_stop` are in the backend, unit-tested on their outputs, and
+  `launch` and `force_stop` run in the device tests on Settings); the
+  running app (P2's hub is in, but registering `AndroidBackend` in
+  `shell/emulator_agent.rs` is not P4's file: see the Progress log).
+
+Open questions 15-21:
+
+- Q15, rotation: `settings put system accelerometer_rotation 0` and
+  `user_rotation N` still rotate on API 33 and 36 (`dumpsys window
+  displays` shows `mCurrentRotation=ROTATION_90` for 1); `cmd window
+  user-rotation` is not needed. `landscape_left` = 1 = `ROTATION_90`: the
+  device turned a quarter counterclockwise, top edge on the left, which is
+  `UIDeviceOrientationLandscapeLeft` (the device orientation simctl and
+  Indigo use, not `UIInterfaceOrientationLandscapeLeft`). Rotation only
+  shows when the foreground app allows it (the Pixel launcher does not).
+- Q16, scroll: Android's `AXIS_VSCROLL` has the sign of the host's
+  content-motion delta. A host delta of +200 px (content moves down,
+  showing what is above; GPUI's `ScrollWheelEvent` sign with natural
+  scrolling) sent as +10 notches scrolled a scrolled Settings list back to
+  its top; −200 px scrolled it down. So `vscroll = delta_y / 20` with no
+  sign change (`backend::scroll_notches`), split into messages of at most
+  ±16. The 20 px divisor itself was not tuned by hand; P5 judges the feel
+  in the tab.
+- Q17, size: VideoToolbox's buffers carry the cropped size. The 64x40
+  fixture (coded 64x48) decodes to 64x40 buffers with a clean aperture and
+  encoded size of 64x40 (unit test); on devices the buffers equal the
+  session packet's size (576x1280). No clean-aperture drawing needed.
+- Q18, GPU and boot: with `-no-window` the emulator picks host GPU
+  rendering by itself on Apple silicon (`gles_mode_selected:host`,
+  `vulkan_mode_selected:host`, gfxstream; Metal on M4 Pro); `-gpu host`
+  is not needed. `-no-boot-anim` saves nothing measurable: cold boots
+  (`-no-snapshot`) of `diavo_api36` took 19 s with it and 20 s without;
+  snapshot boots skip the animation anyway. Keep the flag; it is free.
+- Q19, no scrcpy: fail, with no `adb shell input` fallback. If the server
+  cannot start there is no screen either, the fallback types ASCII only,
+  swipes straight and needs `wm size` and orientation guessing (Q20). The
+  error is `emulator_helper_failed` with the server's last output lines
+  (and F9's one retry after 1 s); a tool on a device without a stream
+  starts one first (H5).
+- Q20, `dumpsys input`: not reliable. API 33 and 36 print no
+  `SurfaceOrientation:` line at all (only `Viewport ... orientation=0`
+  lines that do not follow the display); `dumpsys window displays`
+  (`mCurrentRotation`) or the hierarchy's `rotation` attribute do. Moot
+  after Q19.
+- Q21, Android Studio's Running Devices: not checked by hand (Android
+  Studio was not running). By design they do not conflict: Running Devices
+  uses the emulator's own gRPC screen stream (or, for physical devices, its
+  own screen-sharing agent), while SOCode uses a scrcpy server with a
+  per-session socket name and jar path (H3) and removes only its own
+  forward (H4); both may inject input at once, and SOCode's `SET_CLIPBOARD`
+  paste overwrites the device clipboard either sees. Studio's own scrcpy
+  is not involved.
+
 ### Licenses to carry
 
 - serve-sim 0.1.47: Apache-2.0, "Copyright 2026 Evan Bacon" (upstream
@@ -2984,24 +3093,7 @@ backend)"):
 14. Should in-simulator binaries (L1, L5, L6) be allowed as prebuilt pinned
     assets like the scrcpy jar? Decision 1 forbids building them.
 
-Android (on the local API 33 and API 36 AVDs):
-
-15. Does `settings put system user_rotation` still rotate on API 35/36, or
-    is `cmd window user-rotation lock N` needed? Do landscape_left/right
-    match the iOS meaning?
-16. Scroll sign and scale: macOS natural-scroll delta against
-    `AXIS_VSCROLL`, and the 20 px per notch divisor.
-17. Do VideoToolbox output buffers carry the cropped size (1080) or the coded
-    size (1088)? If coded, draw the clean aperture.
-18. With `-no-window` on Apple silicon, does the emulator use host GPU
-    rendering, or is `-gpu host` needed? Boot time with and without
-    `-no-boot-anim`?
-19. When scrcpy-server cannot start (a locked-down OEM device), offer the
-    adb input fallback or fail with `emulator_unsupported`?
-20. Is `dumpsys input` → `SurfaceOrientation:` reliable for the adb fallback
-    on API 33 and 36?
-21. Android Studio's "Running Devices" mirroring next to our session on the
-    same emulator: any conflict?
+Android: P4 answered 15 to 21 in "P4 findings (Android backend)".
 
 Shared:
 
@@ -3155,3 +3247,59 @@ Shared:
   provokable), a real Device Hub takeover, `SOCode.app` from
   `scripts/build.sh` (the app did not build while P5's files were in
   flight). Open questions 9, 11, 12 and 13 answered; 10 and 14 left.
+- 2026-12-19: P4 done (Android backend). `AndroidBackend`
+  (`crates/socode-emulator/src/android/backend.rs`) implements
+  `EmulatorBackend` with adb, the SDK's `emulator` and the embedded
+  scrcpy-server v5.1 (`assets/scrcpy/`, SHA-256 checked at start and in a
+  test, cached under `<data dir>/scrcpy/`); `src/video/` decodes H.264 with
+  VideoToolbox into IOSurface-backed '420f' buffers on a decode thread
+  that the socket reader feeds through a queue it never waits on (H7).
+  `AndroidConfig { env: AndroidEnv, data_dir }` is what the app passes:
+  `AndroidEnv { settings_sdk, vars (ANDROID_*), search_path, home }`; the
+  login-shell filter in `socode-core/src/scm/shell.rs` now keeps the five
+  `ANDROID_*` variables, but `scm::shell` has no getter for them yet (P6
+  adds one when it registers the backend). Launch records of emulators
+  SOCode started live in `<data dir>/emulator/android/<avd>.json` (A8;
+  `orphaned_launches()`). No frozen contract changed. Android extras beyond
+  the contract, as inherent methods: `tap_hold` (D24), `gesture_timed`
+  (D4 `duration_ms`), `scroll` (C3), `type_text_method` (D5's "method"),
+  `panel` (D25), `request_clipboard` plus
+  `ScrcpySession::on_device_clipboard` (C14), `force_stop`, `clear_data`,
+  `uninstall`, `list_packages` (D26), `user_rotation`,
+  `accessibility_tree` (node count, truncation and screen size). Checked
+  on `Pixel_4_XL_API_33` and `diavo_api36`, both booted by name and shut
+  down by the tests (details and open questions 15-21 in "P4 findings").
+  Tests: 60 unit tests in `android::` and `video::`, 7 ignored device tests
+  in `android::device_tests`, run one at a time (`-j 1`; each boots its
+  AVD) and green; split per area to stay under nextest's 120 s limit.
+  For P5 and P6:
+  - Frame source: every decoded frame is a new `CVPixelBuffer`
+    (`buffer_generation` grows with each one), 576x1280 for a 1080x2400
+    phone (long side 1280), upright, '420f', IOSurface-backed. The server
+    repeats the last frame after 100 ms without change, so static screens
+    still tick about ten times a second; a rotation flips the size. Stop,
+    a dead server or a desync mark it disconnected and keep the last frame.
+  - Input sink (`AndroidInputSink`, one worker thread per session, events
+    in order): `Touch` with one finger uses the generic finger (−2), two
+    fingers use ids 0 and 1, coordinates are 0..1 of the video as shown;
+    `Key` frames are US HID usages, printable ones type their character on
+    key down (Shift tracked from usages 225/229), named ones (Enter 40,
+    Backspace 42, Tab 43, arrows, Home/End, PageUp/Down, Delete 76) send
+    keycode down/up with Shift's meta state; `Text` types ASCII and pastes
+    anything else; `Paste` uses `SET_CLIPBOARD` with paste (it replaces the
+    device clipboard) and falls back to chunked text without an ack;
+    `Button` maps to keycodes (Back uses `BACK_OR_SCREEN_ON`; side button,
+    Siri and swipe home are unsupported); `ReleaseAll` lifts every finger
+    and key. Failures are logged (with `SOCODE_EMULATOR_PROBE=1`), not
+    returned.
+  - Scroll sign: there is no `InputEvent::Scroll` in the frozen contract.
+    Call `AndroidBackend::scroll(device, x, y, delta_x, delta_y)` with
+    GPUI's pixel deltas unchanged (content-motion sign: positive `y` shows
+    what is above); or add an additive `InputEvent::Scroll` and forward it.
+    Touch drags work too, so the drag-emulation wheel of C3 is a fallback.
+  - P6 registers the backend next to the iOS one in
+    `shell/emulator_agent.rs`: `AndroidBackend::new(AndroidConfig { env,
+    data_dir: Some(<app data dir>) })` with the login shell's `ANDROID_*`
+    values and the `android_sdk_path` preference, and `set_config` when
+    Settings change. The running-app check (an agent attaches the API 36
+    AVD, taps through Settings, takes a screenshot) is still open.
