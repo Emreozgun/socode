@@ -47,6 +47,7 @@ mod editor_syntax;
 mod everywhere;
 mod explorer;
 mod favicons;
+mod feature_tour;
 mod file_editor;
 mod file_history;
 mod file_icons;

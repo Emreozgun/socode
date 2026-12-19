@@ -111,7 +111,7 @@ mod title_tabs;
 mod usage_counts;
 mod view_panes;
 mod whats_new;
-pub(crate) use whats_new::WhatsNew;
+pub(crate) use whats_new::{FeatureTour, WhatsNew};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod window_chrome;
 mod worktree_create;
@@ -881,6 +881,9 @@ pub(crate) struct Shell {
     search_panes: HashMap<i64, search::Open>,
     /// The What's New tab's page, made when it is first drawn.
     whats_new_page: Option<whats_new::Page>,
+    /// The open feature tour, and whether its images are being fetched.
+    feature_tour: Option<whats_new::OpenTour>,
+    feature_tour_loading: bool,
     saved_search: Option<(String, socode_core::search::Scope)>,
     order: Vec<i64>,
     pub(crate) workspace: Workspace,
@@ -1309,6 +1312,8 @@ impl Shell {
             app_search: None,
             search_panes: HashMap::new(),
             whats_new_page: None,
+            feature_tour: None,
+            feature_tour_loading: false,
             saved_search: None,
             order: Vec::new(),
             workspace,
@@ -8707,6 +8712,9 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|this, _: &WhatsNew, window, cx| this.open_whats_new(window, cx)),
             )
+            .on_action(
+                cx.listener(|this, _: &FeatureTour, window, cx| this.open_feature_tour(window, cx)),
+            )
             .on_action(|_: &About, window, cx| {
                 let detail = format!("Version {}", crate::version());
                 drop(window.prompt(
@@ -9118,6 +9126,7 @@ impl Render for Shell {
             .children(self.database_ask_modal(window, cx))
             .children(self.worktree_modals(window, cx))
             .children(self.clone_modal(window, cx))
+            .children(self.feature_tour_modal(window, cx))
             .children(self.start_card_modal(window, cx))
             .children(self.send_kanban_overlay(cx))
             .children(self.folder_picker_popover(window, cx))
