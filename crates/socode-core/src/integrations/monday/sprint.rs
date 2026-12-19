@@ -536,7 +536,12 @@ impl SprintTracker for Monday {
             } => {
                 let id = self.create_item(tasks_board, None, title, &serde_json::json!({}))?;
                 if let Some(sprint) = sprint {
-                    self.set_relation(tasks_board, &id, sprint_column, &[sprint.id.clone()])?;
+                    self.set_relation(
+                        tasks_board,
+                        &id,
+                        sprint_column,
+                        std::slice::from_ref(&sprint.id),
+                    )?;
                 }
                 Ok(id)
             }

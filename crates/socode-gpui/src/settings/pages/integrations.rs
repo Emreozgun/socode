@@ -422,9 +422,11 @@ impl SettingsView {
             return;
         }
         self.integrations.project = Some(self.selected_project.clone());
-        let config = (!self.selected_project.is_empty())
-            .then(|| ProjectIntegrations::load(Path::new(&self.selected_project)))
-            .unwrap_or_default();
+        let config = if self.selected_project.is_empty() {
+            ProjectIntegrations::default()
+        } else {
+            ProjectIntegrations::load(Path::new(&self.selected_project))
+        };
         // The project's tracker, else the first one connected.
         let provider = config.provider().unwrap_or_else(|| {
             (Provider::ALL.into_iter())

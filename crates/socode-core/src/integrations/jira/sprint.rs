@@ -77,9 +77,15 @@ impl Jira {
                 page * 50
             ))?;
             let values = list(answer.get("values"));
-            sprints.extend(values.iter().cloned().filter(|s| {
-                text(s, "state") != "closed" || day(s, "endDate").is_none_or(|end| end >= since)
-            }));
+            sprints.extend(
+                values
+                    .iter()
+                    .filter(|s| {
+                        text(s, "state") != "closed"
+                            || day(s, "endDate").is_none_or(|end| end >= since)
+                    })
+                    .cloned(),
+            );
             if answer.get("isLast").and_then(Value::as_bool) != Some(false) || values.is_empty() {
                 break;
             }

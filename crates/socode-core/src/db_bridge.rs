@@ -393,7 +393,9 @@ fn connect_allowed(source_id: &str) -> bool {
 /// One connect question per source at a time, holding when the user last
 /// refused; the calls that waited share the answer.
 fn ask_gate(source_id: &str) -> Arc<Mutex<Option<Instant>>> {
-    static GATES: OnceLock<Mutex<HashMap<String, Arc<Mutex<Option<Instant>>>>>> = OnceLock::new();
+    /// Each source's gate: when the user last refused, if they did.
+    type Gates = Mutex<HashMap<String, Arc<Mutex<Option<Instant>>>>>;
+    static GATES: OnceLock<Gates> = OnceLock::new();
     GATES
         .get_or_init(Default::default)
         .lock()

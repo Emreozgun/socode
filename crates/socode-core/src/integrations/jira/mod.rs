@@ -784,11 +784,14 @@ pub(crate) mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
 
+    /// A sent request: method, path and body.
+    type Sent = (String, String, Option<Value>);
+
     /// Answers requests by path prefix and keeps what was sent.
     #[derive(Clone, Default)]
     pub(crate) struct Script {
         pub answers: Arc<Mutex<Vec<(String, u16, Value)>>>,
-        pub sent: Arc<Mutex<Vec<(String, String, Option<Value>)>>>,
+        pub sent: Arc<Mutex<Vec<Sent>>>,
     }
 
     impl Script {
