@@ -234,6 +234,9 @@ impl Driver {
             let device = device.to_string_lossy().into_owned();
             return self.run_real(cx, &device).await;
         }
+        if std::env::var_os("SOCODE_EMULATOR_SELFTEST_PICKER").is_some() {
+            return self.run_picker(cx).await;
+        }
         self.pause(cx, 1500).await;
         let _ = cx.update(|window, cx| {
             cx.activate(true);
@@ -670,6 +673,98 @@ impl Driver {
         );
         self.feature_off(cx, live["session"]["state"] == "live")
             .await;
+    }
+
+    /// B12: pictures of the device picker (best with
+    /// `SOCODE_EMULATOR_FAKE=mix`): on first use, over a live screen, moved
+    /// with the arrow keys, searching, and with nothing found.
+    async fn run_picker(&mut self, cx: &mut Cx) {
+        self.pause(cx, 1500).await;
+        let _ = cx.update(|window, cx| {
+            cx.activate(true);
+            window.activate_window();
+        });
+        self.shell(cx, |shell, _, cx| {
+            if shell.onboarding.take().is_some() {
+                shell.workspace.preferences.onboarded = true;
+            }
+            if shell.terminal_owner().is_none() && shell.project_session_for_terminal().is_none() {
+                shell.new_chat(cx);
+            }
+            cx.notify();
+        });
+        self.pause(cx, 1500).await;
+        self.keys(cx, "cmd-alt-shift-e").await;
+        let probe = self
+            .until(cx, 8000, |p| {
+                p["picker"] == true && p["devices"].as_u64() > Some(0)
+            })
+            .await;
+        self.record(
+            "the picker opens on first use",
+            probe["picker"] == true,
+            probe,
+        );
+        self.picker_shot(cx, "picker-01-first-use").await;
+
+        if let Some((_, view)) = self.pane(cx) {
+            let _ = cx
+                .update(|_, cx| view.update(cx, |view, cx| view.pick_device(FAKE_IPHONE_UDID, cx)));
+        }
+        let live = self
+            .until(cx, 15000, |p| p["session"]["state"] == "live")
+            .await;
+        self.record(
+            "the iPhone goes live",
+            live["session"]["state"] == "live",
+            live,
+        );
+        self.pause(cx, 800).await;
+        if let Some((_, view)) = self.pane(cx) {
+            let _ = cx.update(|window, cx| {
+                view.update(cx, |view, cx| view.open_device_picker(window, cx))
+            });
+        }
+        self.until(cx, 4000, |p| p["picker"] == true).await;
+        self.picker_shot(cx, "picker-02-over-live").await;
+
+        self.keys(cx, "down down down").await;
+        self.picker_shot(cx, "picker-03-keyboard").await;
+
+        self.keys(cx, "t a b l e t").await;
+        self.picker_shot(cx, "picker-04-search-tablet").await;
+
+        self.keys(
+            cx,
+            "backspace backspace backspace backspace backspace backspace",
+        )
+        .await;
+        self.keys(cx, "u n a u t h").await;
+        self.picker_shot(cx, "picker-05-search-unavailable").await;
+
+        self.keys(cx, "cmd-a backspace z z z").await;
+        self.picker_shot(cx, "picker-06-no-match").await;
+
+        self.keys(cx, "escape").await;
+        let closed = self.until(cx, 2000, |p| p["picker"] == false).await;
+        self.record(
+            "Escape closes the picker",
+            closed["picker"] == false,
+            json!({}),
+        );
+    }
+
+    /// A picture with what the picker lists and highlights.
+    async fn picker_shot(&mut self, cx: &mut Cx, name: &str) {
+        self.pause(cx, 300).await;
+        let listed = match self.pane(cx) {
+            Some((_, view)) => cx
+                .update(|_, cx| view.read(cx).picker_probe(cx))
+                .unwrap_or(Value::Null),
+            None => Value::Null,
+        };
+        self.record(&format!("picker {name}"), true, listed);
+        self.shot(cx, name, None).await;
     }
 
     /// F3: turning the feature off closes every emulator tab, stops the

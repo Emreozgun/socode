@@ -72,6 +72,9 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", NoAction, capturing),
         KeyBinding::new("space", NoAction, capturing),
         KeyBinding::new(&format!("{modifier}-v"), EmulatorPaste, Some(KEY_CONTEXT)),
+        // The device picker's search field: Escape closes the picker before
+        // the workspace's Escape sees it.
+        KeyBinding::new("escape", crate::popover::Cancel, Some("EmulatorPicker")),
     ]);
 }
 
@@ -400,6 +403,14 @@ impl EmulatorView {
     #[cfg(feature = "selftest")]
     pub(crate) fn recheck_device_hub(&mut self, cx: &mut Context<Self>) {
         self.check_device_hub(true, cx);
+    }
+
+    /// For the self-test: open the device picker as the toolbar does.
+    #[cfg(feature = "selftest")]
+    pub(crate) fn open_device_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picker.is_none() {
+            self.open_picker_in(window, cx);
+        }
     }
 
     /// For the self-test: pick a device as the picker's row does.

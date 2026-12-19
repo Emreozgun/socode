@@ -147,6 +147,114 @@ impl FakeBackend {
         )
     }
 
+    /// A realistic iOS list for looking at the picker: iPhones (one used
+    /// lately), two iPads and an iPhone whose runtime is gone. The fake
+    /// iPhone and iPad keep their UDIDs.
+    pub fn ios_mix() -> Self {
+        let sim = |id: &str, name: &str| {
+            let mut d = device(
+                Platform::Ios,
+                id,
+                name,
+                DeviceKind::Simulator,
+                DeviceState::Shutdown,
+            );
+            d.os_version = Some("iOS 26.0 (23A343)".to_string());
+            d
+        };
+        let mut used = sim("FA4E0000-0000-4000-8000-000000000003", "iPhone 16e");
+        used.last_used_at = Some("2026-12-18T09:30:00Z".to_string());
+        let mut gone = sim("FA4E0000-0000-4000-8000-000000000007", "iPhone 15");
+        gone.state = DeviceState::Unavailable;
+        gone.os_version = Some("iOS 18.0 (22A3354)".to_string());
+        gone.unavailable_reason = Some(
+            "iOS 18.0 is not available; reinstall it in Xcode Settings > Components.".to_string(),
+        );
+        FakeBackend::with_devices(
+            Platform::Ios,
+            vec![
+                sim(FAKE_IPHONE_UDID, "iPhone 17 Pro"),
+                sim("FA4E0000-0000-4000-8000-000000000004", "iPhone 17 Pro Max"),
+                used,
+                sim("FA4E0000-0000-4000-8000-000000000005", "iPhone Air"),
+                sim(FAKE_IPAD_UDID, "iPad Air 13-inch (M3)"),
+                sim(
+                    "FA4E0000-0000-4000-8000-000000000006",
+                    "iPad Pro 11-inch (M5)",
+                ),
+                gone,
+            ],
+        )
+    }
+
+    /// A realistic Android list for looking at the picker: phone and tablet
+    /// AVDs, a running emulator, a phone over USB and one that has not
+    /// allowed USB debugging. The fake AVD keeps its id.
+    pub fn android_mix() -> Self {
+        let android = |id: &str, name: &str, kind, state, os: Option<&str>, api| {
+            let mut d = device(Platform::Android, id, name, kind, state);
+            d.os_version = os.map(str::to_string);
+            d.api_level = api;
+            d
+        };
+        let mut unauthorized = android(
+            "9A281FFAZ004NK",
+            "9A281FFAZ004NK",
+            DeviceKind::Physical,
+            DeviceState::Unavailable,
+            None,
+            None,
+        );
+        unauthorized.unavailable_reason =
+            Some("Unauthorized: allow USB debugging on the device, then try again.".to_string());
+        FakeBackend::with_devices(
+            Platform::Android,
+            vec![
+                android(
+                    &DeviceId::avd(FAKE_AVD_NAME).0,
+                    "Pixel 9 Pro",
+                    DeviceKind::Avd,
+                    DeviceState::Shutdown,
+                    None,
+                    Some(36),
+                ),
+                android(
+                    "avd:Medium_Phone_API_35",
+                    "Medium Phone API 35",
+                    DeviceKind::Avd,
+                    DeviceState::Shutdown,
+                    None,
+                    Some(35),
+                ),
+                android(
+                    "avd:Pixel_Tablet_API_36",
+                    "Pixel Tablet",
+                    DeviceKind::Avd,
+                    DeviceState::Shutdown,
+                    None,
+                    Some(36),
+                ),
+                android(
+                    "emulator-5556",
+                    "Pixel_8_API_34",
+                    DeviceKind::Emulator,
+                    DeviceState::Booted,
+                    Some("14"),
+                    Some(34),
+                ),
+                android(
+                    "R5CX21ABCDE",
+                    "Galaxy S24",
+                    DeviceKind::Physical,
+                    DeviceState::Booted,
+                    Some("15"),
+                    Some(35),
+                ),
+                unauthorized,
+            ],
+        )
+    }
+
     pub fn with_devices(platform: Platform, devices: Vec<Device>) -> Self {
         FakeBackend {
             platform,

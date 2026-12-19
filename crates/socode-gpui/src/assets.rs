@@ -8,6 +8,11 @@ impl AssetSource for Assets {
    "login-01"=>include_bytes!("../assets/hugeicons/login-01.svg"),
    "logout-01"=>include_bytes!("../assets/hugeicons/logout-01.svg"),
    "smart-phone"=>include_bytes!("../assets/hugeicons/smart-phone.svg"),
+   // The emulator picker's tablet row and platform headers, drawn for SOCode
+   // in the hugeicons stroke style (no Apple or Android marks).
+   "device-tablet"=>include_bytes!("../assets/device-tablet.svg"),
+   "platform-ios"=>include_bytes!("../assets/platform-ios.svg"),
+   "platform-android"=>include_bytes!("../assets/platform-android.svg"),
    "home-01"=>include_bytes!("../assets/hugeicons/home-01.svg"),
    "power-service"=>include_bytes!("../assets/hugeicons/power-service.svg"),
    "rotate-clockwise"=>include_bytes!("../assets/hugeicons/rotate-clockwise.svg"),

@@ -269,7 +269,8 @@ Defined in the T1 findings below; listed here so the IDs stay unique.
 - B9. Park the stream while the tab is not drawn.
 - B10. Stream health: first-frame timeout, resync, disconnected state.
 - B11. The tab label follows state.
-- B12. Device picker details (groups, search, descriptions).
+- B12. Device picker details (groups, search, descriptions); redesigned
+  2026-12-19 (Progress log): platform and form-factor groups, Recent.
 - B13. An attach finishing after its pane closed detaches at once.
 - B14. Shortcut Cmd-Alt-Shift-E for New Mobile Emulator.
 - B15. Placement: by default the emulator opens as a pane beside the
@@ -3655,3 +3656,34 @@ Questions 24 to 26 are answered in "P5 findings" (UI section).
   P6), then shuts down. Seen on the way, not fixed: after an iOS-to-Android
   switch the old simulator's helper restarts once and logs
   `device_not_booted`.
+- 2026-12-19, B12 updated (user feedback: the picker was small, flat and
+  see-through over the live screen): the device picker is a 380 px opaque
+  popover (new `Popover::opaque`, the theme's floating fill, so the device
+  screen no longer bleeds through), at most 560 px tall with a scrolling
+  list. A search field on top filters across every group (name, id, OS,
+  platform, "iphone"/"ipad"/"phone"/"tablet"/"physical", state, the
+  unavailable reason) and says "No matching devices". When not searching
+  and more than five devices are available, "Recent" repeats up to three
+  (current, then running/booting, then by `last_used_at`). Then iOS and
+  Android sections (header icon, name, count of available devices) with
+  sub-groups iPhone / iPad and Phones / Tablets / Physical devices (adb
+  devices that are not emulators); form factor by name (B2 rules via
+  `frame::frame_kind`; the contract's `Device` has no productFamily).
+  Running or booting first, then by name. Unavailable devices fold into an
+  "Unavailable (N)" row per platform (opened by a search), disabled, with
+  the reason as the second line and tooltip. Rows are 46 px: phone or
+  tablet glyph, name, "iOS 26.0" / "Android 15 · API 35" (build in the
+  tooltip, `copy::os_and_build`), a green "Running" or amber "Starting" dot
+  on the right and a check on the current device wherever it appears. A
+  platform without devices shows one line pointing to Settings → Mobile
+  Emulator (`copy::platform_note`). Up/Down move a highlight over enabled
+  rows only, Enter picks, Escape closes (bound to `popover::Cancel` in the
+  `EmulatorPicker` context, since the workspace's Escape binding wins over
+  key listeners). Logic in `picker_model`, `step_highlight` and
+  `highlighted` (GPUI-free, tested). New glyphs drawn for SOCode in the
+  hugeicons stroke style: `device-tablet`, `platform-ios`,
+  `platform-android` (no Apple or Android marks). `SOCODE_EMULATOR_FAKE=mix`
+  lists a realistic set (`FakeBackend::ios_mix`/`android_mix`), and
+  `SOCODE_EMULATOR_SELFTEST_PICKER=1` runs only the picker pictures
+  (first use, over a live screen, arrows, "tablet", "unauth", no match,
+  Escape).

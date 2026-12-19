@@ -16,7 +16,9 @@ use std::sync::Arc;
 
 /// Set to `1` to run the emulator with fake devices (an iPhone, an iPad and
 /// an Android virtual device that draw a test pattern), for working on the
-/// tab and the tools without Xcode or the Android SDK.
+/// tab and the tools without Xcode or the Android SDK; `mix` lists a
+/// realistic set of phones, tablets, a USB phone and unavailable devices
+/// (for looking at the picker).
 const ENV_FAKE: &str = "SOCODE_EMULATOR_FAKE";
 
 /// The app's emulator hub.
@@ -28,13 +30,16 @@ impl Global for EmulatorHubHandle {}
 /// macOS. `SOCODE_EMULATOR_FAKE=1` replaces them with fake devices.
 fn backends() -> Vec<Arc<dyn EmulatorBackend>> {
     let mut backends: Vec<Arc<dyn EmulatorBackend>> = Vec::new();
-    if std::env::var(ENV_FAKE).as_deref() == Ok("1") {
+    let fake = std::env::var(ENV_FAKE).unwrap_or_default();
+    if fake == "1" || fake == "mix" {
         use socode_emulator::hub_api::fake::FakeBackend;
         let fakes = FAKES.get_or_init(|| {
-            vec![
-                Arc::new(FakeBackend::ios().animate(15)),
-                Arc::new(FakeBackend::android().animate(15)),
-            ]
+            let (ios, android) = if fake == "mix" {
+                (FakeBackend::ios_mix(), FakeBackend::android_mix())
+            } else {
+                (FakeBackend::ios(), FakeBackend::android())
+            };
+            vec![Arc::new(ios.animate(15)), Arc::new(android.animate(15))]
         });
         backends.extend(fakes.iter().map(|f| f.clone() as Arc<dyn EmulatorBackend>));
         return backends;

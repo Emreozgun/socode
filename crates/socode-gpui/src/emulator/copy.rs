@@ -2,7 +2,7 @@
 //! SOCode's names, kept in one place so the view and its tests agree.
 
 use socode_emulator::contract::{Device, DeviceState, Platform};
-use socode_emulator::hub_api::{SelectionRequired, SessionState, SessionView};
+use socode_emulator::hub_api::{PlatformSetup, SelectionRequired, SessionState, SessionView};
 use socode_emulator::{EmulatorError, ErrorCode};
 
 pub(crate) const TITLE: &str = "Mobile Emulator";
@@ -28,7 +28,10 @@ pub(crate) const CHOOSE: &str = "Choose emulator";
 pub(crate) const SEARCH: &str = "Search devices\u{2026}";
 pub(crate) const NO_MATCH: &str = "No matching devices";
 pub(crate) const RUNTIME_UNAVAILABLE: &str = "Runtime unavailable";
-pub(crate) const USED_DEVICES: &str = "Used devices";
+pub(crate) const RECENT: &str = "Recent";
+pub(crate) const UNAVAILABLE: &str = "Unavailable";
+pub(crate) const LOOKING: &str = "Looking for devices\u{2026}";
+pub(crate) const CURRENT_DEVICE: &str = "Current device";
 
 pub(crate) const LIST_FAILED: &str = "Could not list emulator devices.";
 pub(crate) const START_FAILED: &str = "Could not start the emulator. Make sure Xcode (iOS) or Android Studio (Android) is set up, then try another device.";
@@ -101,6 +104,50 @@ pub(crate) fn description(device: &Device) -> String {
     }
 }
 
+/// The picker's second line and the build for its tooltip: "iOS 27.0" and
+/// "24A434" from simctl's "iOS 27.0 (24A434)".
+pub(crate) fn os_and_build(device: &Device) -> (String, Option<String>) {
+    let full = description(device);
+    if device.platform == Platform::Ios
+        && let Some(open) = full.rfind(" (")
+        && full.ends_with(')')
+    {
+        let build = full[open + 2..full.len() - 1].trim();
+        if !build.is_empty() && !build.contains(' ') {
+            return (full[..open].to_string(), Some(build.to_string()));
+        }
+    }
+    (full, None)
+}
+
+/// The muted line under a platform's header when it lists no device: what
+/// is missing, pointing to the settings page (A12), or where devices come
+/// from.
+pub(crate) fn platform_note(platform: Platform, setup: Option<&PlatformSetup>) -> String {
+    use socode_emulator::contract::SetupProblemKind as Kind;
+    const SETTINGS: &str = "See Settings \u{2192} Mobile Emulator.";
+    if let Some(problem) = setup.and_then(|s| s.problem.as_ref()) {
+        let what = match problem.kind {
+            Kind::IosRuntime => "No iOS runtime installed.",
+            Kind::Xcode => "Xcode is not installed.",
+            Kind::AndroidSdk => "No Android SDK found.",
+            Kind::Adb => "The Android SDK has no adb.",
+            _ => match platform {
+                Platform::Ios => "The iOS Simulator is not set up.",
+                Platform::Android => "Android is not set up.",
+            },
+        };
+        return format!("{what} {SETTINGS}");
+    }
+    if setup.is_some_and(|s| s.list_error.is_some()) {
+        return format!("Could not list {} devices.", platform.label());
+    }
+    match platform {
+        Platform::Ios => "No iOS simulators. Add one in Xcode.".into(),
+        Platform::Android => "No Android devices. Add a virtual device in Android Studio.".into(),
+    }
+}
+
 /// The toolbar's state next to the device name.
 pub(crate) fn status(session: Option<&SessionView>, busy: bool) -> &'static str {
     if busy {
@@ -164,6 +211,38 @@ mod tests {
             description(&device(Platform::Android, None, None)),
             "Android"
         );
+    }
+
+    #[test]
+    fn the_build_leaves_the_line_for_the_tooltip() {
+        assert_eq!(
+            os_and_build(&device(Platform::Ios, Some("iOS 27.0 (24A434)"), None)),
+            ("iOS 27.0".to_string(), Some("24A434".to_string()))
+        );
+        assert_eq!(
+            os_and_build(&device(Platform::Ios, Some("iOS 27.0"), None)),
+            ("iOS 27.0".to_string(), None)
+        );
+        assert_eq!(
+            os_and_build(&device(Platform::Android, Some("16"), Some(36))),
+            ("Android 16 \u{b7} API 36".to_string(), None)
+        );
+    }
+
+    #[test]
+    fn platform_notes_point_to_the_settings() {
+        use socode_emulator::contract::{SetupProblem, SetupProblemKind};
+        let setup = PlatformSetup {
+            platform: Platform::Android,
+            ok: false,
+            problem: Some(SetupProblem::new(SetupProblemKind::AndroidSdk, "x")),
+            list_error: None,
+        };
+        assert_eq!(
+            platform_note(Platform::Android, Some(&setup)),
+            "No Android SDK found. See Settings \u{2192} Mobile Emulator."
+        );
+        assert!(platform_note(Platform::Ios, None).contains("Xcode"));
     }
 
     #[test]
