@@ -236,7 +236,7 @@ fn ios_agent_end_to_end() {
     assert!(!is_booted_in_simctl(&sim_a()));
 }
 
-/// P4's open item: an agent attaches the AVD, taps through Settings, takes
+/// P4's open item: an agent attaches the AVD, taps through Settings (Apps), takes
 /// a screenshot; plus the platform actions and an APK when one is given.
 #[test]
 #[ignore = "needs the Android SDK and the AVD named by SOCODE_TEST_AVD (Pixel_4_XL_API_33)"]
@@ -245,14 +245,18 @@ fn android_agent_end_to_end() {
     let agent = Agent::new(&hub, 2);
     let attached = agent.ok(EMULATOR_ATTACH, json!({"device": avd()}));
     assert_eq!(attached["platform"], "android");
+    // From its top, not where an earlier run left it.
+    agent.ok(
+        EMULATOR_APP,
+        json!({"op": "terminate", "app": "com.android.settings"}),
+    );
     agent.ok(EMULATOR_LAUNCH, json!({"app": "com.android.settings"}));
-    let display = agent
-        .wait_label("Display", Duration::from_secs(30))
-        .expect("Settings shows Display");
-    agent.ok(EMULATOR_TAP, json!({"x": display.0, "y": display.1}));
+    let apps = agent
+        .wait_label("Apps", Duration::from_secs(30))
+        .expect("Settings shows Apps");
+    agent.ok(EMULATOR_TAP, json!({"x": apps.0, "y": apps.1}));
     assert!(agent
-        .wait_label("Brightness level", Duration::from_secs(15))
-        .or_else(|| agent.wait_label("Dark theme", Duration::from_secs(5)))
+        .wait_label("Default apps", Duration::from_secs(15))
         .is_some());
     let shot = agent.call(EMULATOR_SCREENSHOT, json!({"max_size": 640}));
     assert!(!shot.is_error && shot.content.len() == 2);
