@@ -518,15 +518,19 @@ fn simulated_device_hub_takeover_is_blocked_and_repaired() {
         pid,
         "a fresh helper"
     );
+    // Neither the old helper's end nor the repair leaves the stream
+    // marked disconnected (the next tick clears a stale mark).
+    std::thread::sleep(Duration::from_secs(2));
+    let frames = backend.frame_source(&device).unwrap();
+    frames.wait_newer(frames.generation(), Duration::from_secs(2));
+    assert!(!backend.frame_source(&device).unwrap().is_disconnected());
     eprintln!("device hub: repaired");
     // Input works again once SpringBoard is back after backboardd.
-    let general = (0..30).find_map(|_| {
+    // SpringBoard comes back a few seconds after backboardd.
+    std::thread::sleep(Duration::from_secs(3));
+    let general = (0..2).find_map(|_| {
         let _ = backend.launch(&device, "com.apple.Preferences", None, &[]);
-        let found = wait_for_label(&backend, &device, "General", Duration::from_secs(2));
-        found.or_else(|| {
-            std::thread::sleep(Duration::from_secs(1));
-            None
-        })
+        wait_for_label(&backend, &device, "General", Duration::from_secs(20))
     });
     let general = general.expect("Settings after the repair");
     let (x, y) = center(&general);

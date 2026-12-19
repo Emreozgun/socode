@@ -289,6 +289,14 @@ impl HelperProcess {
         let _ = self.child.lock().unwrap_or_else(|e| e.into_inner()).kill();
     }
 
+    /// Another helper took over this one's frame source (a repair): its
+    /// end must not mark the stream disconnected.
+    pub fn retire(&self) {
+        if let Some(receiver) = &self.receiver {
+            receiver.retire();
+        }
+    }
+
     /// Stops the helper (A5): `shutdown_helper`, close stdin, SIGTERM after
     /// 2 s, SIGKILL after 5 s.
     pub fn shutdown(&self) {

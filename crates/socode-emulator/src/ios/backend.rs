@@ -933,6 +933,7 @@ impl IosBackend {
                 &mut *session.helper.lock().unwrap_or_else(|e| e.into_inner()),
                 fresh,
             );
+            old.retire();
             std::thread::spawn(move || old.shutdown());
         }
         Ok(())

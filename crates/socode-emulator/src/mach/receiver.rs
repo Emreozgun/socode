@@ -124,6 +124,12 @@ pub struct Receiver {
 }
 
 impl Receiver {
+    /// The helper is being replaced (a repair): its death no longer marks
+    /// the shared frame source disconnected.
+    pub fn retire(&self) {
+        self.shared.stopping.store(true, Ordering::Release);
+    }
+
     /// A restarted helper has a new pid.
     pub fn set_helper_pid(&self, pid: i32) {
         self.shared.helper_pid.store(pid, Ordering::Release);
@@ -251,7 +257,7 @@ fn receive_loop(port: mach_port_t, shared: &Shared, frames: &FrameSource) {
                     }
                     // A helper that was already replaced (a restart, a
                     // repair) dying says nothing about the stream.
-                    if current {
+                    if current && !shared.stopping.load(Ordering::Acquire) {
                         stats.dead.fetch_add(1, Ordering::AcqRel);
                         frames.set_disconnected(true);
                     }
@@ -300,6 +306,15 @@ fn receive_loop(port: mach_port_t, shared: &Shared, frames: &FrameSource) {
                     if tick > generation {
                         generation = tick;
                         stats.ticks.fetch_add(1, Ordering::AcqRel);
+                        // A tick from the live helper proves the stream is
+                        // up. After a repair (backboardd restarted, a fresh
+                        // helper, the old one stopped) a dead-name notice for
+                        // the fresh helper's port arrived while it kept
+                        // running and ticking (seen on Xcode 27.2; cause not
+                        // found), which left the tab "Disconnected".
+                        if frames.is_disconnected() {
+                            frames.set_disconnected(false);
+                        }
                         frames.bump();
                     }
                 }
