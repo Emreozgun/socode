@@ -1521,6 +1521,7 @@ mod tests {
             api_level: Some(36),
             runtime_id: None,
             last_used_at: None,
+            form_factor: Default::default(),
         };
         assert_eq!(
             serde_json::to_value(DeviceRow::new(&device, false, 1)).unwrap(),

@@ -190,6 +190,7 @@ mod tests {
             api_level: api,
             runtime_id: None,
             last_used_at: None,
+            form_factor: Default::default(),
         }
     }
 

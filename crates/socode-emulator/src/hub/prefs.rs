@@ -306,6 +306,7 @@ mod tests {
             api_level: None,
             runtime_id: None,
             last_used_at: None,
+            form_factor: Default::default(),
         }
     }
 

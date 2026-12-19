@@ -273,6 +273,7 @@ impl AndroidBackend {
                 .and_then(|v| v.trim().parse().ok()),
             runtime_id: None,
             last_used_at: None,
+            form_factor: Default::default(),
         };
         (row, facts.avd)
     }
@@ -318,6 +319,7 @@ impl AndroidBackend {
                 api_level: info.api_level,
                 runtime_id: None,
                 last_used_at: None,
+                form_factor: Default::default(),
             });
         }
         *self.known.lock().unwrap_or_else(|e| e.into_inner()) = rows.clone();

@@ -111,6 +111,28 @@ pub enum DeviceState {
     Unavailable,
 }
 
+/// Phone or tablet, from the device type (round 2, R1/R2): iOS from the
+/// device type's `productFamily`, Android from `ro.build.characteristics`
+/// or the AVD's config. `Unknown` makes the UI fall back to name rules.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FormFactor {
+    Phone,
+    Tablet,
+    #[default]
+    Unknown,
+}
+
+impl FormFactor {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            FormFactor::Phone => "phone",
+            FormFactor::Tablet => "tablet",
+            FormFactor::Unknown => "unknown",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Device {
     pub platform: Platform,
@@ -132,6 +154,10 @@ pub struct Device {
     /// RFC 3339.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_used_at: Option<String>,
+    /// Phone or tablet (added in round 2; `unknown` when the backend could
+    /// not tell).
+    #[serde(default)]
+    pub form_factor: FormFactor,
 }
 
 impl Device {

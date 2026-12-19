@@ -9,7 +9,9 @@
 //! session's device.
 
 use crate::command::{self, Output};
-use crate::contract::{Device, DeviceId, DeviceKind, DeviceState, PermissionOp, Platform};
+use crate::contract::{
+    Device, DeviceId, DeviceKind, DeviceState, FormFactor, PermissionOp, Platform,
+};
 use crate::error::{EmulatorError, ErrorCode};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -182,6 +184,31 @@ impl SimList {
             api_level: None,
             runtime_id: Some(key.to_string()),
             last_used_at: entry.last_used_at.clone(),
+            form_factor: self.form_factor(entry),
+        }
+    }
+
+    /// Phone or tablet from the device type's `productFamily`, else from its
+    /// identifier (`list -j devices` has no device types).
+    pub fn form_factor(&self, entry: &SimDeviceEntry) -> FormFactor {
+        let Some(identifier) = entry.device_type_identifier.as_deref() else {
+            return FormFactor::Unknown;
+        };
+        let family = self
+            .device_type(identifier)
+            .and_then(|t| t.product_family.as_deref());
+        match family {
+            Some(family) => form_factor_of_family(family),
+            None => {
+                let tail = identifier.rsplit('.').next().unwrap_or(identifier);
+                if tail.starts_with("iPad") {
+                    FormFactor::Tablet
+                } else if tail.starts_with("iPhone") {
+                    FormFactor::Phone
+                } else {
+                    FormFactor::Unknown
+                }
+            }
         }
     }
 
@@ -192,6 +219,15 @@ impl SimList {
                 .find(|d| d.udid.eq_ignore_ascii_case(udid))
                 .map(|d| (key.as_str(), d))
         })
+    }
+}
+
+/// A device type's `productFamily` ("iPhone", "iPad", "Apple TV", ...).
+pub fn form_factor_of_family(family: &str) -> FormFactor {
+    match family {
+        "iPhone" | "iPod" => FormFactor::Phone,
+        "iPad" => FormFactor::Tablet,
+        _ => FormFactor::Unknown,
     }
 }
 
@@ -741,6 +777,27 @@ mod tests {
             .device_type("com.apple.CoreSimulator.SimDeviceType.iPad-Air-11-inch-M4")
             .unwrap();
         assert_eq!(ipad.product_family.as_deref(), Some("iPad"));
+        assert_eq!(pro.form_factor, FormFactor::Phone);
+        let tablet = SimDeviceEntry {
+            device_type_identifier: Some(ipad.identifier.clone()),
+            ..SimDeviceEntry::default()
+        };
+        assert_eq!(list.form_factor(&tablet), FormFactor::Tablet);
+        // Without device types (`list -j devices`): from the identifier.
+        let bare = SimList::default();
+        assert_eq!(bare.form_factor(&tablet), FormFactor::Tablet);
+        let tv = SimDeviceEntry {
+            device_type_identifier: Some(
+                "com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K".into(),
+            ),
+            ..SimDeviceEntry::default()
+        };
+        assert_eq!(bare.form_factor(&tv), FormFactor::Unknown);
+        assert_eq!(
+            bare.form_factor(&SimDeviceEntry::default()),
+            FormFactor::Unknown
+        );
+        assert_eq!(form_factor_of_family("Apple Watch"), FormFactor::Unknown);
         let (key, entry) = list.entry("bbf5250e-58a3-4ab6-8ccc-38dce8318d05").unwrap();
         assert_eq!(entry.name, "iPhone 17e");
         assert!(is_ios_runtime(key));
@@ -831,6 +888,7 @@ mod tests {
                 api_level: None,
                 runtime_id: None,
                 last_used_at: None,
+                form_factor: FormFactor::Phone,
             })
             .collect()
     }

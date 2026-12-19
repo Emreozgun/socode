@@ -10,9 +10,9 @@
 
 use crate::contract::{
     Availability, AxNode, BootOutcome, Button, Capabilities, Device, DeviceAction, DeviceId,
-    DeviceKind, DeviceState, EmulatorBackend, FrameSource, Image, InputEvent, InputSink, LogEntry,
-    LogQuery, NormFrame, Orientation, PermissionOp, Platform, SessionInfo, StopScope, StreamKind,
-    TouchPoint,
+    DeviceKind, DeviceState, EmulatorBackend, FormFactor, FrameSource, Image, InputEvent,
+    InputSink, LogEntry, LogQuery, NormFrame, Orientation, PermissionOp, Platform, SessionInfo,
+    StopScope, StreamKind, TouchPoint,
 };
 use crate::error::{EmulatorError, ErrorCode};
 use std::collections::HashMap;
@@ -106,6 +106,13 @@ fn device(
         runtime_id: (platform == Platform::Ios)
             .then(|| "com.apple.CoreSimulator.SimRuntime.iOS-26-0".to_string()),
         last_used_at: None,
+        // As the iOS backend reads it from the device type; Android stays
+        // unknown, so the UI's name rules decide.
+        form_factor: match platform {
+            Platform::Ios if name.starts_with("iPad") => FormFactor::Tablet,
+            Platform::Ios => FormFactor::Phone,
+            Platform::Android => FormFactor::Unknown,
+        },
     }
 }
 

@@ -831,6 +831,7 @@ mod tests {
                 api_level: (platform == Platform::Android).then_some(36),
                 runtime_id: None,
                 last_used_at: None,
+                form_factor: Default::default(),
             },
             attached_here: false,
             attached_elsewhere: 0,
