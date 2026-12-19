@@ -1252,6 +1252,7 @@ impl Protocol {
                             started_at: crate::time::now_ms(),
                             tool_use_id: Some(id.into()),
                             parent: None,
+                            workflow: None,
                         });
                         events.push(Event::Background(self.acp.subagents.clone()));
                     }
