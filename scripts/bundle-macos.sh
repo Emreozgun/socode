@@ -39,6 +39,15 @@ for native_built in "$native_binary" "$native_helper" "$native_pty_exec"; do
     exit 1
   fi
 done
+# Runs the iOS Simulator's private APIs out of the app's process (decision 5
+# in task.md); the app finds it beside itself. Release builds must carry it;
+# a development build without it has no iOS emulator.
+native_sim_helper="$native_target/socode-sim-helper"
+if [ ! -f "$native_sim_helper" ] && [ "$native_profile" = release ]; then
+  echo "Missing native executable: $native_sim_helper" >&2
+  echo 'Build it with cargo first (-p socode-emulator --bin socode-sim-helper), or use scripts/build.sh.' >&2
+  exit 1
+fi
 
 mkdir -p "$native_bundle/Contents/MacOS" "$native_bundle/Contents/Resources"
 # Clear any custom Finder icon from a previous development build before signing;
@@ -51,6 +60,12 @@ mv -f "$native_bundle/Contents/MacOS/socode-gpui.next" "$native_bundle/Contents/
 # Starts terminal children without fork (crates/socode-core/src/process/pty.rs),
 # found beside the app.
 cp "$native_pty_exec" "$native_bundle/Contents/MacOS/socode-pty-exec"
+if [ -f "$native_sim_helper" ]; then
+  cp "$native_sim_helper" "$native_bundle/Contents/MacOS/socode-sim-helper"
+else
+  rm -f "$native_bundle/Contents/MacOS/socode-sim-helper"
+  echo "Note: $native_sim_helper is not built; this bundle has no iOS emulator." >&2
+fi
 # Development builds (any profile other than release) omit the production
 # Assets.car / CFBundleIconName and ship socode-dev.icns as the fallback icon;
 # the full PNG is applied as a custom Finder icon after signing.
@@ -296,6 +311,9 @@ fi
 
 # Nested code first: the app's signature seals it.
 native_sign "$native_bundle/Contents/MacOS/socode-pty-exec"
+if [ -f "$native_bundle/Contents/MacOS/socode-sim-helper" ]; then
+  native_sign "$native_bundle/Contents/MacOS/socode-sim-helper"
+fi
 native_sign "$native_bundle"
 if [ "$native_profile" != release ]; then
   # Apply the development PNG as a custom Finder icon after signing so macOS 26+

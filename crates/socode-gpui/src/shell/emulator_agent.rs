@@ -24,16 +24,19 @@ pub(crate) struct EmulatorHubHandle(pub(crate) Arc<EmulatorHub>);
 
 impl Global for EmulatorHubHandle {}
 
-/// The backends of this build. The iOS and Android backends join here
-/// once they land (P3, P4; wired by P6); until then only the fake ones
-/// exist, behind `SOCODE_EMULATOR_FAKE=1`.
+/// The backends of this build: the iOS Simulator (P3) on macOS; the
+/// Android backend joins here once wired (P6). `SOCODE_EMULATOR_FAKE=1`
+/// replaces them with fake devices.
 fn backends() -> Vec<Arc<dyn EmulatorBackend>> {
     let mut backends: Vec<Arc<dyn EmulatorBackend>> = Vec::new();
     if std::env::var(ENV_FAKE).as_deref() == Ok("1") {
         use socode_emulator::hub_api::fake::FakeBackend;
         backends.push(Arc::new(FakeBackend::ios().animate(15)));
         backends.push(Arc::new(FakeBackend::android().animate(15)));
+        return backends;
     }
+    #[cfg(target_os = "macos")]
+    backends.push(Arc::new(socode_emulator::ios::backend::IosBackend::default()));
     backends
 }
 
