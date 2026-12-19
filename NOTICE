@@ -123,6 +123,15 @@ and affiliates., licensed under the MIT License.
 Source: https://github.com/facebook/idb
 License text: docs/native/LICENSE-IDB-MIT
 
+The programs SOCode runs inside the iOS Simulator (crates/socode-sim-guest,
+embedded prebuilt from crates/socode-emulator/assets/sim-guest) port code from
+serve-sim 0.1.47 as well: the accessibility settings program from
+Sources/SimAXSettings, the iPhone Duo HID service from Sources/SimDuoHID, and
+the camera injector, whose Objective-C sources under
+crates/socode-sim-guest/camera are serve-sim's Sources/SimCameraInjector with
+SOCode's modifications marked in each file. Copyright 2026 Evan Bacon,
+licensed under Apache-2.0 (license text as above).
+
 The Android screen stream uses scrcpy-server 5.1 (prebuilt jar, unmodified),
 bundled as crates/socode-emulator/assets/scrcpy/scrcpy-server-v5.1, and SOCode
 implements the scrcpy client protocol after scrcpy's app/src sources.
