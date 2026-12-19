@@ -310,6 +310,13 @@ Defined in the T1 findings below; listed here so the IDs stay unique.
 - L6. (iOS) Simulator accessibility settings (reduce motion, VoiceOver,
   colour filters), which need an in-simulator binary.
 - L7. (Android) Audio forwarding and multiple displays.
+- L8. (iOS) A ring of helper-owned surfaces instead of drawing the
+  simulator's own surface in place, only if a person sees tearing (open
+  question 3, P6 findings).
+- L9. Pausing a device's stream while no tab draws it (B9 parks only the
+  repaints). Android could skip decoding, but an agent's screenshot then
+  waits for the next key frame; iOS draws in place and costs almost nothing
+  while still (P6 findings).
 
 ## Rules for agents working on this
 
@@ -3106,6 +3113,162 @@ Open questions 15-21:
   paste overwrites the device clipboard either sees. Studio's own scrcpy
   is not involved.
 
+#### P6 findings (integration)
+
+Observed by P6 (2026-12-19) on Xcode 27.2, iOS 27.0, macOS 27.2.1, the
+iPhone 17e and iPhone Air simulators and the AVDs `Pixel_4_XL_API_33` and
+`diavo_api36`, each booted by the run that used it and shut down after it
+(the user's own booted iPhone 17 was never touched).
+
+How it was checked. `screencapture` has no screen recording permission in
+this session, so nothing was judged by eye on screen. Two routes instead:
+
+- The tab's self-test with real devices: `SOCODE_EMULATOR_SELFTEST_DEVICE=<udid
+  or avd:name>` (`shell/emulator_selftest.rs`, `run_real`) drives the real
+  window through GPUI's own event path and checks what reached the device
+  through its accessibility tree, its frames and its own reports, and saves
+  pictures with `render_to_image` (which draws the live surface, so the
+  pictures show the device's real screen). Command as in "P5 findings", with
+  `SOCODE_EMULATOR_SELFTEST_DEVICE` instead of `SOCODE_EMULATOR_FAKE=1`.
+  iPhone 17e: 18 of 18 steps pass: connect (boot 3-4 s), a click on
+  Settings > General opens it, a trackpad scroll moves the list (slow
+  drag), typing "wi" lands in Settings' search field, ⌘V pastes "fi"
+  after it ("Wifi"), Rotate turns Safari to landscape with the simulator's
+  own `uiOrientation` 3 and the frame turned R90, Home brings
+  `com.apple.springboard` to the front, Move to Separate Window and back
+  keep the live session, Shut down powers it off. `Pixel_4_XL_API_33`: all
+  steps pass (the click opened Apps; the first run's check misread rows
+  whose value repeats their label, fixed), the wheel went to Android as 4
+  wheel events through `AndroidBackend::scroll` and scrolled the list,
+  typing and paste reached the search field ("wifi"), Rotate flipped the
+  video to 1280x576 (turn R0: Android's frames are upright), Home showed
+  the Nexus launcher. `diavo_api36`: every step but the click passes; its
+  Settings reopened into a search page an earlier test had left, so the
+  rows the click looks for were not on screen (test state, not the tab).
+- The agent tools end to end: `emulator_bridge::device_tests` (socode-core,
+  ignored, run by hand) calls the bridge's dispatch over the real hub and
+  backends as an agent would. All six pass: iOS (attach boots, Settings,
+  AX, tap General, the same tap as the tab's input-sink touch, screenshot,
+  `emulator_app` frontmost/list/terminate, `memory_warning`, logs, status,
+  stop with shutdown), Android (the same plus the notification shade and
+  collapse, and an APK installed, listed, launched, in front, data cleared
+  and uninstalled), two worktrees driving two simulators in parallel, two
+  worktrees sharing one AVD with one stopping while the other keeps
+  tapping, quit leaving a simulator "the user" booted (the test's own
+  `simctl boot`) and shutting down SOCode's, switching a worktree's device
+  (the previous simulator SOCode booted is shut down, the previous AVD
+  keeps running; quit stops both AVDs).
+- The APK: `aapt2 link` of a manifest with `android:hasCode="false"` and the
+  framework's own `android.app.Activity` as launcher, `zipalign`,
+  `apksigner` with the debug keystore, all from the SDK's build-tools: an
+  8.5 KB app that installs and launches with no build dependency. The test
+  reads it from `SOCODE_TEST_APK` and `SOCODE_TEST_APK_PACKAGE`; it is
+  built outside the repository, not committed.
+
+Found and fixed on real devices:
+
+- A first click on the screen became a drag: the mouse-down starts keyboard
+  capture, whose hint row pushes the device frame down, and the mouse-up
+  was mapped against the moved frame (traced: begin y 0.464, end y 0.423).
+  A press now maps its moves and end against the origin it began with.
+- The tab's notice for Device Hub (C10) was never filled: the hub's
+  `SessionView.input_blocked` is always `None`. The tab now asks
+  `EmulatorHubApi::input_blocked` (new, additive) on attach and at most
+  every 5 s while the user works the screen, through `notifyutil` rather
+  than the helper's channel (a check queued between a touch's begin and
+  end would lengthen the tap). Its notice comes before the control line.
+- `emulator_attach {platform}` without a device kept the live device of the
+  other platform; it now picks one of the platform asked for.
+- P1/P3's "dead-name request ... failed with 0x4": the helper died between
+  sending a surface message and the app's receive, so its port arrived as
+  a dead name (type `MACH_PORT_TYPE_DEAD_NAME`), on which XNU refuses a
+  notification with KERN_INVALID_ARGUMENT even with `sync`. The receiver
+  now reads that as the helper's death; it also ignores the death of a
+  helper it no longer watches (after a restart or a repair the old
+  helper's notification used to mark the new stream disconnected).
+
+Device Hub (F1, C10, D20) and open question 10:
+
+- `ios/device_hub_keyboard.rs` ports serve-sim's keyboard route: the
+  helper posts keys to Device Hub's process with `CGEventPostToPid` once
+  Accessibility shows exactly one focused, visible, standard window titled
+  `"<device> – <runtime>"`; latched per chord; Indigo otherwise. Device Hub
+  is found by its executable inside `DeviceHub.app/Contents/MacOS/` (its
+  executable is `DevicesTrampoline`; no AppKit in the helper). Routing,
+  latching, key codes and flags are unit-tested with a fake system (13
+  tests); a real Device Hub takeover was not provoked: launching Device Hub
+  takes over every booted simulator, the user's included, and quitting it
+  shuts them down.
+- Q10: TCC charges the permission to SOCode. A process SOCode spawns has
+  SOCode as its responsible process (`responsibility_get_pid_responsible_for_pid`
+  of a grandchild of this session answered the pid of
+  `/Applications/SOCode.app`), and TCC checks the responsible process, so
+  the helper shares SOCode's Accessibility grant (SOCode Dev for
+  development builds). Decision: the tab's Device Hub notice has "Allow
+  Typing…", which calls `CGRequestPostEventAccess()` in the app (the
+  system prompt, which lists SOCode) and opens System Settings >
+  Privacy & Security > Accessibility. With the grant, typing is no longer
+  refused under Device Hub (`IosBackend::check_typing`), the notice says
+  typing still works and taps need a repair. Not granted on this Mac
+  (`CGPreflightPostEventAccess` false), so the route itself never ran.
+- "Repair Input…" in the notice asks first (D20's sentence), then runs
+  `repair_input`; agents have `emulator_repair_input`, which the user
+  approves per call (that approval is its confirmation). The fake
+  backend's `set_input_blocked` drives the self-test of this flow.
+
+Agent tools added (D20-D23, D25, D26), 19 tools in all: a backend call
+`EmulatorBackend::action(device, &DeviceAction)` (additive, default
+unsupported) reaches what P3 and P4 left without a tool.
+`emulator_app {op: frontmost|list|terminate|clear_data|uninstall|push}`
+(Android frontmost from `dumpsys activity activities`, iOS list from
+`simctl listapps` read as an OpenStep property list, iOS terminate with
+`simctl terminate`); `emulator_button` also takes `memory_warning`,
+`software_keyboard` (iOS), `notifications`, `quick_settings`,
+`collapse_panels` (Android); `emulator_repair_input` needs approval like
+`emulator_exec`. `emulator_app` waits on the user's control (C7) for every
+op but frontmost and list.
+
+F3 end to end: the self-test (fake devices) opens the emulator, turns
+`mobile_emulator_enabled` off through the same path as the settings page:
+the pane closes, the session goes, and every one of the 19 tools answers
+`emulator_disabled` through the bridge.
+
+Open question 3 (tearing): still not judged by eye (no screen recording
+here; `render_to_image` draws a fresh frame, which cannot show a tear).
+Moved to Later (L8): the in-place surface stays; a person who sees tearing
+in a live tab reopens it.
+
+Cleanups: `scripts/dev.sh` builds `socode-sim-helper`; `crate::command`
+holds the runner both platforms use; `android/uiautomator.rs` builds raw
+nodes for `crate::ax::normalize`; the hub's leftover-helper sweep checks
+the executable with `proc_pidpath` before trusting a command line. B9's
+pause of the backend stream was not added (L9).
+
+Test suite (P5 reported 9 failures; this run 8, then 7 with a race fixed):
+
+- `scm::clone` (1) and `shell::clone` (4): this Mac's
+  `/opt/homebrew/bin/git` is 2.45.1, whose clone protection (the
+  CVE-2024-32002 fix, relaxed in 2.45.2) refuses an origin whose local
+  config sets `core.hooksPath`, which the shared test fixture sets
+  (`worktree::fixture::configure`). Plain `git clone` of such a repository
+  fails the same way outside SOCode ("active `core.hooksPath` found in the
+  local repository config ... aborting due to possible repository
+  corruption on the remote side"); Apple's git 2.54 clones it. Neither
+  the fixture nor the clone code changed on this branch. Environment:
+  upgrade Homebrew's git (stable is 2.56.1).
+- `run_ui::tests::tools::missing_tools_are_announced_once...`: every Python
+  tool the notice checks is installed on this Mac (ruff and basedpyright
+  in `~/.local/bin`, debugpy in Homebrew Python's user site), so nothing
+  is announced; the test's own comment says the result depends on the
+  machine. Environment.
+- `run_ui::tests::footer::a_built_in_task_is_debugged_from_its_rows_button`:
+  flaky (failed 1 of 3 runs alone): the row's Debug button is looked for
+  before the hover shows it. No run_ui file changed on this branch.
+- `transcript::follow_tests::mono_badge_ticker...` passed in every run.
+- `mach::tests::mac::surfaces_ticks_and_death...` failed once under the
+  full suite's load: launchd drops a dead rendezvous name asynchronously;
+  the test now waits up to 2 s (P1's test, fixed).
+
 ### Licenses to carry
 
 - serve-sim 0.1.47: Apache-2.0, "Copyright 2026 Evan Bacon" (upstream
@@ -3149,18 +3312,22 @@ simulator)" (iOS section); the numbers below keep their places.
 iOS, later phases (P3 answered 9, 11, 12 and 13 in "P3 findings (iOS
 backend)"):
 
-10. Device Hub keyboard route: it needs the macOS Accessibility permission.
-    Which process does TCC attribute it to (the helper inside SOCode.app, or
-    SOCode), and how do we prompt?
-14. Should in-simulator binaries (L1, L5, L6) be allowed as prebuilt pinned
+10. Answered in "P6 findings": SOCode (the helper's responsible process);
+    the tab's Device Hub notice prompts with "Allow Typing…".
+14. **Needs the user's decision.** Should in-simulator binaries (L1, L5, L6) be allowed as prebuilt pinned
     assets like the scrcpy jar? Decision 1 forbids building them.
 
 Android: P4 answered 15 to 21 in "P4 findings (Android backend)".
 
 Shared:
 
-23. Sessions without a worktree share the key `cwd`; is that right for
-    sessions opened outside any project?
+23. Answered by P6: yes. The key is the canonical folder the session
+    works in, so sessions in one folder share its device the way sessions
+    in one worktree do, and sessions in different folders get their own;
+    nothing in the hub depends on a project. Kept as it is.
+
+Question 3 (tearing) moved to Later (L8), see "P6 findings".
+
 Questions 24 to 26 are answered in "P5 findings" (UI section).
 
 ## Progress log
@@ -3416,3 +3583,51 @@ Questions 24 to 26 are answered in "P5 findings" (UI section).
   P6: a live simulator and AVD in the tab (tearing, rotation with real
   `uiOrientation`, Android scroll), C10 end to end, F3 end to end with real
   devices, the window by eye, B9 pausing the backend stream if wanted.
+- 2026-12-19: P6 done (integration, Device Hub keyboard, docs). Details in
+  "P6 findings" (iOS section's neighbour, before "Licenses to carry").
+  Real devices: the tab's self-test drove an iPhone 17e simulator (18 of
+  18 checks), `Pixel_4_XL_API_33` (all) and `diavo_api36` (all but a click
+  whose rows an earlier test's search page hid) through GPUI's event path,
+  read back through AX, frames and the devices' own reports; six ignored
+  agent tests in `emulator_bridge::device_tests` passed on real devices
+  (iOS and Android end to end with an APK built from the SDK's tools, two
+  simulators in parallel, a shared AVD, quit sparing a user-booted
+  simulator, switching devices). Fixed on real devices: a first click
+  turned into a drag, the Device Hub notice was never filled, an attach for
+  one platform kept the other's device, the Mach "dead-name ... 0x4" log
+  and a stale death marking a restarted stream disconnected. Added: the
+  Device Hub keyboard route (`ios/device_hub_keyboard.rs`), the tab's Device
+  Hub notice with Repair Input and Allow Typing, `emulator_app`,
+  `emulator_repair_input` and five device-action names on
+  `emulator_button` (19 tools), `EmulatorBackend::action`,
+  `EmulatorHubApi::input_blocked` and `device_action` (additive), F3 checked
+  end to end, `docs/native/mobile-emulator.md`. Cleanups: dev.sh builds the
+  helper, `crate::command`, `uiautomator` on `ax::normalize`, the sweep on
+  `proc_pidpath`, clippy clean (workspace, `--all-features` for
+  socode-emulator, `--features selftest`). A release build
+  (`scripts/build.sh`, what `release-macos.sh` runs; the DMG step was not
+  run) bundles and ad-hoc signs `socode-sim-helper` (no Developer ID
+  identity on this Mac), `codesign --verify --deep --strict` passes, its
+  `probe` finds Xcode 27.2 with nothing missing, and the iOS agent test
+  passed with that bundled helper (`SOCODE_SIM_HELPER`). Open questions:
+  10 and 23 answered, 3 moved to Later (L8), 14 needs the user's decision.
+  Not verified: a real Device Hub takeover (it would take the user's
+  simulator too), the keyboard route itself (no Accessibility grant here),
+  tearing and the window by eye (no screen recording permission).
+  Draft release notes (for the version that ships it; not bumped here):
+  - New: Mobile Emulator. iOS Simulators and Android emulators run live in
+    a tab beside the conversation (⌘⌥⇧E), or in a window of their own.
+    Click, drag, scroll, type and paste into the device; Rotate, Home and
+    the other hardware buttons are in the toolbar.
+  - Agents can drive the same device through the new `socode_emulator`
+    tools: attach, read the screen's accessibility tree, tap, swipe, type,
+    take screenshots, install and launch apps, open links, read logs and
+    more. Each worktree gets its own device; when you touch the screen you
+    take control back.
+  - SOCode shuts down the devices it booted when nobody uses them and when
+    it quits; devices you started yourself keep running.
+  - Xcode 27's Device Hub: the tab says when it holds a simulator's input,
+    repairs it on request, and with the Accessibility permission types
+    through Device Hub.
+  - Settings → Mobile Emulator: turn it on or off, the Android SDK folder,
+    which device opens, pane or window, and example prompts.
