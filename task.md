@@ -2372,6 +2372,68 @@ left)/w`, `y = (py − top)/h`, ignored outside [0, 1]; undo the turn: 90 →
   Android attach whose serial is gone retries once by AVD name
   (`EP/session/emulator-attach-target.ts:10-31`).
 
+#### P5 findings
+
+Answered and decided by P5 (2026-12-19):
+
+- Q24, key order: yes. GPUI matches key bindings on the focus path before
+  any `on_key_down` listener sees the key (`Window::dispatch_key_event`:
+  bindings, then `dispatch_key_down_up_event`), so the workspace's bare
+  `tab`/`shift-tab` (focus next/previous) and `escape` (dismiss menu)
+  would never reach a captured screen. Decision: the screen's key context
+  is `EmulatorScreen`, plus `capturing` while it captures, and
+  `crate::emulator::bind_keys` binds `tab`, `shift-tab`, `escape`, `enter`
+  and `space` to `NoAction` in `EmulatorScreen && capturing` (a deeper
+  context outranks `Workspace`; `NoAction` lets the key fall through to
+  the listener) and `cmd-v` to `EmulatorPaste` in `EmulatorScreen`.
+  Modifier chords (⌘W, ⌘⇧T, ...) keep working: the capture passes them on.
+- Q25, trackpad momentum: yes. macOS momentum events have no `phase`, and
+  GPUI maps everything that is not Began/MayBegin/Ended to
+  `TouchPhase::Moved` (`gpui-pre-macos/src/events.rs`). Decision: after
+  `Ended` (or `Cancelled`) the view ignores `Moved` until the next
+  `Started`; a classic mouse wheel never sends Started/Ended and is not
+  affected. The self-test sends a momentum `Moved` after a lift and checks
+  it is dropped.
+- Q26, keyboard layouts: accepted for v1. Capture types through P3's US
+  table (`socode_emulator::keyboard`): GPUI's `key_char` is the character
+  the Mac's layout produced, so on another layout every character the US
+  table has (letters, digits, ASCII punctuation) still arrives right on
+  iOS; anything else is not sent (it passes through to the app). Android
+  paste goes through the device clipboard and takes any UTF-8.
+- Q3, tearing: still not judged by eye. This session has no screen
+  recording permission either (`screencapture` fails), and GPUI's
+  `render_to_image` draws the frame again off screen, so it cannot show a
+  tear. The live iOS surface was not drawn on a real simulator by P5 (the
+  UI flows ran on fake devices). Left to P6, which looks at a live tab on
+  screen; decision 5's ring of helper-owned surfaces stays the fallback.
+- Android wheel: Android scrolls with real wheel events,
+  `AndroidBackend::scroll(device, x, y, dx, dy)` with GPUI's pixel deltas
+  unchanged (the backend makes notches of them), called off the main
+  thread; iOS, which has no wheel, gets C3's slow drag. With fake devices
+  both platforms use the drag.
+- Frames: the view keeps no buffer of its own; each paint takes the frame
+  source's latest buffer (`FrameSource::latest`), so Android's new buffer
+  per frame and iOS's in-place surface both just repaint. Repaints follow
+  `on_change` through a channel of one, at most every 16 ms; a view not
+  painted for 500 ms after a signal stops following (B9) and follows again
+  when it is drawn. Parking stops the repaints, not the backend's stream
+  (the hub API has no pause).
+- B8 is the hub's: closing the last emulator pane of a worktree calls
+  `tab_closed`, opening one `tab_shown`; the hub's 1.5 s grace does the
+  rest (no shell timer).
+- Placement (B15): `EmulatorPane.placement` (`pane` is not written);
+  window bounds per device in `Workspace.emulator_window_bounds`; the view
+  re-registers its blur listener when it changes windows.
+- Self-test: `shell/emulator_selftest.rs` (cargo feature `selftest`, like
+  the code self-test) drives the real window with fake devices through
+  GPUI's own event path and saves pictures with `render_to_image`. Run:
+  `cargo build -p socode-gpui --profile native-dev --features selftest`,
+  then `SOCODE_DRAW_HIDDEN=1 SOCODE_NATIVE_DATA_DIR=<tmp>/data
+  SOCODE_EMULATOR_FAKE=1 SOCODE_EMULATOR_SELFTEST=<tmp>/result.json
+  SOCODE_EMULATOR_SELFTEST_SHOTS=<tmp>/shots
+  crates/socode-gpui/target/native-dev/socode-gpui --dev-data --cwd
+  <a project folder>`.
+
 #### B15. Pane by default, separate window as an option
 
 Decision (user request, 2026-12-19): the default is Orca's layout, a pane
@@ -3099,13 +3161,7 @@ Shared:
 
 23. Sessions without a worktree share the key `cwd`; is that right for
     sessions opened outside any project?
-24. GPUI key order: do `Workspace` bindings on bare keys win before the
-    focused emulator screen sees them? If so, the `"EmulatorScreen"` context
-    needs its own shadowing bindings.
-25. Trackpad momentum: does GPUI deliver momentum scroll after
-    `TouchPhase::Ended` as `Moved`? If so, ignore it until the next
-    `Started`, so a flick does not keep dragging.
-26. Keyboard layouts: the HID table is US-only; accepted for v1?
+Questions 24 to 26 are answered in "P5 findings" (UI section).
 
 ## Progress log
 
@@ -3303,3 +3359,60 @@ Shared:
     values and the `android_sdk_path` preference, and `set_config` when
     Settings change. The running-app check (an agent attaches the API 36
     AVD, taps through Settings, takes a screenshot) is still open.
+- 2026-12-19: P5 done (emulator tab, input, settings). `crates/socode-gpui/src/emulator/`:
+  `EmulatorView` (`mod.rs`: session, stream, pointer, wheel, keyboard,
+  paste, frame drawing), `toolbar.rs` (picker trigger, Connected/Working…/
+  Not connected, Rotate, Home, Shut down or Connect, a menu with the
+  platform's other buttons, Choose Device and Move to Separate Window /
+  Move Back to Pane; the control line with Give back control; errors and
+  the Device Hub line), `picker.rs` (groups, search, twins), `window.rs`
+  (B15), `availability.rs` (the settings page's check), `copy.rs`, and the
+  GPUI-free `frame.rs`, `gesture.rs`, `wheel.rs`, `paste.rs`, `keys.rs`
+  with Orca's tests ported. `shell/emulator_panes.rs`: one emulator per
+  scope, placed right of the focused pane (B6), `ensure_emulator_pane`
+  (replaces P2's stub; agents' background attach), move to window and
+  back, close (hub `tab_closed`), reopen (`ClosedTab::Emulator`), palette
+  rows, hub settings. Edits: `workspace.rs` (`EmulatorPane`,
+  `EmulatorPlacement`, `emulator_panes`, `emulator_window_bounds`, every
+  pane-map site, `prune_emulator_panes`), `shell.rs` (`NewMobileEmulator`
+  on ⌘⌥⇧E, dispatch, persist), `group_strip.rs` (tab face, `+` row "New
+  Mobile Emulator"/"Go to Mobile Emulator", tab menu row), `tab_router.rs`,
+  `session_handover.rs`, `everywhere.rs`, `keymap.rs`, settings `model.rs`
+  (`Section::MobileEmulator` after Browser, search rows), `pages/
+  mobile_emulator.rs`, `preferences.rs` (`mobile_emulator_*`,
+  `android_sdk_path`), `shell/settings.rs`, `assets.rs` and the icons
+  `home-01`, `power-service`, `rotate-clockwise`, `copy-01`. Outside the
+  list, minimal: `main.rs` (`mod emulator;`), `shell/emulator_agent.rs`
+  (the Android backend registered beside P3's iOS one, its SDK folder and
+  the login shell's `ANDROID_*` values, recents saved to preferences, the
+  stub removed, the fake backends kept for the self-test),
+  `socode-core/src/scm.rs` and `scm/shell.rs` (`login_shell_vars`).
+  Verified in the running app (fake devices, the self-test above, 17
+  checks and 6 pictures, all passing): ⌘⌥⇧E opens "Mobile Emulator" as a
+  pane right of the chat; first use opens the picker with the three
+  devices; picking the iPhone connects and draws live frames in a phone
+  frame, the tab named "iPhone 17 Pro"; a click is a touch at (0.5, 0.5);
+  a drag from the bottom edge carries edge 3; a scroll is one slow upward
+  drag that ends by itself and momentum after the lift is dropped; Enter
+  captures, `h`, `I`, Tab arrive as HID frames with Shift around `I`,
+  Escape releases and is not sent; ⌘V types the clipboard; Rotate turns
+  the device and the frame (R90); clicking while an agent drives shows
+  "You have control · gives back in 16s" and the agent's next input call
+  answers `emulator_user_control`; Move to Separate Window keeps the same
+  view and live session in its own window, Move Back to Pane returns it;
+  a tab closed and reopened (⌘⇧T) within the delay keeps its device,
+  closed for good it shuts down the device SOCode booted after the delay;
+  the settings page shows availability, the SDK row, Xcode, opening mode,
+  placement and the prompts. Not verified here: real simulators and AVDs
+  in the tab (fake devices only), tearing (Q3), the window on screen by
+  eye, Android wheel scrolling on a device. Tests: 79 P5-related unit tests
+  (frame 16, gesture 9, wheel 8, paste 7, keys 6, picker 4, copy 3,
+  availability 1, toolbar 1, window 1, workspace 2, preferences 1,
+  settings 4, close delay 1, plus the agent glue); full nextest 4677 run,
+  9 failures, all in tests that touch no P5 code (`scm::clone` and
+  `shell::clone`: the local `git clone` aborts with "possible repository
+  corruption on the remote side" on this machine; `run_ui` missing-tools
+  announcement), not investigated further. For
+  P6: a live simulator and AVD in the tab (tearing, rotation with real
+  `uiOrientation`, Android scroll), C10 end to end, F3 end to end with real
+  devices, the window by eye, B9 pausing the backend stream if wanted.
