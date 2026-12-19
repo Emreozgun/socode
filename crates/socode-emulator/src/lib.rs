@@ -19,8 +19,10 @@ pub mod hub_api;
 pub mod tools;
 
 pub mod android;
+pub mod ax;
 pub mod hub;
 pub mod ios;
+pub mod keyboard;
 pub mod mach;
 pub mod video;
 
