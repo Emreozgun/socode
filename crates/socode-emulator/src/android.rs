@@ -27,4 +27,13 @@ pub mod uiautomator;
 mod device_tests;
 
 pub use backend::{AndroidBackend, AndroidConfig, Panel};
+
+/// F4: an opt-in debug line (`SOCODE_EMULATOR_PROBE=1`); off by default, as
+/// it can name paths and devices.
+pub(crate) fn probe(message: impl FnOnce() -> String) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ON.get_or_init(|| std::env::var_os("SOCODE_EMULATOR_PROBE").is_some_and(|v| v == "1")) {
+        eprintln!("socode-emulator android: {}", message());
+    }
+}
 pub use sdk::{AndroidEnv, ANDROID_VARS};

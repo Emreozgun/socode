@@ -946,6 +946,9 @@ impl EmulatorBackend for AndroidBackend {
             let session = match ScrcpySession::start(&adb, &serial, &cache) {
                 Ok(session) => session,
                 Err(first) if first.code == ErrorCode::HelperFailed => {
+                    super::probe(|| {
+                        format!("{serial}: stream start failed, retrying: {}", first.message)
+                    });
                     // F9: the adb server may have restarted; one more try.
                     std::thread::sleep(RESTART_PAUSE);
                     ScrcpySession::start(&adb, &serial, &cache).map_err(|_| first)?
@@ -995,17 +998,6 @@ impl EmulatorBackend for AndroidBackend {
         self.stop_session(device, StopScope::default());
         let adb = self.adb()?;
         let _ = adb.on(&serial, &["emu", "kill"], Duration::from_secs(10));
-        let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
-        let mut gone = false;
-        while Instant::now() < deadline {
-            match adb.devices() {
-                Ok(devices) if !devices.iter().any(|d| d.serial == serial) => {
-                    gone = true;
-                    break;
-                }
-                _ => std::thread::sleep(SHUTDOWN_POLL),
-            }
-        }
         let launched = self
             .launched
             .lock()
@@ -1015,19 +1007,47 @@ impl EmulatorBackend for AndroidBackend {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&serial);
-        if let Some((name, launched)) = launched {
-            if !gone && launched.exit_status().is_none() {
-                terminate(launched.pid);
-                gone = true;
+        // The emulator saves its Quick Boot snapshot before it exits, which
+        // takes 10-20 s; an emulator SOCode launched is gone when its
+        // process ends.
+        // The launcher may hand off to its qemu child and exit at once, so a
+        // finished launcher alone does not mean the emulator is gone.
+        let gone = |adb: &Adb| {
+            let unlisted = adb
+                .devices()
+                .is_ok_and(|devices| !devices.iter().any(|d| d.serial == serial));
+            unlisted
+                && launched
+                    .as_ref()
+                    .is_none_or(|(_, process)| process.exit_status().is_some())
+        };
+        let wait = |limit: Duration| {
+            let deadline = Instant::now() + limit;
+            loop {
+                if gone(&adb) {
+                    return true;
+                }
+                if Instant::now() >= deadline {
+                    return false;
+                }
+                std::thread::sleep(SHUTDOWN_POLL);
             }
-            avd::remove_record(&self.data_dir(), &name);
+        };
+        let mut done = wait(SHUTDOWN_TIMEOUT);
+        if let Some((name, process)) = &launched {
+            if !done && process.exit_status().is_none() {
+                // A6: still there and ours: SIGTERM, which also exits cleanly.
+                terminate(process.pid);
+                done = wait(SHUTDOWN_TIMEOUT);
+            }
+            avd::remove_record(&self.data_dir(), name);
         }
-        if gone {
+        if done {
             Ok(())
         } else {
             Err(EmulatorError::new(
                 ErrorCode::Timeout,
-                format!("{serial} did not shut down within 15 s."),
+                format!("{serial} did not shut down in time."),
             ))
         }
     }

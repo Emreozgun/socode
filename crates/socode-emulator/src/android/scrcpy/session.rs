@@ -207,6 +207,13 @@ impl ScrcpySession {
         serial: &str,
         jar_cache: &Path,
     ) -> Result<Arc<ScrcpySession>, EmulatorError> {
+        let started = Instant::now();
+        let step = |what: &str| {
+            let elapsed = started.elapsed();
+            crate::android::probe(|| {
+                format!("{serial}: {what} after {:.2} s", elapsed.as_secs_f64())
+            });
+        };
         let jar = server::ensure_cached(jar_cache)?;
         let scid = server::new_scid();
         let device_jar = server::device_jar_path(scid);
@@ -220,6 +227,7 @@ impl ScrcpySession {
         if !push.success() {
             return Err(push.failure("adb push scrcpy-server"));
         }
+        step("pushed the jar");
         let forward = adb.on(
             serial,
             &["forward", "tcp:0", &format!("localabstract:{socket_name}")],
@@ -303,6 +311,7 @@ impl ScrcpySession {
             }
         };
 
+        step("started the server");
         let video = match connect_video(local_port, &alive) {
             Ok(socket) => socket,
             Err(err) => return Err(fail_start(err.message, &shared, &child)),
@@ -321,6 +330,7 @@ impl ScrcpySession {
             }
         };
         let _ = control_socket.set_nodelay(true);
+        step("connected both sockets");
         // H4: the connections survive without the forward, and a crash leaks
         // no forward.
         remove_forward(adb);
@@ -377,6 +387,7 @@ impl ScrcpySession {
             }
         }
         events.retain(|e| !matches!(e, VideoEvent::Meta { .. }));
+        step("read the device meta");
         let _ = video.set_read_timeout(None);
         *shared.control.lock().unwrap_or_else(|e| e.into_inner()) = control_socket.try_clone().ok();
 
@@ -398,9 +409,11 @@ impl ScrcpySession {
         Self::spawn_decoder(&shared)?;
 
         if let Err(err) = session.wait_first_frame(FIRST_FRAME_TIMEOUT) {
+            step(&format!("failed: {}", err.message));
             session.close();
             return Err(err);
         }
+        step("decoded the first frame");
         Ok(session)
     }
 

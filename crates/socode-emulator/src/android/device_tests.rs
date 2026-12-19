@@ -1,1 +1,551 @@
-//! placeholder
+//! End-to-end checks on real AVDs, run by hand:
+//!
+//! ```text
+//! cargo nextest run --manifest-path crates/socode-gpui/Cargo.toml \
+//!   -p socode-emulator --all-features --run-ignored only -E 'test(/android::device_tests/)'
+//! ```
+//!
+//! Each test needs the AVD it names (Android Studio's Device Manager) and the
+//! SDK in `~/Library/Android/sdk` or `ANDROID_HOME`. A test boots the AVD
+//! by name when it is not running and shuts it down at the end; an AVD that
+//! was already running is left running.
+
+use super::backend::{AndroidBackend, AndroidConfig};
+use super::sdk::AndroidEnv;
+use crate::contract::{
+    AxNode, Button, DeviceId, DeviceState, EmulatorBackend, InputEvent, LogQuery, Orientation,
+    Phase, StopScope, TouchPoint, PIXEL_FORMAT_NV12_FULL,
+};
+use std::time::{Duration, Instant};
+
+fn backend() -> AndroidBackend {
+    let data_dir = std::env::temp_dir().join(format!("socode-android-it-{}", std::process::id()));
+    AndroidBackend::new(AndroidConfig {
+        env: AndroidEnv::from_process(),
+        data_dir: Some(data_dir),
+    })
+}
+
+fn wait_until<T>(timeout: Duration, mut probe: impl FnMut() -> Option<T>) -> Option<T> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(value) = probe() {
+            return Some(value);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+fn walk<'a>(nodes: &'a [AxNode], out: &mut Vec<&'a AxNode>) {
+    for node in nodes {
+        out.push(node);
+        walk(&node.children, out);
+    }
+}
+
+fn flat(nodes: &[AxNode]) -> Vec<AxNode> {
+    let mut out = Vec::new();
+    walk(nodes, &mut out);
+    out.into_iter().cloned().collect()
+}
+
+fn find(
+    backend: &AndroidBackend,
+    device: &DeviceId,
+    pred: impl Fn(&AxNode) -> bool,
+) -> Option<AxNode> {
+    match backend.accessibility(device, 500) {
+        Ok(tree) => flat(&tree).into_iter().find(|n| pred(n)),
+        Err(err) => {
+            log("ax error", &err);
+            None
+        }
+    }
+}
+
+fn center(node: &AxNode) -> (f64, f64) {
+    (
+        node.frame.x + node.frame.width / 2.0,
+        node.frame.y + node.frame.height / 2.0,
+    )
+}
+
+fn log(step: &str, detail: impl std::fmt::Display) {
+    eprintln!("[android-it] {step}: {detail}");
+}
+
+/// Boots `avd` by name (unless it runs), runs `work`, and shuts down what it
+/// booted.
+fn with_device(avd: &str, work: fn(&AndroidBackend, &DeviceId)) {
+    let backend = backend();
+    let availability = backend.availability();
+    assert!(availability.available, "{availability:?}");
+    let listed = backend.list_devices().unwrap();
+    assert!(
+        listed
+            .iter()
+            .any(|d| d.id.avd_name() == Some(avd) || d.name == avd),
+        "{avd} is not listed: {listed:?}"
+    );
+
+    // Boot by AVD name.
+    let started = Instant::now();
+    let outcome = backend.ensure_booted(avd).expect("boot");
+    log(
+        "boot",
+        format!("{:?} in {:.1} s", outcome, started.elapsed().as_secs_f64()),
+    );
+    let device = outcome.device.clone();
+    assert!(device.0.starts_with("emulator-"));
+    assert!(backend.owns(&device.0));
+    assert_eq!(
+        backend.resolve(avd).unwrap(),
+        device,
+        "A29: the AVD name maps to its serial"
+    );
+    let row = backend
+        .list_devices()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.id == device)
+        .unwrap();
+    assert_eq!(row.state, DeviceState::Booted);
+    assert_eq!(row.name, avd);
+    log("device", format!("{row:?}"));
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        work(&backend, &device);
+    }));
+
+    if outcome.booted_by_socode {
+        let started = Instant::now();
+        backend.shutdown(&device).expect("shutdown");
+        log(
+            "shutdown",
+            format!("{:.1} s", started.elapsed().as_secs_f64()),
+        );
+        let ids = backend.running_device_ids().unwrap();
+        assert!(!ids.contains(&device));
+    } else {
+        backend.stop_session(&device, StopScope::default());
+        log("shutdown", "skipped: the AVD was running before the test");
+    }
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+/// Stream, AX, tap, Back, swipe, scroll, stop.
+fn screen(backend: &AndroidBackend, device: &DeviceId) {
+    let api: u32 = backend
+        .exec(device, "getprop ro.build.version.sdk")
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    log("api", api);
+
+    // Stream to decoded NV12 frames.
+    let started = Instant::now();
+    let info = backend.start_session(device).expect("start_session");
+    log(
+        "stream",
+        format!("{info:?} in {:.1} s", started.elapsed().as_secs_f64()),
+    );
+    assert!(backend.session_alive(&info));
+    let again = backend.start_session(device).unwrap();
+    assert_eq!(again, info, "a second start reuses the stream");
+    let frames = backend.frame_source(device).expect("frame source");
+    let frame = frames.latest().expect("a first frame");
+    assert_eq!(frame.buffer.pixel_format(), PIXEL_FORMAT_NV12_FULL);
+    let session = backend.session(device).unwrap();
+    let (vw, vh) = session.video_size().unwrap();
+    log(
+        "frame",
+        format!(
+            "buffer {}x{}, video {vw}x{vh}, device {:?}",
+            frame.buffer.width(),
+            frame.buffer.height(),
+            session.device_name
+        ),
+    );
+    assert_eq!((frame.buffer.width(), frame.buffer.height()), (vw, vh));
+    let generation = frames.generation();
+    assert!(
+        frames.wait_newer(generation, Duration::from_secs(3)) > generation,
+        "frames keep coming"
+    );
+
+    // Home, then Settings.
+    backend.button(device, Button::Home).unwrap();
+    std::thread::sleep(Duration::from_millis(800));
+    // A fresh Settings task starts at its main list (D26 force-stop).
+    backend.force_stop(device, "com.android.settings").unwrap();
+    // Settings search lives in its own package and task.
+    let _ = backend.force_stop(device, "com.google.android.settings.intelligence");
+    backend
+        .launch(device, "com.android.settings", None, &[])
+        .expect("launch Settings");
+    let entry = wait_until(Duration::from_secs(30), || {
+        find(backend, device, |n| n.label == "Network & internet")
+    })
+    .expect("Settings shows its list");
+    log("ax", format!("{entry:?}"));
+    let tree = backend.accessibility_tree(device, 500).unwrap();
+    log(
+        "ax count",
+        format!("{} nodes, screen {:?}", tree.node_count, tree.screen),
+    );
+    let capped = backend.accessibility_tree(device, 5).unwrap();
+    assert!(capped.truncated && capped.node_count == 5);
+
+    // Tap an entry, then Back. A device that just booted is busy; let the
+    // launch animation end first.
+    std::thread::sleep(Duration::from_millis(1000));
+    let (x, y) = center(&entry);
+    backend.tap(device, x, y).unwrap();
+    let inside = wait_until(Duration::from_secs(15), || {
+        find(backend, device, |n| {
+            n.label == "Internet" || n.label == "Bluetooth"
+        })
+    });
+    log("tap", format!("{:?}", inside.as_ref().map(|n| &n.label)));
+    assert!(inside.is_some(), "the tap opened the entry");
+    backend.button(device, Button::Back).unwrap();
+    wait_until(Duration::from_secs(5), || {
+        find(backend, device, |n| n.label == entry.label)
+    })
+    .expect("Back returned");
+
+    // Swipe up: the first entry moves up or away.
+    let before = find(backend, device, |n| n.label == entry.label).unwrap();
+    backend
+        .gesture(
+            device,
+            &[
+                TouchPoint::new(Phase::Begin, 0.5, 0.8),
+                TouchPoint::new(Phase::Move, 0.5, 0.5),
+                TouchPoint::new(Phase::End, 0.5, 0.3),
+            ],
+        )
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(1200));
+    let after = find(backend, device, |n| n.label == entry.label);
+    log(
+        "swipe",
+        format!(
+            "{:?} -> {:?}",
+            before.frame.y,
+            after.as_ref().map(|n| n.frame.y)
+        ),
+    );
+    assert!(after.is_none_or(|n| n.frame.y < before.frame.y - 0.05));
+
+    // Scroll sign (open question 16): a host delta of +200 px (content
+    // moves down, showing what is above) must scroll back to the top.
+    backend.scroll(device, 0.5, 0.5, 0.0, 200.0).unwrap();
+    std::thread::sleep(Duration::from_millis(1200));
+    let top = find(backend, device, |n| n.label == entry.label);
+    log(
+        "scroll +200",
+        format!("{:?}", top.as_ref().map(|n| n.frame.y)),
+    );
+    assert!(
+        top.as_ref()
+            .is_some_and(|n| (n.frame.y - before.frame.y).abs() < 0.02),
+        "a positive host delta scrolls toward the top"
+    );
+    backend.scroll(device, 0.5, 0.5, 0.0, -200.0).unwrap();
+    std::thread::sleep(Duration::from_millis(1200));
+    let down = find(backend, device, |n| n.label == entry.label);
+    log(
+        "scroll -200",
+        format!("{:?}", down.as_ref().map(|n| n.frame.y)),
+    );
+    assert!(down.is_none_or(|n| n.frame.y < before.frame.y - 0.05));
+
+    // Stop: the stream ends, the frame source says disconnected.
+    backend.stop_session(device, StopScope::default());
+    assert!(frames.is_disconnected());
+    assert!(!backend.session_alive(&info));
+    assert!(backend.frame_source(device).is_none());
+}
+
+/// Rotate, deep link, logcat, screenshot, exec, panels.
+fn system(backend: &AndroidBackend, device: &DeviceId) {
+    backend.start_session(device).expect("start_session");
+    let session = backend.session(device).unwrap();
+    let frames = backend.frame_source(device).unwrap();
+    // Rotate (open question 15): the next session packet is landscape. The
+    // phone launcher is portrait-only, so rotate inside Settings.
+    backend
+        .launch(device, "com.android.settings", None, &[])
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(800));
+    let sessions = session.video_sessions();
+    backend.rotate(device, Orientation::LandscapeLeft).unwrap();
+    let size = session.wait_video_session(sessions, Duration::from_secs(10));
+    log("rotate landscape_left", format!("{size:?}"));
+    let orientation = backend
+        .exec(device, "dumpsys input | grep -m 2 -i SurfaceOrientation; dumpsys window displays | grep -m 1 mCurrentRotation")
+        .unwrap();
+    log("dumpsys input", orientation.replace('\n', " | "));
+    let (w, h) = size.expect("a new session packet after rotation");
+    assert!(w > h, "landscape video");
+    let frames_size = wait_until(Duration::from_secs(5), || {
+        frames.size().filter(|(fw, fh)| fw > fh)
+    });
+    assert!(frames_size.is_some(), "decoded frames follow the rotation");
+    // A tap still maps into the rotated video.
+    backend.tap(device, 0.5, 0.5).unwrap();
+    let sessions = session.video_sessions();
+    backend.rotate(device, Orientation::Portrait).unwrap();
+    let size = session
+        .wait_video_session(sessions, Duration::from_secs(10))
+        .unwrap();
+    assert!(size.1 > size.0, "portrait again");
+    assert_eq!(backend.user_rotation(device).unwrap(), 0);
+
+    // Deep link.
+    let opened = backend.open_url(device, "https://example.com/socode");
+    log("open_url", format!("{opened:?}"));
+    opened.expect("open_url");
+    backend.button(device, Button::Home).unwrap();
+
+    // Logcat.
+    let entries = backend
+        .logs(
+            device,
+            &LogQuery {
+                lines: 50,
+                app: None,
+                min_level: None,
+                since: None,
+            },
+        )
+        .unwrap();
+    log(
+        "logcat",
+        format!("{} entries, last {:?}", entries.len(), entries.last()),
+    );
+    assert!(!entries.is_empty() && entries.len() <= 50);
+    assert!(entries.iter().any(|e| e.level.is_some() && e.tag.is_some()));
+    let recent = backend
+        .logs(
+            device,
+            &LogQuery {
+                lines: 2000,
+                app: None,
+                min_level: Some('W'),
+                since: Some(Duration::from_secs(120)),
+            },
+        )
+        .unwrap();
+    assert!(recent
+        .iter()
+        .all(|e| matches!(e.level.as_deref(), Some("W" | "E" | "F") | None)));
+    backend
+        .launch(device, "com.android.settings", None, &[])
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let app_logs = backend
+        .logs(
+            device,
+            &LogQuery {
+                lines: 20,
+                app: Some("com.android.settings".into()),
+                min_level: None,
+                since: None,
+            },
+        )
+        .unwrap();
+    log("logcat app", app_logs.len());
+
+    // Screenshot fallback and exec.
+    let shot = backend.screenshot(device).unwrap();
+    log(
+        "screenshot",
+        format!("{}x{} {} bytes", shot.width, shot.height, shot.bytes.len()),
+    );
+    assert_eq!(shot.mime, "image/png");
+    let out = backend.exec(device, "printf ok; exit 3").unwrap();
+    assert!(
+        out.starts_with("ok") && out.contains("[exit status 3]"),
+        "{out}"
+    );
+
+    // Panels (D25) and list of third-party packages (D26).
+    backend
+        .panel(device, super::backend::Panel::Notifications)
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    backend
+        .panel(device, super::backend::Panel::Collapse)
+        .unwrap();
+    log(
+        "packages",
+        format!("{:?}", backend.list_packages(device).unwrap()),
+    );
+    assert!(backend.input_blocked(device).is_none());
+
+    backend.stop_session(device, StopScope::default());
+}
+
+/// Type ASCII and Unicode, paste and key frames into a text field.
+fn typing(backend: &AndroidBackend, device: &DeviceId) {
+    backend.start_session(device).expect("start_session");
+    // Type into the Settings search field: ASCII, then Unicode, then paste.
+    // A fresh Settings task starts at its main list, whose search bar opens
+    // the search field.
+    backend.button(device, Button::Home).unwrap();
+    backend.force_stop(device, "com.android.settings").unwrap();
+    let _ = backend.force_stop(device, "com.google.android.settings.intelligence");
+    backend
+        .launch(device, "com.android.settings", None, &[])
+        .unwrap();
+    let bar = wait_until(Duration::from_secs(30), || {
+        find(backend, device, |n| {
+            n.label.to_lowercase().contains("search")
+                || n.id.as_deref().is_some_and(|id| id.contains("search"))
+        })
+    })
+    .expect("a search bar");
+    let (x, y) = center(&bar);
+    backend.tap(device, x, y).unwrap();
+    let field = wait_until(Duration::from_secs(30), || {
+        find(backend, device, |n| n.role == "EditText")
+    })
+    .expect("a search field");
+    let (fx, fy) = center(&field);
+    backend.tap(device, fx, fy).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let method = backend.type_text_method(device, "wifi 42").unwrap();
+    assert_eq!(method, "inject_text");
+    let typed = wait_until(Duration::from_secs(5), || {
+        find(backend, device, |n| {
+            n.role == "EditText" && n.value.contains("wifi 42")
+        })
+    });
+    log(
+        "type ascii",
+        format!("{:?}", typed.as_ref().map(|n| &n.value)),
+    );
+    assert!(typed.is_some());
+    let method = backend.type_text_method(device, " café ş 😀").unwrap();
+    log("type unicode method", method);
+    let typed = wait_until(Duration::from_secs(5), || {
+        find(backend, device, |n| {
+            n.role == "EditText" && n.value.contains("café ş")
+        })
+    });
+    log(
+        "type unicode",
+        format!("{:?}", typed.as_ref().map(|n| &n.value)),
+    );
+    assert!(typed.is_some(), "Unicode reached the field");
+
+    // Paste through the tab's input sink.
+    let sink = backend.input_sink(device).expect("input sink");
+    sink.send(InputEvent::Paste {
+        text: " pasted✓".into(),
+    })
+    .unwrap();
+    let pasted = wait_until(Duration::from_secs(5), || {
+        find(backend, device, |n| {
+            n.role == "EditText" && n.value.contains("pasted✓")
+        })
+    });
+    log("paste", format!("{:?}", pasted.as_ref().map(|n| &n.value)));
+    assert!(pasted.is_some());
+    // Key frames through the sink: Backspace (HID 42) removes the check mark.
+    sink.send(InputEvent::Key {
+        frame: crate::contract::KeyFrame::down(42),
+    })
+    .unwrap();
+    sink.send(InputEvent::Key {
+        frame: crate::contract::KeyFrame::up(42),
+    })
+    .unwrap();
+    let erased = wait_until(Duration::from_secs(5), || {
+        find(backend, device, |n| {
+            n.role == "EditText" && n.value.ends_with("pasted")
+        })
+    });
+    log(
+        "backspace",
+        format!("{:?}", erased.as_ref().map(|n| &n.value)),
+    );
+    assert!(erased.is_some());
+    sink.send(InputEvent::ReleaseAll).unwrap();
+    backend.button(device, Button::Home).unwrap();
+
+    backend.stop_session(device, StopScope::default());
+}
+
+#[test]
+#[ignore = "needs the Pixel_4_XL_API_33 AVD"]
+fn pixel_4_xl_api_33_screen() {
+    with_device("Pixel_4_XL_API_33", screen);
+}
+
+#[test]
+#[ignore = "needs the Pixel_4_XL_API_33 AVD"]
+fn pixel_4_xl_api_33_system() {
+    with_device("Pixel_4_XL_API_33", system);
+}
+
+#[test]
+#[ignore = "needs the Pixel_4_XL_API_33 AVD"]
+fn pixel_4_xl_api_33_typing() {
+    with_device("Pixel_4_XL_API_33", typing);
+}
+
+#[test]
+#[ignore = "needs the diavo_api36 AVD"]
+fn diavo_api36_screen() {
+    with_device("diavo_api36", screen);
+}
+
+#[test]
+#[ignore = "needs the diavo_api36 AVD"]
+fn diavo_api36_system() {
+    with_device("diavo_api36", system);
+}
+
+#[test]
+#[ignore = "needs the diavo_api36 AVD"]
+fn diavo_api36_typing() {
+    with_device("diavo_api36", typing);
+}
+
+/// Two parallel boots of one AVD launch it once (A3).
+#[test]
+#[ignore = "needs the Pixel_4_XL_API_33 AVD, not running"]
+fn concurrent_boots_share_one_launch() {
+    let backend = std::sync::Arc::new(backend());
+    let threads: Vec<_> = (0..3)
+        .map(|_| {
+            let backend = backend.clone();
+            std::thread::spawn(move || backend.ensure_booted("avd:Pixel_4_XL_API_33"))
+        })
+        .collect();
+    let outcomes: Vec<_> = threads
+        .into_iter()
+        .map(|t| t.join().unwrap().expect("boot"))
+        .collect();
+    assert!(outcomes.windows(2).all(|w| w[0].device == w[1].device));
+    let running = backend.running_device_ids().unwrap();
+    assert_eq!(
+        running
+            .iter()
+            .filter(|id| id.0.starts_with("emulator-"))
+            .count(),
+        1
+    );
+    if outcomes[0].booted_by_socode {
+        backend.shutdown(&outcomes[0].device).unwrap();
+    }
+}

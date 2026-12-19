@@ -440,9 +440,7 @@ fn input_worker(session: Weak<ScrcpySession>, rx: mpsc::Receiver<InputEvent>) {
             return;
         }
         if let Err(err) = handle_event(&session, &mut pressed, event) {
-            if std::env::var_os("SOCODE_EMULATOR_PROBE").is_some() {
-                eprintln!("socode-emulator: Android input failed: {err}");
-            }
+            crate::android::probe(|| format!("input failed: {err}"));
         }
     }
 }

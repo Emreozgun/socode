@@ -2,8 +2,9 @@
 //!
 //! One shell call dumps into a private file under `/data/local/tmp` (not
 //! `/sdcard`, unmounted early in boot or under scoped storage), prints it and
-//! removes it. `uiautomator` exits 0 on "ERROR: could not get idle state", so
-//! the text is checked. Bounds `[l,t][r,b]` are in the current (rotated)
+//! removes it. The dump's own messages stay in the output: "ERROR: could not
+//! get idle state." (a screen that keeps changing, such as a ticking clock,
+//! after uiautomator's 10 s wait) answers `emulator_not_ready`. Bounds `[l,t][r,b]` are in the current (rotated)
 //! screen's pixels; `wm size` is the natural size, swapped when the
 //! hierarchy's `rotation` is odd. Frames are normalized to 0..1, rounded to 4
 //! decimals; nodes wholly off screen are dropped; at most `max_nodes` nodes
@@ -16,21 +17,24 @@ use crate::error::{EmulatorError, ErrorCode};
 /// The shell line that dumps, prints and removes the hierarchy.
 pub fn dump_command(token: &str) -> String {
     let path = format!("/data/local/tmp/socode-ui-{token}.xml");
-    format!("uiautomator dump {path} >/dev/null && cat {path}; rm -f {path}")
+    format!("uiautomator dump {path}; cat {path} 2>/dev/null; rm -f {path}")
 }
 
 /// Whether the dump output is uiautomator's error text rather than XML.
 pub fn dump_error(text: &str) -> Option<String> {
     text.lines()
         .map(str::trim)
-        .find(|line| line.len() >= 6 && line[..6].eq_ignore_ascii_case("error:"))
+        .find(|line| {
+            line.get(..6)
+                .is_some_and(|head| head.eq_ignore_ascii_case("error:"))
+        })
         .map(str::to_string)
 }
 
 /// `[l,t][r,b]`; negative values are allowed.
 pub fn parse_bounds(bounds: &str) -> Option<(i64, i64, i64, i64)> {
     let mut numbers = bounds
-        .split(|c: char| matches!(c, '[' | ']' | ','))
+        .split(['[', ']', ','])
         .filter(|part| !part.trim().is_empty())
         .map(|part| part.trim().parse::<i64>());
     let l = numbers.next()?.ok()?;
@@ -282,6 +286,7 @@ mod tests {
     fn errors_and_bounds() {
         let err = parse_dump("ERROR: could not get idle state.\n", (1, 1), 10).unwrap_err();
         assert_eq!(err.code, ErrorCode::NotReady);
+        assert_eq!(dump_error("şşşş\nok"), None);
         let err = parse_dump("Killed\n", (1, 1), 10).unwrap_err();
         assert_eq!(err.code, ErrorCode::CommandFailed);
         assert_eq!(parse_bounds("[0,-5][10,20]"), Some((0, -5, 10, 20)));

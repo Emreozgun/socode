@@ -16,7 +16,7 @@ fn digits(s: &str, n: usize) -> Option<&str> {
     head.bytes().all(|b| b.is_ascii_digit()).then_some(&s[n..])
 }
 
-fn lit<'a>(s: &'a str, c: char) -> Option<&'a str> {
+fn lit(s: &str, c: char) -> Option<&str> {
     s.strip_prefix(c)
 }
 
