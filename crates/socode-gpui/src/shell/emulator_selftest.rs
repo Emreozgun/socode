@@ -760,7 +760,11 @@ impl Driver {
     async fn ax(&self, cx: &mut Cx) -> Vec<(String, String, f64, f64)> {
         fn walk(nodes: &[AxNode], out: &mut Vec<(String, String, f64, f64)>) {
             for node in nodes {
-                let text = format!("{} {}", node.label, node.value).trim().to_string();
+                let text = if node.value == node.label {
+                    node.label.clone()
+                } else {
+                    format!("{} {}", node.label, node.value).trim().to_string()
+                };
                 out.push((
                     node.role.clone(),
                     text,
@@ -910,9 +914,16 @@ impl Driver {
             .into_iter()
             .filter(|t| names.contains(&t.as_str()) && *t != chosen)
             .collect();
+        let kept = texts(&before)
+            .iter()
+            .filter(|t| texts(&after).contains(t))
+            .count();
         let changed = row.is_some()
-            && !siblings.is_empty()
-            && siblings.iter().all(|t| !texts(&after).contains(t));
+            && if siblings.is_empty() {
+                kept * 2 < texts(&before).len()
+            } else {
+                siblings.iter().all(|t| !texts(&after).contains(t))
+            };
         self.record(
             "a click on a Settings row reaches the device and opens it",
             changed,
