@@ -3382,6 +3382,74 @@ Test suite (P5 reported 9 failures; this run 8, then 7 with a race fixed):
   full suite's load: launchd drops a dead rendezvous name asynchronously;
   the test now waits up to 2 s (P1's test, fixed).
 
+#### R2 findings: Android audio, displays, form factor
+
+Code: `src/audio.rs` and `src/audio/` (`jitter`, `coreaudio`),
+`src/android/scrcpy/audio.rs`, `src/android/displays.rs`,
+`src/android/form_factor.rs`; `scrcpy/server.rs` (`StreamOptions`,
+`AudioSource`), `scrcpy/session.rs` (`start_with`, standby, audio reader),
+`input.rs` (retargetable sink), `backend.rs` (the API below). Checked on
+`Pixel_4_XL_API_33` and `diavo_api36` with `android::device_tests::*_media`
+(each test boots its AVD and shuts it down).
+
+- Audio wire (v5.1, confirmed in the sources): with `audio=true` the
+  server accepts video, audio, control in that order (`DesktopConnection`);
+  only the first socket carries the dummy byte. The audio socket starts
+  with a u32 codec id once the capture starts: `0x00726177` "raw", 0 =
+  disabled (Android < 11, or the capture failed; video goes on), 1 =
+  config error; then the video's 12-byte packet headers (`u64 pts_flags`,
+  `u32 size`) with no session packets and, for raw, no config packets.
+  PCM is 48 kHz stereo s16le in blocks of at most 1024 frames (4096 B).
+  Unread audio stalls the server (10 s send timeout), so the reader never
+  waits on playback and a desync ends the whole stream.
+- Sources: `output` (`REMOTE_SUBMIX`, Android 11+) captured only silence
+  on the API 33 emulator while a ringtone played; `playback` (an audio
+  policy loop-back, Android 13+) captured it on API 33 and 36 (peaks
+  22 000-24 000). `AudioSource::Auto` (default) becomes `playback` on API
+  33+ and `output` on 30-32 when audio is turned on. Without `audio_dup`
+  the device goes quiet while captured, so an emulator's own host sound
+  (AVDs launched with `-no-window` still play through the Mac) does not
+  play twice. `set_audio(true)` below API 30 answers `emulator_unsupported`.
+- Playback: CoreAudio's default output unit (`auou`/`def `) through plain
+  `extern "C"` AudioToolbox calls, 48 kHz interleaved s16 input (the unit
+  converts); the render callback `try_lock`s the jitter buffer and plays
+  silence rather than wait. Jitter buffer: plays after 50 ms, drops the
+  oldest down to 50 ms above 150 ms. Each audio start drops about 16 000
+  frames once (the capture's backlog arrives in a burst), then runs with
+  no drops; API 36 under build load showed about 11 underruns in 3 s
+  (silence padding, mostly while nothing played). Mute zeroes the output
+  but keeps draining, so unmuting plays the present.
+- Transparent restart: turning audio on or off, or another display,
+  starts a second scrcpy session on standby with the running stream's
+  `FrameSource`; once it decoded a frame the old one stops publishing
+  (never marked disconnected), the new one publishes, and the same
+  `AndroidInputSink` is retargeted. 0.8-2.6 s per switch; the tab sees no
+  "Disconnected". Two servers at once work on both levels (also with
+  audio on in the old one).
+- Displays: `list_displays=true` (the jar is pushed under a fresh scid
+  and removed after). On Android 14+ a running stream mirrors through its
+  own virtual display named "scrcpy" (id 35 on API 36), which the list
+  hides. An overlay display (`settings put global overlay_display_devices
+  720x480/142`) streamed as 720x480 frames into the same source and took
+  a tap; back on display 0 the 576x1280 portrait video returned.
+  Not covered for other displays: the AX tree (`uiautomator dump`), the
+  `screencap` fallback and rotation still act on display 0.
+- Form factor: `ro.build.characteristics` is `emulator` on AVDs, so an
+  emulator goes by its AVD config: a device or skin name naming a tablet
+  (`*tablet*`, `pixel_c`, `nexus_7`, `nexus_9`, `nexus_10`), else the
+  smallest width `min(w, h) * 160 / hw.lcd.density` with 600 dp and up a
+  tablet. Physical devices: `tablet` in the characteristics, else phone;
+  without properties or config, unknown. Both test AVDs are phones (411
+  and 411 dp).
+
+Backend API for R5 (`AndroidBackend`, `crate::android::backend`):
+`set_audio(&DeviceId, bool)`, `set_audio_muted(&DeviceId, bool)`,
+`set_audio_source(&DeviceId, AudioSource)`, `audio(&DeviceId) ->
+AndroidAudio { enabled, muted, source, status: AudioStatus, output_error,
+stats }`, `displays(&DeviceId) -> Vec<AndroidDisplay>`,
+`display_id(&DeviceId) -> u32`, `set_display(&DeviceId, u32)`. Choices
+are per stream: `stop_session` forgets them (audio off, display 0).
+
 ### Licenses to carry
 
 - serve-sim 0.1.47: Apache-2.0, "Copyright 2026 Evan Bacon" (upstream
@@ -3806,3 +3874,9 @@ Questions 24 to 26 are answered in "P5 findings" (UI section).
   devicectl parsing (fixtures captured on this Mac, names and ids
   replaced), the USB screen through AVFoundation, apps through devicectl,
   input unsupported. See "R4 findings: physical iOS devices".
+- 2026-12-19: R2 (L7 Android audio and multiple displays, Android form
+  factor) built: raw PCM from scrcpy through a bounded jitter buffer to
+  CoreAudio, off by default, switched by a transparent stream restart;
+  display listing and `display_id`; `form_factor` from
+  `ro.build.characteristics` and the AVD config. See "R2 findings:
+  Android audio, displays, form factor".
