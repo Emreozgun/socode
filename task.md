@@ -3584,7 +3584,7 @@ Questions 24 to 26 are answered in "P5 findings" (UI section).
   `uiOrientation`, Android scroll), C10 end to end, F3 end to end with real
   devices, the window by eye, B9 pausing the backend stream if wanted.
 - 2026-12-19: P6 done (integration, Device Hub keyboard, docs). Details in
-  "P6 findings" (iOS section's neighbour, before "Licenses to carry").
+  "P6 findings" (just before "Licenses to carry").
   Real devices: the tab's self-test drove an iPhone 17e simulator (18 of
   18 checks), `Pixel_4_XL_API_33` (all) and `diavo_api36` (all but a click
   whose rows an earlier test's search page hid) through GPUI's event path,
