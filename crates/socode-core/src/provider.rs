@@ -98,6 +98,7 @@ pub use remote_control::{
 };
 mod rewind;
 mod tasks;
+pub mod workflow;
 pub use rewind::{rewind_last_turn, supports_rewind, RewindError};
 #[cfg(all(test, unix))]
 mod text_tests;
@@ -180,6 +181,9 @@ pub struct BackgroundTask {
     /// The Agent call of the subagent that started it; `None` when the main
     /// agent did.
     pub parent: Option<String>,
+    /// A Workflow run's transcript folder, where its agents write their
+    /// journal (`workflow::read_run`).
+    pub workflow: Option<PathBuf>,
 }
 
 fn codex_error(error: &Value, fallback: &str) -> String {
@@ -1022,12 +1026,20 @@ impl Protocol {
                                     tool.bound_output();
                                     tool.images =
                                         crate::tool::ToolImage::from_blocks(&block["content"]);
+                                    let dir = (tool.name == "Workflow")
+                                        .then(|| workflow::receipt_dir(&v, &tool.output))
+                                        .flatten();
                                     tool.state = if block["is_error"] == true {
                                         ToolState::Failed
                                     } else {
                                         ToolState::Completed
                                     };
                                     events.push(Event::Tool(tool.clone()));
+                                    if let (Some(dir), Some(id)) =
+                                        (dir, block["tool_use_id"].as_str())
+                                    {
+                                        self.link_workflow(id, dir);
+                                    }
                                 }
                             }
                         }
