@@ -27,6 +27,7 @@
 //! them, after the lock is released.
 
 mod control;
+pub mod pause;
 pub mod pidfiles;
 pub mod prefs;
 pub mod screenshot;
@@ -37,7 +38,7 @@ pub use control::{ControlFactory, ControlTracker};
 pub use prefs::{OpeningMode, RecentDevice, RecentKind};
 
 use crate::contract::{
-    Callbacks, Device, DeviceAction, DeviceId, EmulatorBackend, FrameSource, InputSink,
+    Callbacks, Device, DeviceAction, DeviceId, EmulatorBackend, FormFactor, FrameSource, InputSink,
     Orientation, Platform, SessionInfo, StopScope, StreamKind, Subscription,
 };
 use crate::error::{EmulatorError, ErrorCode};
@@ -130,6 +131,8 @@ struct DeviceRecord {
     backend: usize,
     platform: Platform,
     name: String,
+    /// From the device list at attach (round 2).
+    form_factor: FormFactor,
     info: SessionInfo,
     frames: Option<FrameSource>,
     orientation: Orientation,
@@ -175,6 +178,8 @@ struct State {
     /// Attaches in flight per worktree.
     attaching: HashMap<PathBuf, u32>,
     tabs: HashMap<PathBuf, TabState>,
+    /// L9: which streams no tab draws.
+    streams: pause::StreamWatch,
     generation: u64,
     stopped: bool,
 }
@@ -209,6 +214,20 @@ impl Drop for EmulatorHub {
     fn drop(&mut self) {
         self.inner.lock().stopped = true;
         self.inner.timer.notify_all();
+    }
+}
+
+/// Keeps a stream live while it exists ([`EmulatorHub::hold_stream`]).
+#[must_use = "the stream pauses again when the hold drops"]
+pub struct StreamHold {
+    inner: Arc<Inner>,
+    device: DeviceId,
+}
+
+impl Drop for StreamHold {
+    fn drop(&mut self) {
+        let changes = self.inner.lock().streams.release(&self.device);
+        self.inner.apply_pauses(changes);
     }
 }
 
@@ -341,6 +360,17 @@ impl Inner {
         for event in &events {
             for callback in &callbacks {
                 callback(event);
+            }
+        }
+    }
+
+    /// Tells the backends about L9 pauses (never under the state lock;
+    /// `pause_stream` does not block).
+    fn apply_pauses(&self, changes: Vec<pause::PauseChange>) {
+        for (device, paused) in changes {
+            let backend = self.lock().devices.get(&device).map(|r| r.backend);
+            if let Some(backend) = backend {
+                self.backends[backend].pause_stream(&device, paused);
             }
         }
     }
@@ -510,6 +540,7 @@ impl Inner {
             let mut state = self.lock();
             state.generation += 1;
             let generation = state.generation;
+            state.streams.session_started(&device);
             let control = match state.devices.remove(&device) {
                 Some(old) => old.control,
                 None => self.config.control.as_ref().map(|make| make()),
@@ -520,6 +551,7 @@ impl Inner {
                     backend,
                     platform: backend_ref.platform(),
                     name: name.to_string(),
+                    form_factor: FormFactor::Unknown,
                     info,
                     frames,
                     orientation: Orientation::Portrait,
@@ -1185,6 +1217,41 @@ impl EmulatorHub {
         list
     }
 
+    /// L9: the tab of `worktree` draws `device` now, or nothing (`None`:
+    /// parked, switched away or closed). A device no tab draws pauses its
+    /// stream; it resumes as soon as one draws it again.
+    pub fn stream_viewed(&self, worktree: &Path, device: Option<&DeviceId>) {
+        let changes = self.inner.lock().streams.set_viewer(worktree, device);
+        self.inner.apply_pauses(changes);
+    }
+
+    /// L9: keeps `device`'s stream live (resumed if paused) until the
+    /// guard drops. An agent's screenshot holds it, then waits for a frame
+    /// newer than the one it saw (Android skips frames while paused).
+    pub fn hold_stream(&self, device: &DeviceId) -> StreamHold {
+        let changes = self.inner.lock().streams.hold(device);
+        self.inner.apply_pauses(changes);
+        StreamHold {
+            inner: self.inner.clone(),
+            device: device.clone(),
+        }
+    }
+
+    /// L9: whether `device`'s stream is paused now.
+    pub fn stream_paused(&self, device: &DeviceId) -> bool {
+        self.inner.lock().streams.is_paused(device)
+    }
+
+    /// Phone or tablet of an attached device, as its backend listed it
+    /// (`Unknown` when it could not tell or the device is not attached).
+    pub fn form_factor(&self, device: &DeviceId) -> FormFactor {
+        self.inner
+            .lock()
+            .devices
+            .get(device)
+            .map_or(FormFactor::Unknown, |r| r.form_factor)
+    }
+
     /// Whether SOCode booted `device` and has not shut it down.
     pub fn booted_by_socode(&self, device: &DeviceId) -> bool {
         self.inner.lock().booted.contains(device)
@@ -1360,6 +1427,9 @@ impl EmulatorHub {
             if let Some(record) = state.devices.get_mut(&device) {
                 if !name.is_empty() {
                     record.name = name.clone();
+                }
+                if let Some(selected) = &selected {
+                    record.form_factor = selected.form_factor;
                 }
             }
         }

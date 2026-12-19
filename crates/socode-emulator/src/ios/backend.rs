@@ -38,7 +38,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 /// iOS boot: poll every 700 ms until Booted, at most 22 s (Orca's values).
@@ -145,6 +145,13 @@ struct IosSession {
     restarts: AtomicU32,
     /// The helper said `device_gone` (A15).
     gone: Arc<AtomicBool>,
+    /// `stop_session` ended this session: its helper is never restarted
+    /// (input still queued by a tab that switched away is dropped).
+    stopped: AtomicBool,
+    /// L9: frame ticks are held back while no tab draws the device.
+    paused: AtomicBool,
+    /// What the helper was last told about `paused`; sends are serialized.
+    paused_sent: Mutex<bool>,
     /// UIInterfaceOrientation from the helper's `config` events.
     orientation: Arc<AtomicU32>,
     events: Mutex<Option<Subscription>>,
@@ -177,12 +184,16 @@ impl IosSession {
     }
 
     fn alive(&self) -> bool {
-        !self.gone.load(Ordering::Acquire)
+        !self.stopped.load(Ordering::Acquire)
+            && !self.gone.load(Ordering::Acquire)
             && (!self.current().has_exited() || self.restarts.load(Ordering::Acquire) == 0)
     }
 
     /// The live helper, restarting a dead one once (F5).
     fn helper(&self) -> Result<Arc<HelperProcess>, EmulatorError> {
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(session_ended());
+        }
         if self.gone.load(Ordering::Acquire) {
             return Err(EmulatorError::new(
                 ErrorCode::HelperFailed,
@@ -210,8 +221,37 @@ impl IosSession {
             })?;
         let restarted = Arc::new(restarted);
         self.watch(&restarted);
+        self.apply_pause(&restarted);
         *current = restarted.clone();
         Ok(restarted)
+    }
+
+    /// Tells a (new) helper whether frame ticks are paused (L9).
+    fn apply_pause(&self, helper: &HelperProcess) {
+        let mut sent = self.paused_sent.lock().unwrap_or_else(|e| e.into_inner());
+        let paused = self.paused.load(Ordering::Acquire);
+        if paused {
+            let _ = helper.request(Command::PauseFrames { paused }, INPUT_TIMEOUT);
+        }
+        *sent = paused;
+    }
+
+    /// Brings the helper to the newest wanted pause state; callers race,
+    /// the lock makes the last one win.
+    fn sync_pause(&self) {
+        let mut sent = self.paused_sent.lock().unwrap_or_else(|e| e.into_inner());
+        let paused = self.paused.load(Ordering::Acquire);
+        if *sent == paused || self.stopped.load(Ordering::Acquire) {
+            return;
+        }
+        let helper = self.current();
+        if helper.has_exited() {
+            return;
+        }
+        match helper.request(Command::PauseFrames { paused }, INPUT_TIMEOUT) {
+            Ok(_) => *sent = paused,
+            Err(error) => eprintln!("emulator: pausing the simulator frames failed: {error}"),
+        }
     }
 
     /// A command, retried once on a restarted helper when the helper died
@@ -225,6 +265,10 @@ impl IosSession {
             other => other,
         }
     }
+}
+
+fn session_ended() -> EmulatorError {
+    EmulatorError::new(ErrorCode::NotReady, "The simulator session has ended.")
 }
 
 fn tail_text(lines: &[String]) -> String {
@@ -318,9 +362,7 @@ impl InputSink for IosInputSink {
                 ));
             }
         }
-        self.input.send(event).map_err(|_| {
-            EmulatorError::new(ErrorCode::NotReady, "The simulator session has ended.")
-        })
+        self.input.send(event).map_err(|_| session_ended())
     }
 }
 
@@ -329,11 +371,20 @@ fn helper_phase(phase: crate::contract::Phase) -> super::helper_ipc::TouchPhase 
 }
 
 /// The session's serial input worker: events in order, keys at least 4 ms
-/// apart, sequences never interleaved (task.md, "HID threading").
-fn input_worker(session: Arc<IosSession>, simctl: Simctl, events: mpsc::Receiver<InputEvent>) {
+/// apart, sequences never interleaved (task.md, "HID threading"). It holds
+/// the session weakly and drops what arrives after `stop_session`: a tab
+/// that switched to another device still sends a last `ReleaseAll`, which
+/// must not restart the old simulator's helper.
+fn input_worker(session: Weak<IosSession>, simctl: Simctl, events: mpsc::Receiver<InputEvent>) {
     let spacing = Duration::from_millis(keyboard::FRAME_INTERVAL_MS);
     let mut last_key = Instant::now() - spacing;
     for event in events {
+        let Some(session) = session.upgrade() else {
+            continue;
+        };
+        if session.stopped.load(Ordering::Acquire) {
+            continue;
+        }
         let result = match event {
             InputEvent::Touch { fingers } => match fingers.as_slice() {
                 [one] => session.request(
@@ -732,12 +783,15 @@ impl IosBackend {
             helper: Mutex::new(Arc::new(helper)),
             restarts: AtomicU32::new(0),
             gone: Arc::default(),
+            stopped: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+            paused_sent: Mutex::new(false),
             orientation: Arc::default(),
             events: Mutex::new(None),
             input: tx,
         });
         session.watch(&session.current());
-        let worker = session.clone();
+        let worker = Arc::downgrade(&session);
         let simctl = self.simctl().clone();
         std::thread::Builder::new()
             .name("socode-sim-input".into())
@@ -856,6 +910,7 @@ impl IosBackend {
             let fresh = start_helper(&session.helper_path, udid, session.frames.clone())?;
             let fresh = Arc::new(fresh);
             session.watch(&fresh);
+            session.apply_pause(&fresh);
             let old = std::mem::replace(
                 &mut *session.helper.lock().unwrap_or_else(|e| e.into_inner()),
                 fresh,
@@ -1143,6 +1198,7 @@ impl EmulatorBackend for IosBackend {
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&udid)
             {
+                old.stopped.store(true, Ordering::Release);
                 old.current().shutdown();
             }
             let session = self.new_session(&udid)?;
@@ -1166,6 +1222,7 @@ impl EmulatorBackend for IosBackend {
             .unwrap_or_else(|e| e.into_inner())
             .remove(device.as_str());
         if let Some(session) = session {
+            session.stopped.store(true, Ordering::Release);
             let _ = session
                 .current()
                 .request(Command::CancelInput, Duration::from_secs(1));
@@ -1184,6 +1241,20 @@ impl EmulatorBackend for IosBackend {
 
     fn frame_source(&self, device: &DeviceId) -> Option<FrameSource> {
         self.session(device).map(|s| s.frames.clone())
+    }
+
+    /// L9: the helper stops sending frame ticks but keeps the surface, which
+    /// the simulator draws in place, so screenshots stay current.
+    fn pause_stream(&self, device: &DeviceId, paused: bool) {
+        let Some(session) = self.session(device) else {
+            return;
+        };
+        if session.paused.swap(paused, Ordering::AcqRel) == paused {
+            return;
+        }
+        let _ = std::thread::Builder::new()
+            .name("socode-sim-pause".into())
+            .spawn(move || session.sync_pause());
     }
 
     fn input_sink(&self, device: &DeviceId) -> Option<Arc<dyn InputSink>> {

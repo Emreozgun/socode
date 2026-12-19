@@ -182,6 +182,12 @@ pub enum Command {
     SetDeviceHubState {
         active: bool,
     },
+    /// L9: while paused the helper sends no frame-ready messages (new
+    /// surfaces and `config` still go out, so the app's surface stays the
+    /// simulator's live one). Resuming sends one frame-ready at once.
+    PauseFrames {
+        paused: bool,
+    },
     Ping,
     ShutdownHelper,
 }

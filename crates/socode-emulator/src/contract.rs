@@ -654,6 +654,16 @@ pub trait EmulatorBackend: Send + Sync {
         None
     }
 
+    /// L9 (added in round 2): no tab draws the device's frames (`true`) or
+    /// one does again (`false`). Must not block: the hub calls it from the
+    /// UI thread. While paused the frame source may stop ticking, but a
+    /// resume must bring a fresh frame at once; the hub resumes around an
+    /// agent's screenshot ([`crate::hub::EmulatorHub::hold_stream`]). The
+    /// default does nothing.
+    fn pause_stream(&self, device: &DeviceId, paused: bool) {
+        let _ = (device, paused);
+    }
+
     /// F1: why input cannot reach the device now (Xcode's Device Hub), if so.
     fn input_blocked(&self, device: &DeviceId) -> Option<String>;
     fn tap(&self, device: &DeviceId, x: f64, y: f64) -> Result<(), EmulatorError>;

@@ -375,6 +375,89 @@ fn a_killed_helper_restarts_once() {
     backend.stop_session(&device, StopScope::default());
 }
 
+/// Helpers of `udid` that this test process started and that still run.
+fn our_helpers(udid: &str) -> Vec<u32> {
+    let out = std::process::Command::new("/bin/ps")
+        .args(["-axo", "pid=,ppid=,command="])
+        .output()
+        .unwrap();
+    let me = std::process::id();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let pid: u32 = parts.next()?.parse().ok()?;
+            let ppid: u32 = parts.next()?.parse().ok()?;
+            let rest: Vec<&str> = parts.collect();
+            (ppid == me
+                && rest
+                    .first()
+                    .is_some_and(|c| c.ends_with("socode-sim-helper"))
+                && rest.iter().any(|a| a.eq_ignore_ascii_case(udid)))
+            .then_some(pid)
+        })
+        .collect()
+}
+
+/// Round 2 (R1): a tab switching away still sends its last `ReleaseAll`
+/// through the old input sink after the hub stopped the session; that
+/// must not restart the helper (it did, and logged `device_not_booted`
+/// once the simulator was shut down).
+#[test]
+#[ignore = "needs an iOS simulator (SOCODE_TEST_SIM_UDID)"]
+fn a_stopped_session_never_restarts_its_helper() {
+    let (backend, device) = attached();
+    let sink = backend.input_sink(&device).unwrap();
+    assert_eq!(our_helpers(device.as_str()).len(), 1);
+    backend.stop_session(&device, StopScope::default());
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(our_helpers(device.as_str()).is_empty());
+    let _ = sink.send(InputEvent::ReleaseAll);
+    let _ = sink.send(InputEvent::Touch {
+        fingers: vec![TouchPoint::new(Phase::Begin, 0.5, 0.5)],
+    });
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(
+        our_helpers(device.as_str()).is_empty(),
+        "a helper came back after stop_session"
+    );
+    assert!(backend.session_debug(&device).is_none());
+}
+
+/// L9: a paused stream sends no frame ticks, yet its surface keeps the
+/// live picture (agents' screenshots read it), and a resume ticks at once.
+#[test]
+#[ignore = "needs an iOS simulator (SOCODE_TEST_SIM_UDID)"]
+fn a_paused_stream_keeps_its_surface_live() {
+    use crate::hub::screenshot::read_frame;
+    let (backend, device) = attached();
+    let frames = backend.frame_source(&device).unwrap();
+    frames.wait_newer(0, Duration::from_secs(5));
+    backend
+        .launch(&device, "com.apple.Preferences", None, &[])
+        .unwrap();
+    assert!(wait_for_label(&backend, &device, "General", Duration::from_secs(20)).is_some());
+    backend.pause_stream(&device, true);
+    std::thread::sleep(Duration::from_millis(800));
+    let before = read_frame(&frames.latest().unwrap().buffer, 64).unwrap();
+    let paused_at = frames.generation();
+    // The screen changes a lot: the home screen replaces Settings.
+    backend.button(&device, Button::Home).unwrap();
+    assert!(wait_for_label(&backend, &device, "Messages", Duration::from_secs(10)).is_some());
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(frames.generation(), paused_at, "no ticks while paused");
+    let after = read_frame(&frames.latest().unwrap().buffer, 64).unwrap();
+    assert_ne!(before.pixels, after.pixels, "the surface is drawn in place");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(frames.generation(), paused_at, "still no ticks");
+    let started = Instant::now();
+    backend.pause_stream(&device, false);
+    let seen = frames.wait_newer(paused_at, Duration::from_secs(2));
+    assert!(seen > paused_at, "a resume ticks at once");
+    eprintln!("resumed in {:?} ({paused_at} -> {seen})", started.elapsed());
+    backend.stop_session(&device, StopScope::default());
+}
+
 /// Shuts the simulator down at the end.
 #[test]
 #[ignore = "needs an iOS simulator (SOCODE_TEST_SIM_UDID); shuts it down"]
@@ -419,6 +502,89 @@ fn print_ax_tree() {
     println!("{}", serde_json::to_string_pretty(&nodes).unwrap());
     if let Ok(path) = std::env::var("SOCODE_TEST_SIM_SHOT") {
         std::fs::write(path, backend.screenshot(&device).unwrap().bytes).unwrap();
+    }
+    backend.stop_session(&device, StopScope::default());
+}
+
+/// Labels of the AX tree's nodes, for a quick look at what is on screen.
+fn labels(backend: &IosBackend, device: &DeviceId) -> Vec<String> {
+    let mut all = Vec::new();
+    let nodes = backend.accessibility(device, 500).unwrap_or_default();
+    flatten(&nodes, &mut all);
+    all.iter()
+        .filter(|n| !n.label.is_empty())
+        .map(|n| n.label.clone())
+        .collect()
+}
+
+fn screenshot_to(device: &DeviceId, name: &str) {
+    let dir = std::env::var("SOCODE_TEST_SHOTS").unwrap_or_default();
+    if !dir.is_empty() {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::process::Command::new("xcrun")
+            .args(["simctl", "io", device.as_str(), "screenshot"])
+            .arg(format!("{dir}/{name}.png"))
+            .output();
+    }
+}
+
+/// Round 2 (R1): `home` closes an open app switcher and lands on the home
+/// screen from an app (Face ID devices: the home gesture, which goes home
+/// from the switcher too; devices with a home button: the Indigo press,
+/// which in the switcher goes back to the app, as on the device). `SOCODE_TEST_SHOTS=<dir>` keeps
+/// pictures of each step.
+#[test]
+#[ignore = "needs an iOS simulator (SOCODE_TEST_SIM_UDID)"]
+fn home_closes_the_app_switcher() {
+    let (backend, device) = attached();
+    // The dock's Messages icon shows on the home screen only.
+    let dock = "Messages";
+    for from_switcher in [true, false] {
+        let step = if from_switcher { "switcher" } else { "app" };
+        backend
+            .launch(&device, "com.apple.Preferences", None, &[])
+            .unwrap();
+        let launched = wait_for_label(&backend, &device, "General", Duration::from_secs(20));
+        screenshot_to(&device, &format!("home-before-{step}"));
+        assert!(
+            launched.is_some(),
+            "Settings: {:?}",
+            labels(&backend, &device)
+        );
+        if from_switcher {
+            backend.button(&device, Button::Recents).unwrap();
+            std::thread::sleep(Duration::from_millis(1500));
+            let open = labels(&backend, &device);
+            screenshot_to(&device, "home-switcher-open");
+            if open.iter().any(|l| l == dock) {
+                // The double Indigo press does not always open the switcher
+                // on a device with a home button (iPhone SE: sometimes the
+                // home screen).
+                eprintln!("the app switcher did not open here: {open:?}");
+                continue;
+            }
+            assert!(open.iter().any(|l| l == "Settings"), "switcher: {open:?}");
+        }
+        backend.button(&device, Button::Home).unwrap();
+        let home = wait_for_label(&backend, &device, dock, Duration::from_secs(5));
+        screenshot_to(&device, &format!("home-from-{step}"));
+        if home.is_none() && from_switcher {
+            // A home button in the switcher goes back to the app, as on a
+            // real iPhone SE: the switcher is closed all the same.
+            let back = wait_for_label(&backend, &device, "General", Duration::from_secs(5));
+            assert!(
+                back.is_some(),
+                "still in the switcher: {:?}",
+                labels(&backend, &device)
+            );
+            eprintln!("home closed the switcher back into the app");
+            continue;
+        }
+        assert!(
+            home.is_some(),
+            "home from the {step}: {:?}",
+            labels(&backend, &device)
+        );
     }
     backend.stop_session(&device, StopScope::default());
 }

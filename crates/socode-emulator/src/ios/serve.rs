@@ -32,6 +32,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::ffi::{c_void, CStr};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -164,6 +165,10 @@ struct Session {
     /// The Device Hub keyboard route (F1), made at the first key; `None`
     /// inside when this Xcode has no Device Hub or the route is off.
     keyboard_route: Option<Option<DeviceHubKeyboard<MacSystem>>>,
+    /// L9: frame-ready messages are held back while set; the newest frame's
+    /// generation is kept so a resume can announce it.
+    frames_paused: Arc<AtomicBool>,
+    last_frame: Arc<AtomicU64>,
 }
 
 // SAFETY: the session lives on the command thread only.
@@ -236,6 +241,8 @@ fn serve(args: ServeArgs) -> ExitCode {
         chrome: None,
         ax,
         keyboard_route: None,
+        frames_paused: Arc::default(),
+        last_frame: Arc::default(),
     };
     // Commands run on their own thread; the main thread keeps a run loop
     // for anything CoreSimulator schedules on the main queue.
@@ -673,6 +680,20 @@ fn handle(session: &mut Session, command: Command) -> Result<Value, WireError> {
         Command::AxTree { .. } | Command::AxFrontmost => {
             Err(failed("accessibility commands run on their own thread"))
         }
+        Command::PauseFrames { paused } => {
+            let was = session.frames_paused.swap(paused, Ordering::AcqRel);
+            if was && !paused {
+                // Resume at once: the surface was drawn in place meanwhile.
+                let generation = session.last_frame.load(Ordering::Acquire);
+                if session.capture.is_some() {
+                    session
+                        .link
+                        .send_frame_ready(generation)
+                        .map_err(|e| failed(e.to_string()))?;
+                }
+            }
+            Ok(json!({"paused": paused}))
+        }
         Command::Ping => Ok(json!({"pong": true})),
         Command::ShutdownHelper => Ok(json!({})),
     }
@@ -885,30 +906,30 @@ fn chrome_inputs(session: &mut Session) -> &[ChromeInput] {
 
 fn button(session: &mut Session, name: &str) -> Result<Value, WireError> {
     match name {
-        // The Indigo home press is dropped since Xcode 26.
+        // Round 2 (R1): a device with a home button (its chrome lists one)
+        // gets the Indigo home press, a Face ID device the home gesture;
+        // both close an open app switcher, which relaunching SpringBoard
+        // does not. (The Indigo press only looked dropped while Device Hub
+        // held the simulator's input.) SpringBoard's relaunch stays the
+        // fallback without a HID client.
         "home" => {
-            let status = std::process::Command::new("/usr/bin/xcrun")
-                .args(["simctl", "launch", &session.udid, "com.apple.springboard"])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .status()
-                .map_err(|e| failed(e.to_string()))?;
-            if !status.success() {
-                return Err(failed(format!(
-                    "simctl launch SpringBoard failed: {status}"
-                )));
-            }
-        }
-        "swipe_home" => {
-            let orientation = session.capture.as_ref().and_then(Capture::orientation);
-            let steps = hid::swipe_home_steps(orientation);
-            for (index, step) in steps.iter().enumerate() {
-                if index > 0 {
-                    std::thread::sleep(Duration::from_millis(16));
+            let has_button = chrome::find(chrome_inputs(session), "home").is_some();
+            let available = hid(session).map(|_| ());
+            match available {
+                Ok(()) if has_button => {
+                    press(hid(session)?, hid::BUTTON_HOME, Duration::from_millis(40))?
                 }
-                touch(session, step.phase, step.x, step.y, step.edge)?;
+                Ok(()) => swipe_home(session)?,
+                Err(error) => {
+                    eprintln!(
+                        "socode-sim-helper: home without HID ({}); relaunching SpringBoard",
+                        error.message
+                    );
+                    relaunch_springboard(session)?;
+                }
             }
         }
+        "swipe_home" => swipe_home(session)?,
         "app_switcher" => {
             let hid = hid(session)?;
             press(hid, hid::BUTTON_HOME, Duration::from_millis(40))?;
@@ -946,6 +967,35 @@ fn button(session: &mut Session, name: &str) -> Result<Value, WireError> {
     Ok(json!({}))
 }
 
+/// The home-indicator swipe, along the screen's orientation.
+fn swipe_home(session: &mut Session) -> Result<(), WireError> {
+    let orientation = session.capture.as_ref().and_then(Capture::orientation);
+    let steps = hid::swipe_home_steps(orientation);
+    for (index, step) in steps.iter().enumerate() {
+        if index > 0 {
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        touch(session, step.phase, step.x, step.y, step.edge)?;
+    }
+    Ok(())
+}
+
+fn relaunch_springboard(session: &Session) -> Result<(), WireError> {
+    let status = std::process::Command::new("/usr/bin/xcrun")
+        .args(["simctl", "launch", &session.udid, "com.apple.springboard"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .status()
+        .map_err(|e| failed(e.to_string()))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(failed(format!(
+            "simctl launch SpringBoard failed: {status}"
+        )))
+    }
+}
+
 fn send_config(out: &Out, (width, height, orientation): (u32, u32, u32)) {
     send_out(
         out,
@@ -961,6 +1011,8 @@ fn start_capture(session: &mut Session) -> Result<Value, WireError> {
     if session.capture.is_none() {
         let link = session.link.clone();
         let out = session.out.clone();
+        let paused = session.frames_paused.clone();
+        let last_frame = session.last_frame.clone();
         let mut logged = false;
         let mut config = (0u32, 0u32, 0u32);
         let sink = Box::new(move |event: &CaptureEvent<'_>| {
@@ -984,7 +1036,12 @@ fn start_capture(session: &mut Session) -> Result<Value, WireError> {
                     result
                 }
                 CaptureEvent::Frame { generation } => {
-                    link.send_frame_ready(*generation).map(|_| ())
+                    last_frame.store(*generation, Ordering::Release);
+                    if paused.load(Ordering::Acquire) {
+                        Ok(())
+                    } else {
+                        link.send_frame_ready(*generation).map(|_| ())
+                    }
                 }
                 CaptureEvent::Properties { orientation, .. } => {
                     if let Some(orientation) = orientation {
