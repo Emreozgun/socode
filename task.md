@@ -375,6 +375,62 @@ files; wave B wires everything into tools, UI and docs.
   terminal tab, and the tools, bridge, server instructions, UI and docs for
   everything R1–R4 added.
 
+### R4 findings: physical iOS devices (L4)
+
+Built 2026-12-19 in `crates/socode-emulator/src/ios_device/**`.
+
+- `IosDeviceBackend` is a second `Platform::Ios` backend beside the
+  simulator one (not a delegate of `IosBackend`, so `src/ios/**` stays
+  untouched). Its devices are `DeviceKind::Physical`, the id is the
+  hardware UDID (`00008140-…`, 25 characters, or 40 hex digits on older
+  devices), which never collides with a simulator's 36-character UUID;
+  `owns` claims only that shape. SOCode never boots or shuts them down
+  (`booted_by_socode` is always false, `shutdown` is a no-op).
+- devicectl 651.32 (Xcode 27) has, besides list/info/install/process:
+  `device capture screenshot` (PNG; the screenshot fallback, works over the
+  network), `device orientation set`, `device pasteboard`, `device
+  simulate location`, `device process openURL` and `sendMemoryWarning`,
+  `device info displays|lockState|processes|apps`. There is no log or
+  syslog command (logs answer `emulator_unsupported`; `process launch
+  --console` bridges one app's stdout and could feed L3 later).
+- `list devices` also lists simulators (`reality: simulated`) and paired
+  watches (`platform: watchOS`); only `reality: physical` iOS/iPadOS
+  devices are kept. Transport `wired` is USB, `localNetwork` is Wi-Fi, no
+  transport means paired but unreachable (shown unavailable). Fields are
+  read from `properties` first and the deprecated `*Properties` second.
+- Apps, processes and displays need the developer disk image, which
+  devicectl mounts itself; on a locked phone that fails with CoreDevice
+  error 10003 inside 12040, answered as `emulator_device_unavailable`
+  with "Unlock the device and try again."
+- Screen: USB only, through CoreMediaIO's
+  `kCMIOHardwarePropertyAllowScreenCaptureDevices`, an external muxed
+  `AVCaptureDevice` whose `uniqueID` is the UDID without dashes, and an
+  `AVCaptureVideoDataOutput` asking for `'420f'` whose delegate publishes
+  each `CVPixelBuffer` into the `FrameSource`. All of AVFoundation,
+  CoreMediaIO and CoreMedia is reached through `dlopen`/`dlsym` (no new
+  crate, nothing new linked). Camera access is asked for on the first
+  capture (the bundle's `NSCameraUsageDescription` is the prompt). Over the
+  network the session starts without frames (marked disconnected) and
+  `screen_note` says to connect a cable.
+- Input (touch, typing, buttons), the accessibility tree, permissions,
+  logs and exec answer `emulator_unsupported`; touch needs an on-device
+  XCTest runner signed with the user's team. Rotation tries `devicectl
+  device orientation set` and answers unsupported when it refuses
+  (capability `rotate` is false).
+- For R5: the hub still picks a backend per platform
+  (`Inner::backend_for` in `hub.rs`, used by `resolve` and attach); with
+  two iOS backends it must pick the one whose `owns(device id)` is true
+  (or by `DeviceKind::Physical`). `availability`/setup rows then show two
+  iOS entries. `SessionInfo.stream` has no capture variant yet:
+  `ios_device::stream_kind` uses `StreamKind::Scrcpy { local_port: 0, .. }`
+  as a stand-in until the contract gains one (never `IosSurface`, whose
+  `helper_pid` the hub records and stops).
+- Verified on the paired iPhone 16 Pro (over Wi-Fi only, read-only):
+  listing, details, lock state, the locked-device error; CoreMediaIO and
+  the discovery session run without a device. Unverified on hardware: the
+  USB screen, apps listing (the phone was locked), install, launch,
+  terminate, uninstall, open URL, screenshot, rotation.
+
 ## Rules for agents working on this
 
 - Repository language is English only (CLAUDE.md), this file included.
@@ -3746,3 +3802,7 @@ Questions 24 to 26 are answered in "P5 findings" (UI section).
 - 2026-12-19: Round 2 planned (see "Round 2"): open question 14 allowed,
   permissions unavailable, Device Hub takeover simulated, the build-tool
   simulator idea skipped; R1–R4 in parallel, then R5.
+- 2026-12-19: R4 (L4 physical iOS devices) built: `ios_device` with
+  devicectl parsing (fixtures captured on this Mac, names and ids
+  replaced), the USB screen through AVFoundation, apps through devicectl,
+  input unsupported. See "R4 findings: physical iOS devices".
