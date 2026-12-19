@@ -1427,12 +1427,26 @@ impl EmulatorHubApi for EmulatorHub {
         }
         let inner = &*self.inner;
         inner.prune();
-        let listed = inner.list_all(platform);
+        // A platform whose setup is missing says what is missing; asked
+        // before taking the lock, which is never held across a backend call.
+        let listed: Vec<_> = inner
+            .list_all(platform)
+            .into_iter()
+            .map(|(index, result)| {
+                let problem = match &result {
+                    Err(error) if error.code == ErrorCode::SetupMissing => {
+                        inner.backends[index].availability().problem
+                    }
+                    _ => None,
+                };
+                (index, result, problem)
+            })
+            .collect();
         let state = inner.lock();
         let here = state.worktrees.get(worktree).map(|e| e.device.clone());
         let mut devices = Vec::new();
         let mut setup = Vec::new();
-        for (index, result) in listed {
+        for (index, result, problem) in listed {
             let backend = &inner.backends[index];
             let platform = backend.platform();
             match result {
@@ -1458,7 +1472,6 @@ impl EmulatorHubApi for EmulatorHub {
                     }
                 }
                 Err(error) if error.code == ErrorCode::SetupMissing => {
-                    let problem = backend.availability().problem;
                     setup.push(PlatformSetup {
                         platform,
                         ok: false,
