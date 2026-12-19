@@ -420,6 +420,13 @@ fn main() {
         }
         return;
     }
+    if cli_args.first().is_some_and(|a| a == "emulator-mcp") {
+        if let Err(error) = socode_core::emulator_bridge::mcp_stdio() {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if cli_args.first().is_some_and(|a| a == "app-mcp") {
         if let Err(error) = socode_core::mono::bridge::mcp_stdio() {
             eprintln!("{error}");
@@ -643,6 +650,8 @@ fn main() {
     socode_core::db_bridge::configure(data_dir().join("db"));
     // And the project's sprint through the Sprint board's caches.
     socode_core::sprint_bridge::configure(data_dir());
+    // And the mobile emulator keeps its helpers' pidfiles there.
+    socode_core::emulator_bridge::configure(data_dir());
     socode_core::checkpoint::init(
         database
             .parent()
@@ -871,6 +880,7 @@ fn main() {
                 });
                 code_agent::install(&shell, cx);
                 shell::browser_agent::start(cx);
+                shell::emulator_agent::start(cx);
                 shell.update(cx, |shell, cx| shell.focus_active(window, cx));
                 shell.update(cx, |shell, cx| shell.whats_new_after_launch(window, cx));
                 #[cfg(target_os = "macos")]

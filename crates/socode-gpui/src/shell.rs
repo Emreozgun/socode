@@ -43,6 +43,8 @@ mod connect_session;
 mod database_ask;
 mod database_footer;
 mod database_send;
+// The mobile emulator's hub, tool jobs and the `ensure_emulator_pane` stub (P2).
+pub(crate) mod emulator_agent;
 mod empty_workspace;
 mod everywhere;
 mod file_panes;

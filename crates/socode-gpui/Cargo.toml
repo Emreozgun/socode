@@ -12,7 +12,8 @@ socode-core = { path = "../socode-core" }
 socode-browser = { path = "../socode-browser" }
 socode-plugins = { path = "../socode-plugins" }
 # The mobile emulator: backends, hub and socode_emulator tool schemas.
-socode-emulator = { path = "../socode-emulator" }
+# `fake`: fake devices with SOCODE_EMULATOR_FAKE=1 (shell/emulator_agent.rs).
+socode-emulator = { path = "../socode-emulator", features = ["fake"] }
 # Link routing rules match parsed addresses (socode_browser::routing).
 url = "2"
 log = "0.4"
