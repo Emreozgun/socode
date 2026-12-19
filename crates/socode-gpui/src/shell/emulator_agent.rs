@@ -213,7 +213,7 @@ mod tests {
     use serde_json::json;
     use socode_core::browser::{Content, ToolOutput};
     use socode_core::emulator_bridge::{Call, Scope};
-    use socode_emulator::hub_api::fake::{FakeBackend, FAKE_IPHONE_UDID};
+    use socode_emulator::hub_api::fake::{FAKE_IPHONE_UDID, FakeBackend};
     use std::time::Duration;
 
     #[test]

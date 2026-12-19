@@ -209,14 +209,15 @@ fn tool_environment(
     }
     // The mobile emulator, for a local session: the capability holds the
     // folder it runs in, whose device its tools drive.
-    if cwd != "~" && socode_core::emulator_bridge::enabled() {
-        if let Ok(environment) = socode_core::emulator_bridge::environment(
+    if cwd != "~"
+        && socode_core::emulator_bridge::enabled()
+        && let Ok(environment) = socode_core::emulator_bridge::environment(
             session,
             std::path::Path::new(cwd),
             &executable,
-        ) {
-            settings.environment.extend(environment);
-        }
+        )
+    {
+        settings.environment.extend(environment);
     }
     // The app's browser, for a local session: the capability holds its
     // project, whose pages it sees with those it opens. With the
