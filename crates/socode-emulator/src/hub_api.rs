@@ -287,4 +287,16 @@ pub trait EmulatorHubApi: Send + Sync {
     /// Blocking, at most 5 s. Stop every stream and helper and shut down the
     /// devices SOCode booted (A14); also used when the feature is turned off.
     fn quit(&self);
+
+    /// Blocking (5 s census budget). Drops the sessions of devices that
+    /// stopped outside SOCode (A15); `emulator_status` runs it first. Added
+    /// by P2.
+    fn prune(&self) {}
+
+    /// The device was rotated (by `emulator_rotate` or the tab's Rotate
+    /// button) after the backend's `rotate` succeeded; sessions report the
+    /// new orientation. Added by P2.
+    fn note_orientation(&self, device: &DeviceId, orientation: Orientation) {
+        let _ = (device, orientation);
+    }
 }
