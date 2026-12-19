@@ -16,8 +16,9 @@
 //! iOS UDID, or `avd:<name>` for an Android virtual device that is not
 //! running): connect, Settings, a click, a scroll, typing and a paste into
 //! a search field, Rotate with the device's own orientation, Home, the
-//! separate window, then Shut down. What reached the device is read back
-//! from its accessibility tree and the frames.
+//! separate window, on iOS a simulated Device Hub takeover (the guest's
+//! flag, then Repair Input), then Shut down. What reached the device is
+//! read back from its accessibility tree and the frames.
 use super::*;
 use crate::emulator::EmulatorView;
 use gpui::{
@@ -930,6 +931,165 @@ impl Driver {
         self.pause(cx, 3500).await;
     }
 
+    /// Settings from its top, a click on one of its first rows through the
+    /// window's event path, and whether that row's screen replaced the list.
+    async fn click_settings_row(
+        &mut self,
+        cx: &mut Cx,
+        ios: bool,
+        settings: &'static str,
+        pictures: bool,
+    ) -> (bool, Value) {
+        self.fresh_settings(cx, settings).await;
+        if pictures {
+            self.shot(cx, "real-02-settings", None).await;
+        }
+        let before = self.stable_ax(cx).await;
+        let names: &[&str] = if ios {
+            &["General", "Accessibility", "Privacy & Security"]
+        } else {
+            &["Display", "Battery", "Sound & vibration", "Storage", "Apps"]
+        };
+        let row = names.iter().find_map(|name| {
+            before
+                .iter()
+                .find(|r| r.1 == *name && (0.15..0.9).contains(&r.3))
+                .cloned()
+        });
+        let probe = self.probe(cx);
+        if let Some(target) = row.as_ref().and_then(|r| Self::at(&probe, r.2, r.3)) {
+            self.click(cx, target, None).await;
+        }
+        self.pause(cx, 3000).await;
+        let after = self.stable_ax(cx).await;
+        // The row's screen replaced the list: its siblings are gone.
+        let chosen = row.as_ref().map(|r| r.1.clone()).unwrap_or_default();
+        let siblings: Vec<String> = texts(&before)
+            .into_iter()
+            .filter(|t| names.contains(&t.as_str()) && *t != chosen)
+            .collect();
+        let kept = texts(&before)
+            .iter()
+            .filter(|t| texts(&after).contains(t))
+            .count();
+        let changed = row.is_some()
+            && if siblings.is_empty() {
+                kept * 2 < texts(&before).len()
+            } else {
+                siblings.iter().all(|t| !texts(&after).contains(t))
+            };
+        (
+            changed,
+            json!({ "row": chosen, "siblings": siblings, "after": sample(&after) }),
+        )
+    }
+
+    /// F1 without Device Hub (round 2): the guest's flag set as Device Hub
+    /// sets it shows the tab's notice, agents' input answers
+    /// `emulator_input_blocked`, the confirmed Repair Input clears it and a
+    /// click reaches the device again.
+    async fn device_hub_takeover(
+        &mut self,
+        cx: &mut Cx,
+        hub: &Arc<socode_emulator::hub::EmulatorHub>,
+        worktree: &std::path::Path,
+        device: &DeviceId,
+    ) {
+        let Some(backend) = super::emulator_agent::ios() else {
+            return;
+        };
+        let set = {
+            let (backend, device) = (backend.clone(), device.clone());
+            cx.background_executor()
+                .spawn(async move { backend.set_device_hub_flag(&device, true) })
+                .await
+        };
+        self.view_do(cx, |view, cx| view.recheck_device_hub(cx));
+        let probe = self.until(cx, 10000, |p| p["device_hub"].is_string()).await;
+        self.record(
+            "a Device Hub takeover (the guest's flag) shows the tab's notice",
+            set.is_ok() && probe["device_hub"].is_string(),
+            json!({ "set": set.err().map(|e| e.to_string()), "notice": probe["device_hub"] }),
+        );
+        self.shot(cx, "real-09-device-hub", None).await;
+
+        // The user's clicks above hold control (C7): give it back so the
+        // agent's call meets Device Hub, not the user.
+        hub.give_back_control(device);
+        let scope = socode_core::emulator_bridge::Scope {
+            session: 1,
+            worktree: worktree.to_path_buf(),
+        };
+        let mut answers = Vec::new();
+        for (tool, args) in [
+            (
+                socode_emulator::tools::EMULATOR_TAP,
+                json!({"x": 0.5, "y": 0.5}),
+            ),
+            (
+                socode_emulator::tools::EMULATOR_BUTTON,
+                json!({"name": "home"}),
+            ),
+        ] {
+            let (hub, scope) = (hub.clone(), scope.clone());
+            let text = cx
+                .background_executor()
+                .spawn(async move {
+                    let output =
+                        socode_core::emulator_bridge::tools::run(&*hub, &scope, tool, &args);
+                    match output.content.first() {
+                        Some(socode_core::browser::Content::Text(text)) => text.clone(),
+                        _ => String::new(),
+                    }
+                })
+                .await;
+            answers.push((tool, text));
+        }
+        self.record(
+            "agents' input tools answer emulator_input_blocked",
+            answers
+                .iter()
+                .all(|(_, text)| text.starts_with("emulator_input_blocked")),
+            json!(answers),
+        );
+
+        self.view_do(cx, |view, cx| view.press_repair(false, cx));
+        let asking = self.until(cx, 2000, |p| p["repair"] == "Confirming").await;
+        self.shot(cx, "real-10-repair-confirm", None).await;
+        self.view_do(cx, |view, cx| view.press_repair(true, cx));
+        let repaired = self
+            .until(cx, 60000, |p| {
+                p["repair"] == "Idle" && p["device_hub"].is_null()
+            })
+            .await;
+        let flag = {
+            let (backend, device) = (backend.clone(), device.clone());
+            cx.background_executor()
+                .spawn(async move { backend.device_hub_active(&device) })
+                .await
+        };
+        self.record(
+            "the confirmed Repair Input clears the takeover and the notice",
+            asking["repair"] == "Confirming"
+                && repaired["repair"] == "Idle"
+                && repaired["device_hub"].is_null()
+                && !flag
+                && repaired["error"].is_null(),
+            json!({ "asking": asking["repair"], "after": repaired, "flag": flag }),
+        );
+        self.shot(cx, "real-11-repaired", None).await;
+        // backboardd restarted: SpringBoard needs a moment.
+        self.pause(cx, 4000).await;
+        let (changed, detail) = self
+            .click_settings_row(cx, true, "com.apple.Preferences", false)
+            .await;
+        self.record(
+            "after the repair a click reaches the device again",
+            changed,
+            detail,
+        );
+    }
+
     async fn run_real(&mut self, cx: &mut Cx, device: &str) {
         self.pause(cx, 1500).await;
         let _ = cx.update(|window, cx| {
@@ -1008,46 +1168,11 @@ impl Driver {
         };
 
         // C1: a click on a Settings row opens it.
-        self.fresh_settings(cx, settings).await;
-        self.shot(cx, "real-02-settings", None).await;
-        let before = self.stable_ax(cx).await;
-        let names: &[&str] = if ios {
-            &["General", "Accessibility", "Privacy & Security"]
-        } else {
-            &["Display", "Battery", "Sound & vibration", "Storage", "Apps"]
-        };
-        let row = names.iter().find_map(|name| {
-            before
-                .iter()
-                .find(|r| r.1 == *name && (0.15..0.9).contains(&r.3))
-                .cloned()
-        });
-        let probe = self.probe(cx);
-        if let Some(target) = row.as_ref().and_then(|r| Self::at(&probe, r.2, r.3)) {
-            self.click(cx, target, None).await;
-        }
-        self.pause(cx, 3000).await;
-        let after = self.stable_ax(cx).await;
-        // The row's screen replaced the list: its siblings are gone.
-        let chosen = row.as_ref().map(|r| r.1.clone()).unwrap_or_default();
-        let siblings: Vec<String> = texts(&before)
-            .into_iter()
-            .filter(|t| names.contains(&t.as_str()) && *t != chosen)
-            .collect();
-        let kept = texts(&before)
-            .iter()
-            .filter(|t| texts(&after).contains(t))
-            .count();
-        let changed = row.is_some()
-            && if siblings.is_empty() {
-                kept * 2 < texts(&before).len()
-            } else {
-                siblings.iter().all(|t| !texts(&after).contains(t))
-            };
+        let (changed, detail) = self.click_settings_row(cx, ios, settings, true).await;
         self.record(
             "a click on a Settings row reaches the device and opens it",
             changed,
-            json!({ "row": chosen, "siblings": siblings, "after": sample(&after) }),
+            detail,
         );
         self.shot(cx, "real-03-clicked", None).await;
 
@@ -1254,6 +1379,11 @@ impl Driver {
                     && back["interactive"] == true,
                 json!({ "window": moved, "back": back }),
             );
+        }
+
+        if ios {
+            self.device_hub_takeover(cx, &hub, &worktree, &session.device)
+                .await;
         }
 
         // A6: Shut down powers the device off.
