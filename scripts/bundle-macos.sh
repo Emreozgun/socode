@@ -79,7 +79,9 @@ fi
 # Add these before signing so the signature covers the notices too.
 native_licenses="$native_bundle/Contents/Resources/licenses"
 mkdir -p "$native_licenses"
-cp LICENSE NOTICE docs/native/LICENSE-GPUI-APACHE docs/native/LICENSE-MERMAID-MIT "$native_licenses/"
+cp LICENSE NOTICE docs/native/LICENSE-GPUI-APACHE docs/native/LICENSE-MERMAID-MIT \
+  docs/native/LICENSE-SERVE-SIM-APACHE docs/native/LICENSE-IDB-MIT \
+  docs/native/LICENSE-SCRCPY-APACHE "$native_licenses/"
 cp crates/socode-gpui/assets/hugeicons.LICENSE \
   crates/socode-gpui/assets/dark-plus.LICENSE \
   crates/socode-gpui/assets/native-editor.LICENSE.txt "$native_licenses/"

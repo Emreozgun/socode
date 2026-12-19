@@ -11,6 +11,8 @@ serde_json.workspace = true
 socode-core = { path = "../socode-core" }
 socode-browser = { path = "../socode-browser" }
 socode-plugins = { path = "../socode-plugins" }
+# The mobile emulator: backends, hub and socode_emulator tool schemas.
+socode-emulator = { path = "../socode-emulator" }
 # Link routing rules match parsed addresses (socode_browser::routing).
 url = "2"
 log = "0.4"
@@ -105,7 +107,7 @@ parking_lot = "0.12"
 # The app's crates resolve as one workspace.
 [workspace]
 resolver = "2"
-members = [".", "../socode-core", "../socode-cef", "../socode-browser", "../socode-ai", "../socode-plugins"]
+members = [".", "../socode-core", "../socode-cef", "../socode-browser", "../socode-ai", "../socode-plugins", "../socode-emulator"]
 
 [workspace.package]
 version = "0.1.15"

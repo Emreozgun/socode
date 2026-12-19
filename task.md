@@ -2677,7 +2677,7 @@ COPY 278, PASTE 279.
 
   ```
   The Android screen stream uses scrcpy-server 5.1 (prebuilt jar, unmodified),
-  bundled as crates/socode-gpui/assets/scrcpy/scrcpy-server-v5.1, and SOCode
+  bundled as crates/socode-emulator/assets/scrcpy/scrcpy-server-v5.1, and SOCode
   implements the scrcpy client protocol after scrcpy's app/src sources.
       Copyright (C) 2018 Genymobile
       Copyright (C) 2018-2026 Romain Vimont
@@ -2785,3 +2785,26 @@ Shared:
   `socode-core/src/emulator_bridge.rs`, jobs in
   `socode-gpui/src/shell/emulator_agent.rs`. Each phase lists the files it
   owns, its done checks and a starting brief. Next: P0.
+- 2026-12-19: P0 done; contracts frozen: `crates/socode-emulator` (lib plus
+  the `socode-sim-helper` stub, feature `fake`) with `contract.rs` (backend
+  trait and types, `FrameSource`, `PixelBuffer`, `InputSink`/`InputEvent`),
+  `error.rs` (17 `emulator_*` codes), `hub_api.rs` (`EmulatorHubApi` trait
+  for P2 to implement, `FakeBackend` and an animated IOSurface NV12 '420f'
+  pattern in `hub_api/fake.rs`), `tools.rs` (names, args with validation,
+  answers, server instructions); NOTICE entries and the three licence files
+  listed in `scripts/bundle-macos.sh`; 29 unit tests green. Deviations, all
+  additive: `EmulatorBackend` gained `frame_source` and `input_sink` (default
+  `None`) so the hub can reach a session's frames and input; `SetupProblem`
+  is `{kind, message, missing}`; `Image` is `Serialize` only (its
+  `&'static str` mime); `ErrorCode` serializes as its full wire form;
+  `emulator_ax` answers the D8 shape `{screen, node_count, truncated,
+  nodes}`; `emulator_tap` takes an optional `hold_ms` (D24, at most 10 s);
+  gestures must be begin, moves, end; `emulator_install` needs a `.app` or
+  `.apk`; the hub API adds `target` (D1–D15 routing and the C7 check),
+  `user_input`, `give_back_control`, `tab_shown`, `tab_closed` and `quit`;
+  `objc2-core-foundation` is a dependency too (for `CFRetained`); the
+  scrcpy NOTICE names the jar at P4's path
+  `crates/socode-emulator/assets/scrcpy/`. `CFRetained<CVPixelBuffer>` is not
+  `Send`, so frames travel as `PixelBuffer` (a `Send + Sync` wrapper;
+  `retained()` gives GPUI its buffer). Cargo warns that `socode-gpui` does
+  not use `socode-emulator` yet; the first phase that imports it clears that.
