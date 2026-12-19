@@ -1,6 +1,6 @@
-// SOCode 0.1.14's feature tour: one draw function per step of `tour.steps`
-// in 0.1.14.md. Each returns the shapes of an 800×450 stage `t` seconds after
-// the step opened. Images are served from updates.socode.dev/tour/0.1.14/
+// SOCode 0.1.15's feature tour: one draw function per step of `tour.steps`
+// in 0.1.15.md. Each returns the shapes of an 800×450 stage `t` seconds after
+// the step opened. Images are served from updates.socode.dev/tour/0.1.15/
 // (whats-new/README.md, "Feature tour").
 
 // Each image's size in pixels (drawn at half, as they are 2x captures).
