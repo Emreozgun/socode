@@ -371,7 +371,329 @@ with one working tap, so a dead end shows up before the rest is built.
 
 ### Phases
 
-(To be written by T2.)
+Written by T2 from the T1 findings. Every phase agent reads this whole file
+first; the "T1 findings" section is the specification, and a phase that
+changes a decision records it there and in the Progress log.
+
+#### Layout and ownership rules
+
+- New crate `crates/socode-emulator` (library, plus the binary
+  `socode-sim-helper`). It depends on no other SOCode crate, so the helper
+  stays small and the hub is testable alone. `socode-gpui` depends on it and
+  lists it in the workspace `members` (`crates/socode-gpui/Cargo.toml:108`).
+- The MCP server follows the browser bridge: tool schemas and the stdio
+  server in `crates/socode-core/src/emulator_bridge.rs`; calls arrive in the
+  app as jobs and run against the hub in
+  `crates/socode-gpui/src/shell/emulator_agent.rs` (modelled on
+  `shell/browser_agent.rs`).
+- Parallel phases share this one checkout (agents never build in nested
+  worktrees). Each phase edits only the files it owns below, stages them by
+  path (`git add <paths>`, never `git add -A`), and commits its own work. A
+  file not listed is owned by nobody: ask before touching it, or record the
+  need here.
+- A change to a frozen contract (P0) needs a note in the Progress log and a
+  message to the other running phases; keep such changes additive.
+- Every phase ends with `cargo fmt --manifest-path
+  crates/socode-gpui/Cargo.toml --all`, clippy clean, and the nextest suite
+  green. Tests that need a real simulator or emulator are `#[ignore]` with a
+  comment naming the device they need, and the phase runs them by hand
+  before calling itself done.
+
+#### Order
+
+```
+P0 contracts ──┬─▶ P1 iOS screen spike ──┬─▶ P3 iOS backend ─────┐
+               ├─▶ P2 hub and agent tools ┼─▶ P5 tab, input, settings ─┼─▶ P6 integration
+               └─▶ P4 Android backend ─────┴──────────────────────┘
+```
+
+- P0 is small and lands first (one agent, alone).
+- Wave 1, in parallel: P1, P2, P4. P1 is the riskiest piece; P2 and P4 do
+  not depend on its outcome, so a dead end in P1 still leaves an
+  Android-only feature.
+- Wave 2, in parallel: P3 (needs P1) and P5 (needs P1's renderer change and
+  P2's hub; it may start on P0's fake backend while P2 finishes).
+- Wave 3: P6 after P3, P4 and P5.
+- Stop rule: if P1 shows the IOSurface route cannot work, stop P3, record
+  the alternative and its cost under decision 5, and re-plan iOS before P5
+  builds iOS-specific UI.
+
+#### P0. Contracts and crate skeleton
+
+- Goal: the shared types every other phase codes against, so parallel
+  phases never edit the same file.
+- Covers: the contract parts of D16 (error codes), D1–D15 (tool schemas),
+  A14 (session types), the licence duties.
+- Owns:
+  - `crates/socode-emulator/Cargo.toml` with every dependency the plan
+    names (`objc2`, `block2`, `dispatch2`, `objc2-foundation`,
+    `objc2-io-surface`, `objc2-core-video`, `objc2-core-graphics`,
+    `objc2-video-toolbox`, `objc2-core-media`, `mach2`, `libc`, `roxmltree`,
+    `serde`, `serde_json`), `src/lib.rs` (module list with empty modules
+    for `ios`, `android`, `video`, `hub`, `mach`), and the `[[bin]]` entry
+    for `socode-sim-helper` with a stub `src/bin/socode-sim-helper.rs`.
+  - `src/contract.rs`: the backend trait and types from "Backend contract"
+    (T1 findings), plus `FrameSource` (how the UI gets the latest
+    `CFRetained<CVPixelBuffer>` and a "new frame" signal) and `InputSink`
+    (touch phases, key frames, buttons) used by the tab.
+  - `src/error.rs`: `ErrorCode` with every SOCode code and `Display` as
+    `"<code>: <sentence>"`.
+  - `src/hub_api.rs`: the hub's public API the UI and agent glue call
+    (`list_devices`, `attach`, `detach`, `shutdown`, `session_for`,
+    `frame_source`, `input_sink`, `subscribe` for state events), with a
+    `FakeBackend` and fake frame source (a generated NV12 test pattern)
+    behind `#[cfg(any(test, feature = "fake"))]` for P2 and P5.
+  - `src/tools.rs`: the `socode_emulator` tool names, argument structs
+    (`serde`) and answer structs from the MCP table, so P2's bridge and job
+    executor share one definition.
+  - The workspace `members` line and the `socode-emulator` dependency in
+    `crates/socode-gpui/Cargo.toml`.
+  - `NOTICE` entries and `docs/native/LICENSE-SERVE-SIM-APACHE`,
+    `docs/native/LICENSE-IDB-MIT`, `docs/native/LICENSE-SCRCPY-APACHE`, and
+    their listing in `scripts/bundle-macos.sh` (text in "Licenses to
+    carry").
+- Done: the workspace builds; unit tests for error formatting and tool
+  argument parsing (ranges, 2..64 points, absolute paths); no behaviour yet.
+- Brief: "Create `crates/socode-emulator` and the contract files listed
+  under P0 in task.md, using the Rust in 'Backend contract', the error table
+  and the MCP tool table from the T1 findings verbatim where given. Add the
+  fake backend. Add the three licence notices. Nothing else; commit, then
+  record in the Progress log that the contracts are frozen."
+
+#### P1. iOS screen and one tap (the risky spike)
+
+- Goal: prove the iOS route end to end: the simulator framebuffer shown
+  through GPUI's `surface()` with no copy, and one tap that reaches the
+  device.
+- Covers: decisions 4 and 5 in code, B1 (iOS), C1 (a tap), the renderer
+  parts of B2 and B3 (rounded corners, rotation), A12 step 3 (`probe`), and
+  open questions 1–8.
+- Depends on: P0.
+- Owns:
+  - `vendor/gpui-pre-apple/src/metal_renderer.rs`,
+    `vendor/gpui-pre-apple/src/shaders.metal` (BGRA branch, '420v',
+    `CVMetalTexture` lifetime fix, corner radii, rotation, tests);
+    `vendor/gpui-pre/src/scene.rs`, `vendor/gpui-pre/src/window.rs`,
+    `vendor/gpui-pre/src/elements/surface.rs` (the new `PaintSurface` fields
+    and builder methods `corner_radii`, `rotation`), and the cbindgen copy
+    under `vendor/gpui-pre-apple/vendor/gpui/` if `scene.rs` types change.
+  - `crates/socode-emulator/src/mach.rs` (the app side: `bootstrap_check_in`
+    rendezvous, receive thread, audit-pid check, dead-name notification,
+    `SurfaceMsg` / `FrameReadyMsg`), `src/ios/frameworks.rs`,
+    `src/ios/capture.rs`, `src/ios/hid.rs` (touch only),
+    `src/ios/helper_ipc.rs` (the length-prefixed JSON protocol, both sides),
+    `src/bin/socode-sim-helper.rs` (`serve` with `hello`, `start_capture`,
+    `touch`, `tap`, `ping`, `shutdown_helper`; and `probe`).
+  - `crates/socode-emulator/examples/sim_preview.rs`: a standalone GPUI
+    window that boots nothing, takes a booted simulator's UDID, starts the
+    helper, draws the surface with rounded corners and sends a tap on
+    click.
+- Done:
+  - Renderer tests from "Decision 4 settled" pass, plus corner-radius and
+    rotation tests.
+  - Unit tests: the surface selector (ported from
+    `FramebufferSurfaceSelectorTests.swift`), helper IPC framing, Mach
+    message layouts.
+  - By hand with a booted simulator: `cargo run -p socode-emulator --example
+    sim_preview -- <udid>` shows the live screen at display refresh, a click
+    on an app icon opens it, killing the helper leaves the last frame with a
+    "disconnected" mark, `socode-sim-helper probe` prints the Xcode version
+    and an empty `missing` list.
+  - Open questions 1–8 answered in task.md (pixel format, re-export of the
+    simulator's surface, tearing, rotation behaviour, Simulator.app,
+    buttons, colour, masked surface), with the decisions they lead to.
+- Brief: "Read task.md, especially 'Decision 4 settled', 'Decision 5
+  settled' and 'iOS: Orca's simctl use and serve-sim's native core'. The
+  proof in `/tmp/socode-t1/iosurface-ipc-proof/src/main.rs` (if still
+  present) shows the Mach route working. Build the renderer change first
+  with its tests, then the helper's capture and touch, then the preview
+  example. Boot a simulator yourself with `xcrun simctl boot` for manual
+  checks and shut it down after. Answer open questions 1–8 in task.md. If
+  the route fails, stop and write down why and the cheapest fallback."
+
+#### P2. Hub, lifecycle and agent tools
+
+- Goal: the platform-neutral core: sessions per worktree, lifecycle and
+  cleanup, opening preferences, and the `socode_emulator` MCP server, tested
+  against the fake backend.
+- Covers: A3, A5, A6, A9, A10, A11, A14, A15 (hub side), A16 (rewritten),
+  A17–A25, C7 (control state), D1–D16 routing and answers, D9 (from a frame
+  source), F3, F4.
+- Depends on: P0. Parallel with P1 and P4.
+- Owns:
+  - `crates/socode-emulator/src/hub/**` (registry, leases with per-device
+    claims, opening preference, default device order, census and pruning,
+    quit, idle rule, recent devices, pidfiles under `<data dir>/emulator/`).
+  - `crates/socode-emulator/src/screenshot.rs` (JPEG/PNG from BGRA and NV12
+    buffers; answers open question 22).
+  - `crates/socode-core/src/emulator_bridge.rs` and its registration:
+    `crates/socode-core/src/provider.rs` and `provider/acp.rs` (server
+    entries next to the sprint bridge), `crates/socode-gpui/src/main.rs`
+    (`emulator-mcp` subcommand, `configure`), `crates/socode-gpui/src/runtime.rs`
+    (environment).
+  - `crates/socode-core/src/control_state.rs`: `ControlState` moved out of
+    `browser/control.rs` so both bridges use it (the browser module
+    re-exports it; its behaviour must not change).
+  - `crates/socode-gpui/src/shell/emulator_agent.rs`: runs tool jobs
+    against the hub, opens a background emulator tab through a single
+    function P5 provides (`Shell::ensure_emulator_pane(worktree, show)`;
+    until P5 lands it is a stub that only logs).
+- Done:
+  - nextest unit tests for every lifecycle edge case listed under "Edge
+    cases from Orca's tests" that does not need a real device (shared
+    device survives, superseded attach, cleanup deferred while a claim is
+    open, workspace changed, quit shuts down only `booted_by_socode`,
+    census keeps records on an unknown answer, idle rule).
+  - Bridge tests like `sprint_bridge`'s: tool list, schemas, error codes,
+    `[untrusted]` prefixes, `emulator_exec` needs approval, feature off
+    answers `emulator_disabled`.
+  - In the running app with the fake backend enabled by
+    `SOCODE_EMULATOR_FAKE=1`: a conversation lists `emulator_*` tools,
+    `emulator_devices` answers, `emulator_attach` then `emulator_screenshot`
+    returns the test pattern.
+- Brief: "Read task.md, especially 'Core: devices, sessions, lifecycle'
+  and the MCP server section. Build the hub against the P0 contract and the
+  fake backend; port Orca's bridge and lease tests (paths given there) as
+  Rust tests first, then make them pass. Copy the browser bridge's structure
+  for the MCP server and job routing. Do not touch iOS or Android code."
+
+#### P3. iOS backend
+
+- Goal: everything iOS beyond the spike: device list, boot, all input,
+  accessibility, apps, logs, permissions, Device Hub handling.
+- Covers: A1, A2, A6, A7, A8, A12, A15, A26–A28 (iOS), C2, C4–C6 (iOS), C8,
+  C11, C12, D3–D14 (iOS), D20–D23, F1 (detection and repair; the keyboard
+  route is P6), F2, F5–F7.
+- Depends on: P1 (and P0). Parallel with P4 and P5.
+- Owns: `crates/socode-emulator/src/ios/**` except what P1 created (P3 may
+  extend P1's files now that P1 is done), `src/bin/socode-sim-helper.rs`,
+  `src/ax.rs` (the shared AX node normalization used by both platforms),
+  `src/keyboard.rs` (the US HID table shared with the tab), helper bundling
+  in `scripts/build.sh` (`--bin socode-sim-helper`) and
+  `scripts/bundle-macos.sh` (copy to `Contents/MacOS/`, `native_sign`).
+- Done:
+  - Unit tests: `simctl list -j` parsing (fixtures from this machine's
+    output), runtime names, selector resolution and ambiguity, AX
+    normalization (ported from Orca's normalization rules), HID keyboard
+    table, home-edge codes, GSEvent buffer layout, swipe-home sequence.
+  - Ignored integration tests run by hand on a simulator: boot, attach,
+    tap, gesture, type, button, rotate, AX, install/launch an app, open a
+    URL, logs, privacy, Device Hub detection, the framebuffer-missing
+    recovery.
+  - In the running app: an agent conversation runs "boot the iPhone
+    simulator, open Settings, read the AX tree, tap General, screenshot" end
+    to end through `socode_emulator`; `SOCode.app` built with
+    `scripts/build.sh` contains and signs `socode-sim-helper`.
+- Brief: "Read task.md's iOS section and the P1 notes in the Progress log.
+  Implement `EmulatorBackend` for iOS on top of the helper P1 built.
+  Validate every private selector's type encoding at helper start and
+  report mismatches through `probe`. Answer open questions 9–14 that you
+  can, and record them."
+
+#### P4. Android backend
+
+- Goal: Android devices and AVDs with a live screen, input and every agent
+  tool, using adb, the embedded scrcpy-server v5.1 jar and VideoToolbox.
+- Covers: the Android parts of A1–A6, A12, A13 (discovery and validation),
+  A15, A16, A29–A31, B1, C1, C3–C6, C14, D3–D14, D17, D18, D24–D26, F8, F9.
+- Depends on: P0. Parallel with P1 and P2; its frames are NV12, which the
+  current renderer already draws, so it does not wait for P1.
+- Owns: `crates/socode-emulator/src/android/**` (SDK discovery, adb runner,
+  `track-devices`, AVD boot, getprop and `config.ini`, uiautomator, logcat,
+  permissions, apps, scrcpy deploy and protocol), `src/video/**`
+  (VideoToolbox decoder), `crates/socode-emulator/assets/scrcpy/scrcpy-server-v5.1`
+  (the jar, SHA-256 checked in a test). The login-shell variable list in
+  `crates/socode-core/src/scm/shell.rs` (`keep` filter) is the one shared
+  file; change only that filter.
+- Done:
+  - Unit tests: `adb devices -l` and `track-devices` parsing (with the
+    `*` banner, CRLF, spaces in serials, `no permissions`), `config.ini`
+    and `.ini` parsing, logcat regex, uiautomator XML to normalized nodes,
+    every control message's bytes (Orca's protocol tests rewritten for
+    v5.1), the video framing state machine fed one byte at a time, desync
+    detection, the jar hash.
+  - Ignored integration tests on `Pixel_4_XL_API_33` and `diavo_api36`: boot
+    from AVD name, stream to decoded NV12 frames, tap, swipe, type ASCII and
+    Unicode, paste, rotate, AX, install and launch an APK, deep link,
+    logcat, shutdown.
+  - In the running app (with P2 merged): an agent attaches the API 36 AVD,
+    taps through Settings and returns a screenshot. Answers open questions
+    15–21.
+- Brief: "Read task.md's Android section; it has the scrcpy v5.1 protocol,
+  deploy sequence and VideoToolbox recipe. The scrcpy sources for v2.4,
+  v3.3.4 and v5.1 may still be in `/tmp/socode-t1/scrcpy-src/` (read only,
+  never build them). Implement `EmulatorBackend` for Android and the frame
+  source; keep the video reader thread free of decode work."
+
+#### P5. Emulator tab, input and settings
+
+- Goal: what the user sees: the emulator pane with device frame, toolbar,
+  picker and states; mouse, wheel, keyboard and paste input; user control;
+  the settings page; palette and shortcuts.
+- Covers: B2–B14, C1–C7 (UI side), C9, C10, C13, E1, E2, A9 and A10 (UI
+  parts), F3 (UI side).
+- Depends on: P1 (rounded corners and rotation in `surface()`) and P2 (the
+  hub); may start on P0's fake backend. Parallel with P3 and P4.
+- Owns:
+  - `crates/socode-gpui/src/emulator/**` (view, frame geometry, gesture,
+    wheel, toolbar, picker, copy), `crates/socode-gpui/src/shell/emulator_panes.rs`
+    (including `Shell::ensure_emulator_pane`, replacing P2's stub).
+  - Edits in `crates/socode-gpui/src/workspace.rs` (`emulator_panes` and
+    every site that lists pane maps), `shell.rs` (action, binding,
+    dispatch, `persist`), `shell/group_strip.rs`, `shell/tab_router.rs`
+    (`ClosedTab::Emulator`), `shell/session_handover.rs`,
+    `shell/everywhere.rs`, `settings/keymap.rs`, `settings/model.rs`,
+    `settings/pages/mod.rs`, `settings/pages/mobile_emulator.rs`,
+    `settings/preferences.rs`, `shell/settings.rs`, `assets.rs` and the new
+    icons.
+- Done:
+  - Unit tests: frame kind and chrome sizes, fit, rotation geometry, pointer
+    mapping and inverse rotation, home band, wheel state machine (ported
+    from Orca's tests), paste validation and chunking, keyboard capture
+    rules, workspace serialization round trip with emulator panes, close
+    delay cancel on reopen.
+  - In the running app: Cmd-Alt-Shift-E opens a "Mobile Emulator" pane to
+    the right; the picker lists iOS and Android devices with groups and
+    search; Connect boots and shows the device inside its frame; click,
+    drag, scroll and typing reach the device; Rotate and Home work; while an
+    agent drives the device, clicking shows "You have control" and the
+    agent gets `emulator_user_control`; closing the tab shuts down a device
+    SOCode booted after 1.5 s, reopening within that time keeps it; the
+    settings page shows availability, the SDK folder, opening mode and the
+    example prompts. Every icon-only button has a tooltip.
+- Brief: "Read task.md's UI section; it names every file, type and string.
+  Build against the hub API from P0 (use the fake backend until P2's hub is
+  in). Keep geometry, gesture and wheel logic GPUI-free in their own modules
+  with tests. Follow the browser pane code for placement, persistence and
+  reopen. Answer open questions 24–26."
+
+#### P6. Integration, Device Hub keyboard, docs and release
+
+- Goal: the whole feature working together on both platforms, the
+  remaining edge cases, and what ships.
+- Covers: F1's Device Hub keyboard route, C10 end to end, A14 and A16 across
+  real devices (two worktrees sharing a device, quit, switching), F3 end to
+  end, the docs, any open question left.
+- Depends on: P3, P4, P5.
+- Owns: `crates/socode-emulator/src/ios/device_hub_keyboard.rs` (new), a new
+  `docs/native/mobile-emulator.md` (user and agent guide, linked from
+  `docs/native/README.md`), fixes in any earlier phase's files (the owning
+  phases are done by now), release notes for the version that ships it.
+- Done:
+  - By hand, recorded in the Progress log: two worktrees with agents on
+    separate simulators in parallel; two worktrees sharing one Android
+    emulator, one detaching while the other keeps working; quit leaves a
+    user-booted simulator running and shuts down the ones SOCode booted;
+    Device Hub active: keyboard input still reaches the simulator, touch
+    shows the repair banner; turning the feature off closes tabs and makes
+    every tool answer `emulator_disabled`; a release build from
+    `scripts/release-macos.sh` runs the helper.
+  - Full nextest suite green; open questions list empty or each remaining
+    one moved to "Later" with a reason.
+- Brief: "Read task.md and the Progress log entries of P1–P5. Run the
+  end-to-end checks above on real devices, fix what breaks in whichever
+  files it takes, port the Device Hub keyboard route from the iOS section,
+  write `docs/native/mobile-emulator.md`, and close the open questions."
 
 ## T1 findings
 
@@ -2455,3 +2777,11 @@ Shared:
   Xcode 27.2; two serve-sim signature bugs found (`setCADebugOption:` and the
   screen-callback block types). New feature IDs listed under "Added by T1";
   open questions grouped by the phase that answers them. Next: T2.
+- 2026-12-19: T2 done. "Phases" written: P0 contracts and crate skeleton
+  (alone, first); wave 1 in parallel: P1 iOS screen spike (the risky
+  piece), P2 hub and agent tools, P4 Android backend; wave 2: P3 iOS backend
+  and P5 tab, input and settings; wave 3: P6 integration. New crate
+  `crates/socode-emulator` with the `socode-sim-helper` binary; MCP bridge in
+  `socode-core/src/emulator_bridge.rs`, jobs in
+  `socode-gpui/src/shell/emulator_agent.rs`. Each phase lists the files it
+  owns, its done checks and a starting brief. Next: P0.
