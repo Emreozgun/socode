@@ -1936,6 +1936,103 @@ dylib swizzling AVFoundation plus a host ring of four BGRA IOSurfaces with a
 64-byte shared-memory header, `Sources/SimCameraInjector/include/SimCamShared.h`),
 iPhone Duo hinge and panels (L5, new).
 
+#### P1 findings (on a real simulator)
+
+Observed by P1 on Xcode 27.2 (27B52), iOS 27.0, iPhone 18 Pro
+(1206x2622), macOS 27.2.1, M4 Pro, with `socode-sim-helper` and the
+`sim_preview` example (`crates/socode-emulator/examples/sim_preview.rs`).
+Open questions 1 to 8 are answered here.
+
+- Q1, pixel format: `'BGRA'`, 1206x2622, 4864 bytes per row (rows padded
+  to 64 bytes), alpha 255. Attachments: `IOSurfaceColorPrimaries = P3_D65`,
+  `IOSurfaceTransferFunction = IEC_sRGB` (Display P3), `IOSurfaceName =
+  SimFramebufferServer`. Decision: no blit; the renderer's BGRA branch
+  draws the simulator's own surface.
+- Q2, re-export: `IOSurfaceCreateMachPort` on CoreSimulator's surface works
+  from the helper; the app's `IOSurfaceLookupFromMachPort` gives the same
+  surface id, and `CVPixelBufferCreateWithIOSurface` wraps it as `'BGRA'`.
+  `start_capture` answers in 12-50 ms. Decision 5 holds unchanged.
+- Q3, tearing: not judged by eye. The session could not capture the screen
+  (no screen-recording permission; GPUI also stops drawing a window that is
+  not visible), so P5 must look at a live tab. The helper sends a tick
+  only after the frame callback (the surface's seed changed), and the
+  renderer samples at its next display-link frame, so a tear would need the
+  simulator to redraw during the GPU's read. Decision: keep the in-place
+  surface; add a ring of helper-owned surfaces only if P5 sees tearing.
+- Q4, rotation: the surface stays portrait-sized and the same surface (same
+  id, no `surfacesChangedCallback`); the guest draws the landscape UI
+  turned inside it (for `landscape_left` the content is turned
+  counter-clockwise, so `surface().rotation(SurfaceRotation::R90)` shows it
+  upright). The properties callback reports `uiOrientation` 3 for the
+  device's landscape_left (UIInterfaceOrientation numbering, not
+  UIDeviceOrientation). Touches are in the portrait framebuffer's
+  coordinates: a tap at framebuffer (0.60, 0.40) in landscape Safari pressed
+  the button drawn there. Decision: the view undoes its picture turn before
+  sending (R90 maps a shown point (u, v) to (v, 1 - u), R180 to
+  (1 - u, 1 - v), R270 to (1 - v, u); `sim_preview`'s `to_device`); the
+  iPhone home screen does not rotate.
+- Q5, Simulator.app: not needed. Capture, touch, buttons and
+  `lookup:@"PurpleWorkspacePort"` (rotation) all work with neither
+  Simulator.app nor Device Hub running. Decision (F2): never launch it.
+- Q6, buttons: `app_switcher` (Indigo button 0, down/up twice, 150 ms
+  apart) opens the app switcher and `lock` (button 1) locks the device, both
+  on Xcode 27.2. Note for P3: `simctl launch <udid> com.apple.springboard`
+  (our `home`) did not close an open app switcher.
+- Q7, colour: the bytes pass through untouched and equal `xcrun simctl io
+  <udid> screenshot` byte for byte (sampled pixels identical; that PNG is
+  tagged sRGB although the surface is P3). GPUI's `CAMetalLayer` has no
+  colour space, so the window server shows the values in the display's own
+  space: on a P3 display (every recent Mac's built-in screen) this matches a
+  colour-managed P3 view; on an sRGB external display colours are slightly
+  more saturated than in Simulator.app. Decision: keep pass-through (decision
+  4.4); tagging the layer per surface is a later item, not P5's.
+- Q8, the two surfaces: `surfacesChangedCallback` passes the framebuffer
+  (`framebufferSurface`) and the masked framebuffer
+  (`maskedFramebufferSurface`), both BGRA, same size and attachments. The
+  masked one has alpha 0 outside the device's rounded screen corners; the
+  plain one is opaque everywhere and includes the Dynamic Island drawn in
+  black (simctl's screenshot shows the masked corners as black instead).
+  Decision: draw the plain surface with SDF corner radii in the shader
+  (`surface().corner_radii(...)`, works for Android too); the masked
+  surface would need a second Mach transfer and a renderer path that keeps
+  alpha, which decision 4.5 forces to 1.
+
+Other things P1 learned:
+
+- SimulatorKit's display descriptors are ROCK remote-object proxies (class
+  `ROCKRemoteProxy-...-SimScreen-...-SimDisplayIOSurfaceRenderable-...`).
+  Blocks passed to them must carry their type signature, or
+  `registerScreenCallbacksWithUUID:...` throws an Objective-C exception
+  (which aborts a Rust process): `void (^)(void)` is `v8@?0`,
+  `void (^)(IOSurface *, IOSurface *)` `v24@?0@8@16`, the properties block
+  `v16@?0@8` (block2's `RcBlock::with_encoding`).
+- Proxies do not list forwarded methods in their class, so the encoding
+  check falls back to `methodSignatureForSelector:`; `objc2::msg_send!`
+  panics on them in debug builds (method not found), so the iOS code uses
+  its own checked `send!` (`src/ios/objc.rs`). `SOCODE_SIM_HELPER_TRACE=1`
+  logs every private call before it is made, the way to find the call
+  behind an Objective-C exception; `SOCODE_SIM_HELPER_LOG=1` copies the
+  helper's stderr to the app's.
+- `-[SimDeviceLegacyHIDClient sendWithMessage:...]`'s first argument
+  encodes as a pointer to the full `IndigoHIDMessageStruct`; the check
+  accepts any pointer there.
+- `dispatch_set_qos_class_floor` on an active queue traps; the capture
+  queue gets its QoS from `dispatch_queue_attr_make_with_qos_class`.
+- Frame ticks: none while the screen is still, about 55 per second while it
+  animates (the guest's own rate), each reaching the `FrameSource` as one
+  `bump`.
+- Device Hub (F1): while Xcode's Device Hub ran, `notifyutil -g
+  com.apple.coredevice.dtuhidd.active` answered 1 for every booted device
+  and Indigo touches were ignored. Quitting Device Hub shut down every
+  simulator it had (both booted devices went to Shutdown); afterwards the
+  flag was 0 and touches worked. P3 must not quit Device Hub on the user's
+  behalf; it reports F1 instead.
+- A tap sent right after a fresh boot, or as the first message of a new
+  HID client, can be lost. The helper opens its HID client during
+  `start_capture`, and `Booted` alone is not "ready" (as T1 noted).
+- When the app exits, the helper exits too (stdin EOF); no helper was left
+  over after any test run.
+
 ### UI: the emulator tab, input, settings (B, C, E)
 
 Orca prefixes: `EP/` = `src/renderer/src/components/emulator-pane/`,
@@ -2707,26 +2804,8 @@ COPY 278, PASTE 279.
 Settle these in the phase named; record the answer here and remove it from
 this list.
 
-iOS, phase 1 (on a real simulator):
-
-1. What is the framebuffer's real `IOSurfaceGetPixelFormat` and bytes per
-   row on Xcode 27.2: BGRA, or 10-bit / P3? If not BGRA, the helper blits
-   into a BGRA surface of its own.
-2. Does `IOSurfaceCreateMachPort` on the simulator's own surface (created by
-   CoreSimulator, not the helper) work from the helper?
-3. Tearing: is it visible when GPUI samples the in-place surface? If so, the
-   helper blits into a ring of its own surfaces and sends the ring index with
-   the frame tick.
-4. Does rotation replace the surface with a landscape-sized one or keep it
-   portrait, and are touch coordinates in landscape relative to the rotated
-   framebuffer or the portrait digitizer?
-5. Do capture, HID or `lookup:@"PurpleWorkspacePort"` need Simulator.app
-   running (F2)?
-6. Are `app_switcher` (Indigo button 0 twice) and `lock` (button 1) still
-   honoured on Xcode 27, given the home press is dropped?
-7. Colour: does passing the bytes through look right next to Simulator.app?
-8. What are the two IOSurfaces in `surfacesChangedCallback`, and could
-   `maskedFramebufferSurface` give rounded corners for free?
+iOS, phase 1: questions 1 to 8 are answered in "P1 findings (on a real
+simulator)" (iOS section); the numbers below keep their places.
 
 iOS, later phases:
 
@@ -2859,3 +2938,30 @@ Shared:
   may answer `SelectionRequired`), and replace the stub
   `Shell::ensure_emulator_pane(worktree, show, window, cx)` that `OpenTab`
   events call; `emulator_bridge::set_enabled` follows the enable switch.
+- 2026-12-19: P1 done. Renderer (b30b13d): BGRA and '420v' surfaces,
+  unsupported formats skipped, `CVMetalTexture`s kept until the command
+  buffer completes, `surface().corner_radii(...)` and
+  `.rotation(SurfaceRotation::R0..R270)` (clockwise; with a quarter turn
+  `object_fit` uses the swapped size), `Window::paint_surface_with`; 8
+  renderer tests. iOS (62fae36): `src/mach.rs` + `src/mach/` (rendezvous,
+  receive thread with audit-pid check and dead-name notification,
+  `SurfaceMsg`/`FrameReadyMsg`), `src/ios/` (`objc` checked messaging,
+  `plist`, `frameworks` with `probe`, `selector` ported with its tests,
+  `capture`, `hid` with touch and, for questions 5 and 6, `button` and
+  `rotate`, `helper_ipc` both sides, `serve`, `client` for the app side:
+  `HelperProcess::spawn(helper, udid)`, `request`, `frames()`,
+  `on_event`, `kill`, `shutdown`, `find_helper()`); `socode-sim-helper`
+  `serve` (hello, start_capture, stop_capture, touch, tap, button, rotate,
+  ping, shutdown_helper) and `probe` (Xcode 27.2, 27B52, empty `missing`).
+  Example (55991eb): `sim_preview <udid>` plus scripted `--headless`,
+  `--snapshot`, `--tap`, `--click`, `--rotate`, `--button`,
+  `--kill-after`. Checked on a simulator: live frames into the
+  `FrameSource`, a click through GPUI's mouse events opens Settings, a
+  killed helper leaves the last frame marked disconnected, the renderer
+  draws the live surface with rounded corners and turned. Not checked: the
+  window on screen by eye (no screen capture in this session). Open
+  questions 1-8 answered in "P1 findings". Deviation, additive: the helper
+  protocol has `button` and `rotate` already (P3 extends them); the `fake`
+  frame source is reused by the Mach tests. The example's dev-dependencies
+  (gpui with test-support, gpui_apple, image, async-channel) build with the
+  crate's tests.
