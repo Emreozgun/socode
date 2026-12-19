@@ -744,6 +744,7 @@ mod tests {
             "settings-nav-terminal",
             "settings-nav-keybindings",
             "settings-nav-browser",
+            "settings-nav-mobileemulator",
             "settings-nav-chat",
             "settings-nav-providers",
             "settings-nav-performance",

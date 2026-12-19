@@ -128,7 +128,7 @@ impl Render for EmulatorWindow {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
-            .bg(theme::pane_fill())
+            .bg(theme::background_base())
             .text_color(theme::content(1.))
             .child(self.view.clone())
     }

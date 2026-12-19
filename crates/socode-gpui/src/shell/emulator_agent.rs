@@ -31,8 +31,13 @@ fn backends() -> Vec<Arc<dyn EmulatorBackend>> {
     let mut backends: Vec<Arc<dyn EmulatorBackend>> = Vec::new();
     if std::env::var(ENV_FAKE).as_deref() == Ok("1") {
         use socode_emulator::hub_api::fake::FakeBackend;
-        backends.push(Arc::new(FakeBackend::ios().animate(15)));
-        backends.push(Arc::new(FakeBackend::android().animate(15)));
+        let fakes = FAKES.get_or_init(|| {
+            vec![
+                Arc::new(FakeBackend::ios().animate(15)),
+                Arc::new(FakeBackend::android().animate(15)),
+            ]
+        });
+        backends.extend(fakes.iter().map(|f| f.clone() as Arc<dyn EmulatorBackend>));
         return backends;
     }
     #[cfg(target_os = "macos")]
@@ -44,6 +49,12 @@ fn backends() -> Vec<Arc<dyn EmulatorBackend>> {
     backends.push(android_backend());
     backends
 }
+
+/// The fake backends of `SOCODE_EMULATOR_FAKE=1` (iOS, then Android), for
+/// the emulator self-test to read what the tab sent.
+pub(crate) static FAKES: std::sync::OnceLock<
+    Vec<Arc<socode_emulator::hub_api::fake::FakeBackend>>,
+> = std::sync::OnceLock::new();
 
 /// The Android backend (P4), kept to follow the SDK folder chosen in
 /// Settings (A13).
@@ -62,6 +73,38 @@ fn android_backend() -> Arc<dyn EmulatorBackend> {
             }))
         })
         .clone()
+}
+
+/// A Dock-launched app has no ANDROID_* variables and a bare PATH: the
+/// login shell's are read once, off the main thread, and the Android
+/// backend follows them (the process's own still win).
+fn read_android_login_env(cx: &App) {
+    #[cfg(target_os = "macos")]
+    cx.background_executor()
+        .spawn(async move {
+            let Some(android) = ANDROID.get() else {
+                return;
+            };
+            let vars = socode_core::scm::login_shell_vars(&socode_emulator::android::ANDROID_VARS);
+            let path = socode_core::scm::terminal_search_path();
+            let mut config = android.config();
+            for (key, value) in vars {
+                config.env.vars.entry(key).or_insert(value);
+            }
+            if !path.is_empty() {
+                config.env.search_path = Some(path);
+            }
+            android.set_config(config);
+        })
+        .detach();
+    #[cfg(not(target_os = "macos"))]
+    let _ = cx;
+}
+
+/// The Android backend, when this build runs it (not with fake devices).
+#[cfg(target_os = "macos")]
+pub(crate) fn android() -> Option<Arc<socode_emulator::android::AndroidBackend>> {
+    ANDROID.get().cloned()
 }
 
 /// The Android SDK folder chosen in Settings; `None` finds it (A13).
@@ -146,6 +189,7 @@ pub(crate) fn start(cx: &mut App) {
     })
     .detach();
 
+    read_android_login_env(cx);
     start_dev_hook();
 
     // A14: stop every stream and shut down what SOCode booted, within the

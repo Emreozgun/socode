@@ -304,6 +304,55 @@ impl EmulatorView {
         (w.max(320.), h + toolbar::HEIGHT)
     }
 
+    /// For the self-test: the screen's rectangle in the window, the
+    /// session, whether the picker is open and the keyboard captured.
+    #[cfg(feature = "selftest")]
+    pub(crate) fn probe(&self) -> serde_json::Value {
+        let screen = (self.body.get().zip(self.screen)).map(|(body, screen)| {
+            [
+                f32::from(body.origin.x) + screen.x,
+                f32::from(body.origin.y) + screen.y,
+                screen.w,
+                screen.h,
+            ]
+        });
+        serde_json::json!({
+            "screen": screen,
+            "session": self.session.as_ref().map(|s| serde_json::json!({
+                "device": s.device.0,
+                "name": s.name,
+                "state": s.state,
+                "orientation": s.orientation,
+                "user_control": s.user_control.map(|d| d.as_secs_f32()),
+                "agent_active": s.agent_active,
+            })),
+            "busy": self.busy.map(|b| format!("{b:?}")),
+            "error": self.error,
+            "selection": self.selection,
+            "picker": self.picker.is_some(),
+            "devices": self.devices.as_ref().map(|d| d.devices.len()),
+            "capturing": self.keys.is_capturing(),
+            "frame": self.stream.as_ref().and_then(|s| s.frames.size()),
+            "following": self.stream.as_ref().is_some_and(|s| s.following.is_some()),
+            "turn": format!("{:?}", self.geometry().turn),
+            "visual": self.visual,
+            "title": self.title(),
+            "in_window": self.in_window,
+        })
+    }
+
+    /// For the self-test: pick a device as the picker's row does.
+    #[cfg(feature = "selftest")]
+    pub(crate) fn pick_device(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.attach(Some(id.to_string()), cx);
+    }
+
+    /// For the self-test: the toolbar's Rotate.
+    #[cfg(feature = "selftest")]
+    pub(crate) fn press_rotate(&mut self, cx: &mut Context<Self>) {
+        self.rotate(cx);
+    }
+
     // ---- Session and stream -------------------------------------------------
 
     fn hub_event(&mut self, event: &HubEvent, cx: &mut Context<Self>) {
@@ -871,6 +920,25 @@ impl EmulatorView {
         let turn = self.geometry().turn;
         let shown = gesture::normalize_clamped(point, screen);
         let anchor = gesture::to_device(turn, shown.0, shown.1);
+        // Android scrolls with real wheel events over scrcpy (GPUI's pixel
+        // deltas, unflipped; the backend makes notches of them). The drag
+        // below is for iOS, which has no wheel.
+        #[cfg(target_os = "macos")]
+        if self.platform() == Some(Platform::Android)
+            && let Some(android) = crate::shell::emulator_agent::android()
+            && let Some(device) = self.stream.as_ref().map(|s| s.device.clone())
+        {
+            self.user_input();
+            let (dx, dy) = (f64::from(delta.0), f64::from(delta.1));
+            cx.background_executor()
+                .spawn(async move {
+                    if let Err(error) = android.scroll(&device, anchor.0, anchor.1, dx, dy) {
+                        log::warn!("emulator: scroll not sent: {error}");
+                    }
+                })
+                .detach();
+            return;
+        }
         let now = wheel_now();
         if !self.wheel.is_active() {
             self.user_input();

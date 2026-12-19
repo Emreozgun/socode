@@ -263,6 +263,18 @@ fn is_executable_file(path: &Path) -> bool {
     }
 }
 
+/// The login shell's values of `keys` (PATH and the Android SDK
+/// variables are kept). Blocking: the first call runs the shell.
+pub fn login_shell_vars_named(keys: &[&str]) -> HashMap<String, String> {
+    let Ok(mut cache) = LOGIN_SHELL_ENV.lock() else {
+        return HashMap::new();
+    };
+    let map = cache.get_or_insert_with(load_login_shell_env);
+    keys.iter()
+        .filter_map(|key| Some((key.to_string(), map.get(*key)?.clone())))
+        .collect()
+}
+
 fn login_shell_path() -> Option<String> {
     let mut cache = LOGIN_SHELL_ENV.lock().ok()?;
     if cache.is_none() {

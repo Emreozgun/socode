@@ -47,6 +47,8 @@ mod empty_workspace;
 // The mobile emulator's hub and tool jobs (P2), and its panes (P5).
 pub(crate) mod emulator_agent;
 mod emulator_panes;
+#[cfg(feature = "selftest")]
+mod emulator_selftest;
 mod everywhere;
 mod file_panes;
 mod group_strip;
@@ -8266,6 +8268,8 @@ impl Render for Shell {
             self.start_database_footer(window, cx);
             #[cfg(feature = "selftest")]
             self.start_code_selftest(window, cx);
+            #[cfg(feature = "selftest")]
+            self.start_emulator_selftest(window, cx);
             // For measuring the browser: a page at this address on launch,
             // with its docked DevTools if `SOCODE_BROWSER_OPEN_DEVTOOLS=1`.
             if let Some(url) = std::env::var("SOCODE_BROWSER_OPEN")
