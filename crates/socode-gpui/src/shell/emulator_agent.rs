@@ -171,6 +171,18 @@ pub(crate) fn start(cx: &mut App) {
 
     let (send, events) = async_channel::unbounded::<HubEvent>();
     hub.subscribe(Box::new(move |event| {
+        // Every failed attach (the tab's or an agent's) reaches gpui.log,
+        // with the hub's sentence (an AVD's last output, a missing SDK).
+        if let HubEvent::AttachFailed { worktree, error } = event
+            && error.code != socode_emulator::ErrorCode::AttachSuperseded
+        {
+            log::warn!(
+                "emulator: attach in {} failed: {}: {}",
+                worktree.display(),
+                error.code,
+                error.message
+            );
+        }
         let _ = send.try_send(event.clone());
     }))
     .detach();

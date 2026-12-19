@@ -3631,3 +3631,27 @@ Questions 24 to 26 are answered in "P5 findings" (UI section).
     through Device Hub.
   - Settings → Mobile Emulator: turn it on or off, the Android SDK folder,
     which device opens, pane or window, and example prompts.
+- 2026-12-19, fix after P6 (Android "does not open" in the dev app): the
+  user's standalone Mobile Emulator tab belonged to a conversation whose
+  worktree folder had been removed. Every attach booted the AVD (cagdass,
+  then avd_35_playsotre), started the stream, then failed the hub's A18
+  folder check (`WorkspaceChanged`), shut the AVD down again and showed only
+  Orca's general "Could not start the emulator" (the tab showed the hub's
+  sentence for a few codes only); nothing reached gpui.log. Not the
+  environment: the selftest under `env -i` boots and streams AVDs. Fixed:
+  the hub refuses an attach for a missing folder before booting anything,
+  naming the folder; the tab shows the hub's message for every code (the
+  general sentence only when it is empty); every failed attach is logged
+  to gpui.log (`emulator: attach in <folder> failed: <code>: <message>`);
+  `avd:<name>` also matches the AVD's running emulator, so a second pick
+  while it boots no longer turns into "The saved device is no longer on
+  this computer" and shuts the first boot down. Self-test hooks:
+  `SOCODE_EMULATOR_SELFTEST_FIRST=<device>` connects another device first
+  (a switch), `SOCODE_EMULATOR_SELFTEST_REPICK_MS=<ms>` picks the device
+  again while it starts. Verified with the self-test under `env -i`: a
+  deleted folder gives the new sentence and the log line with nothing
+  booted; `avd:cagdass` with a re-pick after 3 s connects in 10.5 s and
+  streams (every step passes but the Settings-row click, test state as in
+  P6), then shuts down. Seen on the way, not fixed: after an iOS-to-Android
+  switch the old simulator's helper restarts once and logs
+  `device_not_booted`.

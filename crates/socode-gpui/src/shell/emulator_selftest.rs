@@ -860,9 +860,34 @@ impl Driver {
             probe["devices"].as_u64() > Some(0),
             probe,
         );
+        // A switch from another device, the way a user picks one after
+        // another (`SOCODE_EMULATOR_SELFTEST_FIRST=<device id>`).
+        if let Some(first) = std::env::var_os("SOCODE_EMULATOR_SELFTEST_FIRST") {
+            let first = first.to_string_lossy().into_owned();
+            let started = std::time::Instant::now();
+            self.view_do(cx, move |view, cx| view.pick_device(&first, cx));
+            let probe = self
+                .until(cx, 240_000, |p| {
+                    p["session"]["state"] == "live" && p["interactive"] == true
+                })
+                .await;
+            self.record(
+                "connect the first device before switching",
+                probe["session"]["state"] == "live" && probe["interactive"] == true,
+                json!({ "seconds": started.elapsed().as_secs_f32(), "probe": probe }),
+            );
+        }
         let started = std::time::Instant::now();
         let id = device.to_string();
         self.view_do(cx, move |view, cx| view.pick_device(&id, cx));
+        if let Some(ms) = std::env::var("SOCODE_EMULATOR_SELFTEST_REPICK_MS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+        {
+            self.pause(cx, ms).await;
+            let id = device.to_string();
+            self.view_do(cx, move |view, cx| view.pick_device(&id, cx));
+        }
         let probe = self
             .until(cx, 240_000, |p| {
                 p["session"]["state"] == "live" && p["interactive"] == true

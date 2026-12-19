@@ -125,9 +125,18 @@ pub fn remember(device: &Device, recent: &[RecentDevice], now: &str) -> Vec<Rece
 }
 
 /// Whether `target` (a configured default or a selector from the picker)
-/// names `device`: its id, or an AVD's name.
+/// names `device`: its id, or an AVD's name. `avd:<name>` also names the
+/// AVD's running emulator, which the list shows under its serial once adb
+/// sees it (a choice made while it was still stopped stays valid).
 pub fn matches_target(device: &Device, target: &str) -> bool {
-    device.id.as_str() == target || (is_android_virtual(device) && device.name == target)
+    if device.id.as_str() == target {
+        return true;
+    }
+    if !is_android_virtual(device) {
+        return false;
+    }
+    let name = target.strip_prefix(DeviceId::AVD_PREFIX).unwrap_or(target);
+    device.name == name
 }
 
 /// The worktree's current device if it is listed, available and booted.
@@ -318,6 +327,44 @@ mod tests {
             name: id.into(),
             last_used_at: "2026-12-19T00:00:00Z".into(),
         }
+    }
+
+    /// The picker's `avd:<name>` keeps naming the AVD once its emulator is
+    /// listed under its serial (a second pick while it boots).
+    #[test]
+    fn an_avd_target_names_its_running_emulator() {
+        let stopped = device(
+            Platform::Android,
+            "avd:cagdass",
+            "cagdass",
+            DeviceKind::Avd,
+            DeviceState::Shutdown,
+        );
+        let running = device(
+            Platform::Android,
+            "emulator-5554",
+            "cagdass",
+            DeviceKind::Emulator,
+            DeviceState::Booting,
+        );
+        let phone = device(
+            Platform::Android,
+            "R5CT1234",
+            "cagdass",
+            DeviceKind::Physical,
+            DeviceState::Booted,
+        );
+        for target in ["avd:cagdass", "cagdass"] {
+            assert!(matches_target(&stopped, target), "{target}");
+            assert!(matches_target(&running, target), "{target}");
+            assert!(!matches_target(&phone, target), "{target}");
+        }
+        assert!(matches_target(&running, "emulator-5554"));
+        assert!(!matches_target(&running, "avd:other"));
+        assert!(!matches_target(
+            &iphone("cagdass", DeviceState::Booted),
+            "avd:cagdass"
+        ));
     }
 
     #[test]

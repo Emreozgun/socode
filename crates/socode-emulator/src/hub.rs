@@ -230,10 +230,25 @@ fn superseded() -> EmulatorError {
     )
 }
 
-fn workspace_changed() -> EmulatorError {
+fn workspace_changed(worktree: &Path) -> EmulatorError {
     EmulatorError::new(
         ErrorCode::WorkspaceChanged,
-        "The worktree went away while its device was starting.",
+        format!(
+            "The folder of this emulator ({}) went away while its device was starting.",
+            worktree.display()
+        ),
+    )
+}
+
+/// The worktree's folder is gone before the attach starts (a removed
+/// worktree): nothing is booted for it.
+fn worktree_missing(worktree: &Path) -> EmulatorError {
+    EmulatorError::new(
+        ErrorCode::WorkspaceChanged,
+        format!(
+            "The folder of this emulator ({}) no longer exists. Open the emulator from a conversation whose folder exists.",
+            worktree.display()
+        ),
     )
 }
 
@@ -1193,6 +1208,11 @@ impl EmulatorHub {
                 _ => Ok(()),
             }
         };
+        // A device started for a folder that is gone would be shut down
+        // again right after its boot (A18): refuse before booting anything.
+        if !inner.worktree_exists(worktree) {
+            return Err(worktree_missing(worktree));
+        }
         let current = inner
             .lock()
             .worktrees
@@ -1322,7 +1342,7 @@ impl EmulatorHub {
         }
         if !inner.worktree_exists(worktree) {
             lease.release(true);
-            return Err(workspace_changed());
+            return Err(workspace_changed(worktree));
         }
         let device = lease.device.clone();
         let now = inner.now();

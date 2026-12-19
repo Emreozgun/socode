@@ -63,25 +63,13 @@ pub(crate) fn selection_message(reason: SelectionRequired) -> &'static str {
     }
 }
 
-/// An attach failure as the tab shows it: the hub's own sentence for the
-/// errors that say what to do, Orca's general one otherwise.
+/// An attach failure as the tab shows it: the hub's own sentence, which says
+/// what failed (an AVD's last output, a missing SDK, a folder that is gone),
+/// and Orca's general one only when the hub gave none.
 pub(crate) fn attach_error(error: &EmulatorError) -> String {
     match error.code {
         ErrorCode::Disabled => DISABLED.into(),
-        ErrorCode::SetupMissing
-        | ErrorCode::DeviceNotFound
-        | ErrorCode::DeviceUnavailable
-        | ErrorCode::BootTimeout
-        | ErrorCode::HelperFailed
-        | ErrorCode::NotReady
-        | ErrorCode::InputBlocked
-        | ErrorCode::Unsupported
-        | ErrorCode::CommandFailed
-        | ErrorCode::Timeout
-            if !error.message.is_empty() =>
-        {
-            error.message.clone()
-        }
+        _ if !error.message.trim().is_empty() => error.message.trim().to_string(),
         _ => START_FAILED.into(),
     }
 }
@@ -210,10 +198,20 @@ mod tests {
     }
 
     #[test]
-    fn errors_keep_the_hubs_advice_and_fall_back_to_orcas_sentence() {
+    fn errors_keep_the_hubs_sentence_and_fall_back_to_orcas() {
         let setup = EmulatorError::new(ErrorCode::SetupMissing, "Install Xcode.");
         assert_eq!(attach_error(&setup), "Install Xcode.");
+        // Every code keeps its sentence: a removed worktree used to read
+        // only as "Could not start the emulator".
+        let gone = EmulatorError::new(
+            ErrorCode::WorkspaceChanged,
+            "The folder of this emulator (/x) no longer exists.",
+        );
+        assert_eq!(attach_error(&gone), gone.message);
         let other = EmulatorError::new(ErrorCode::InvalidArgument, "bad selector");
-        assert_eq!(attach_error(&other), START_FAILED);
+        assert_eq!(attach_error(&other), "bad selector");
+        let silent = EmulatorError::new(ErrorCode::HelperFailed, " ");
+        assert_eq!(attach_error(&silent), START_FAILED);
+        assert_eq!(attach_error(&EmulatorError::disabled()), DISABLED);
     }
 }

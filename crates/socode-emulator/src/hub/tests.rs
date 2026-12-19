@@ -569,7 +569,6 @@ fn a_new_lease_waits_for_the_running_cleanup() {
 fn a_claim_counts_before_an_earlier_lease_cleans_up() {
     let w = World::new();
     w.gone.lock().unwrap().insert(wt("first"));
-    w.gone.lock().unwrap().insert(wt("second"));
     let gate = w.ios.hold("ensure_booted");
     let second = w.spawn(|hub| {
         hub.attach(AttachRequest {
@@ -581,6 +580,8 @@ fn a_claim_counts_before_an_earlier_lease_cleans_up() {
         })
     });
     gate.wait_entered();
+    // The second worktree goes away while its device starts.
+    w.gone.lock().unwrap().insert(wt("second"));
     let first = w.attach("first", Some(FAKE_IPHONE_UDID), AttachOrigin::Agent);
     assert_eq!(first.unwrap_err().code, ErrorCode::WorkspaceChanged);
     assert_eq!(w.ios.count("stop_session"), 0);
@@ -667,17 +668,47 @@ fn a_newer_user_choice_supersedes_an_attach_in_flight() {
 #[test]
 fn an_attach_whose_worktree_went_away_lets_the_device_go() {
     let w = World::new();
+    let gate = w.ios.hold("ensure_booted");
+    let attach = w.spawn(|hub| {
+        hub.attach(AttachRequest {
+            worktree: wt("a"),
+            device: Some(FAKE_IPHONE_UDID.into()),
+            platform: None,
+            origin: AttachOrigin::Agent,
+            show: false,
+        })
+    });
+    gate.wait_entered();
     w.gone.lock().unwrap().insert(wt("a"));
-    let err = w
-        .attach("a", Some(FAKE_IPHONE_UDID), AttachOrigin::Agent)
-        .unwrap_err();
+    gate.open();
+    let err = attach.join().unwrap().unwrap_err();
     assert_eq!(err.code, ErrorCode::WorkspaceChanged);
+    assert!(err.message.contains("went away"), "{}", err.message);
     assert_eq!(w.active("a"), None);
     assert_eq!(w.ios.count("shutdown"), 1);
     assert!(w.events().iter().any(|e| matches!(
         e,
         HubEvent::AttachFailed { error, .. } if error.code == ErrorCode::WorkspaceChanged
     )));
+}
+
+/// A tab whose folder is already gone (a removed worktree) boots nothing:
+/// before, the device booted, streamed and was shut down again, and the tab
+/// only said "Could not start the emulator".
+#[test]
+fn an_attach_for_a_missing_folder_boots_nothing() {
+    let w = World::new();
+    w.gone.lock().unwrap().insert(wt("removed"));
+    let avd = DeviceId::avd(FAKE_AVD_NAME);
+    for origin in [AttachOrigin::User, AttachOrigin::Agent] {
+        let err = w.attach("removed", Some(avd.as_str()), origin).unwrap_err();
+        assert_eq!(err.code, ErrorCode::WorkspaceChanged);
+        assert!(err.message.contains("no longer exists"), "{}", err.message);
+        assert!(err.message.contains("removed"), "{}", err.message);
+    }
+    assert_eq!(w.android.count("ensure_booted"), 0);
+    assert_eq!(w.android.count("start_session"), 0);
+    assert_eq!(w.active("removed"), None);
 }
 
 /// A16: switching a worktree's device shuts down a simulator SOCode booted
