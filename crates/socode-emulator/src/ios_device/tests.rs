@@ -9,7 +9,7 @@ use crate::contract::{
     FrameSource, InputEvent, LogQuery, Orientation, Platform, StopScope, StreamKind,
 };
 use crate::error::{EmulatorError, ErrorCode};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -471,10 +471,12 @@ fn a_failed_mirror_keeps_the_session_with_a_note() {
     let (backend, _, screens) = backend("wired");
     screens.fail.store(true, Ordering::SeqCst);
     backend.start_session(&iphone()).unwrap();
-    assert!(backend
-        .screen_note(&iphone())
-        .unwrap()
-        .contains("did not appear"));
+    assert!(
+        backend
+            .screen_note(&iphone())
+            .unwrap()
+            .contains("did not appear")
+    );
 }
 
 #[test]
@@ -693,4 +695,35 @@ fn real_devicectl_read_only() {
             eprintln!("  model {:?}", device.model_id);
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn capture_device_is_picked_by_udid_or_as_the_only_ios_screen() {
+    use super::capture::{CaptureDeviceInfo, pick_capture_device};
+    let info = |id: &str, model: &str| CaptureDeviceInfo {
+        unique_id: id.into(),
+        name: "Test iPhone".into(),
+        model_id: model.into(),
+    };
+    let udid = "00008140-0000000000000001";
+    // macOS 27 names the screen with a UUID of its own: the only iOS screen wins.
+    let one = [
+        info("CAPTURE-CARD", "UVC Camera"),
+        info("11111111-2222-4333-8444-555555555555", "iOS Device"),
+    ];
+    assert_eq!(pick_capture_device(&one, udid), Some(1));
+    // A unique id that is the UDID wins over other iOS screens.
+    let two = [
+        info("11111111-2222-4333-8444-555555555555", "iOS Device"),
+        info("000081400000000000000001", "iOS Device"),
+    ];
+    assert_eq!(pick_capture_device(&two, udid), Some(1));
+    // Two iOS screens and no UDID match: ambiguous.
+    let ambiguous = [
+        info("11111111-2222-4333-8444-555555555555", "iOS Device"),
+        info("66666666-7777-4888-8999-AAAAAAAAAAAA", "iOS Device"),
+    ];
+    assert_eq!(pick_capture_device(&ambiguous, udid), None);
+    assert_eq!(pick_capture_device(&[], udid), None);
 }

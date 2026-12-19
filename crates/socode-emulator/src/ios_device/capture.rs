@@ -3,10 +3,13 @@
 //!
 //! macOS hides iOS devices from AVFoundation until a process sets
 //! CoreMediaIO's `kCMIOHardwarePropertyAllowScreenCaptureDevices` on the
-//! system object. The device then shows up (after a moment) as an external
-//! muxed `AVCaptureDevice` whose `uniqueID` is the device's UDID without
-//! dashes. An `AVCaptureSession` with an `AVCaptureVideoDataOutput` asking
-//! for `'420f'` hands every frame to a delegate built with `define_class!`,
+//! system object. The device then shows up (after a moment, and only while
+//! the main run loop runs) as an external muxed `AVCaptureDevice` with the
+//! model id "iOS Device". Its `uniqueID` is not the device's UDID on macOS
+//! 27 (it is a separate UUID), so [`pick_capture_device`] matches the UDID
+//! when it can and otherwise takes the only iOS screen connected. An `AVCaptureSession` with an `AVCaptureVideoDataOutput` asking
+//! for BGRA (the screen device offers no '420f'; checked on an iPhone 16 Pro,
+//! 1206x2622 at about 36 frames a second) hands every frame to a delegate built with `define_class!`,
 //! which publishes the `CVPixelBuffer` straight into the session's
 //! [`FrameSource`] (no copy; GPUI's `surface()` draws it).
 //!
@@ -17,16 +20,16 @@
 //! it (the bundle's `NSCameraUsageDescription` is the prompt's text).
 
 use super::devicectl::normalized_udid;
-use crate::contract::{FrameSource, PixelBuffer, PIXEL_FORMAT_NV12_FULL};
+use crate::contract::{FrameSource, PIXEL_FORMAT_BGRA, PixelBuffer};
 use crate::error::{EmulatorError, ErrorCode};
 use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchRetained};
-use objc2::rc::{autoreleasepool, Retained};
+use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject, AnyProtocol, Bool, NSObject};
-use objc2::{define_class, msg_send, AnyThread, ClassType, DefinedClass};
+use objc2::{AnyThread, ClassType, DefinedClass, define_class, msg_send};
 use objc2_core_foundation::CFRetained;
 use objc2_core_video::CVPixelBuffer;
-use std::ffi::{c_void, CStr};
+use std::ffi::{CStr, c_void};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -139,7 +142,28 @@ type SetPropertyData = unsafe extern "C" fn(
 ) -> i32;
 
 /// Lets AVFoundation see iOS devices connected over USB (once per process).
+///
+/// The property only takes effect when set on the main thread while its run
+/// loop runs (set from another thread, the device never appears), so a call
+/// from another thread hands the work to the main queue and returns; the
+/// callers then wait for the device to appear.
 pub fn allow_screen_capture_devices() -> Result<(), EmulatorError> {
+    static QUEUED: OnceLock<()> = OnceLock::new();
+    // SAFETY: plain libc query.
+    if unsafe { libc::pthread_main_np() } != 0 {
+        return set_allow_screen_capture_devices();
+    }
+    QUEUED.get_or_init(|| {
+        DispatchQueue::main().exec_async(|| {
+            if let Err(error) = set_allow_screen_capture_devices() {
+                eprintln!("socode-emulator: {error}");
+            }
+        });
+    });
+    Ok(())
+}
+
+fn set_allow_screen_capture_devices() -> Result<(), EmulatorError> {
     static DONE: OnceLock<Result<(), String>> = OnceLock::new();
     DONE.get_or_init(|| {
         let set = symbol(CORE_MEDIA_IO, c"CMIOObjectSetPropertyData")
@@ -268,15 +292,35 @@ pub fn matches_udid(info: &CaptureDeviceInfo, udid: &str) -> bool {
     !wanted.is_empty() && normalized_udid(&info.unique_id) == wanted
 }
 
+/// The model id AVFoundation gives an iPhone's or iPad's screen.
+const IOS_SCREEN_MODEL: &str = "iOS Device";
+
+/// Picks the capture device that mirrors `udid`: one whose unique id is the
+/// UDID, else the only iOS screen listed. Several iOS screens without a
+/// UDID match are ambiguous and pick nothing. Exposed for tests.
+pub fn pick_capture_device(infos: &[CaptureDeviceInfo], udid: &str) -> Option<usize> {
+    if let Some(index) = infos.iter().position(|info| matches_udid(info, udid)) {
+        return Some(index);
+    }
+    let mut screens = infos
+        .iter()
+        .enumerate()
+        .filter(|(_, info)| info.model_id == IOS_SCREEN_MODEL);
+    match (screens.next(), screens.next()) {
+        (Some((index, _)), None) => Some(index),
+        _ => None,
+    }
+}
+
 /// Waits up to `timeout` for the capture device of `udid` to appear.
 fn find_device(udid: &str, timeout: Duration) -> Result<Retained<AnyObject>, EmulatorError> {
     allow_screen_capture_devices()?;
     let deadline = Instant::now() + timeout;
     loop {
         let found = autoreleasepool(|_| -> Result<_, EmulatorError> {
-            Ok(muxed_devices()?
-                .into_iter()
-                .find(|d| matches_udid(&describe(d), udid)))
+            let devices = muxed_devices()?;
+            let infos: Vec<CaptureDeviceInfo> = devices.iter().map(|d| describe(d)).collect();
+            Ok(pick_capture_device(&infos, udid).map(|index| devices[index].clone()))
         })?;
         if let Some(device) = found {
             return Ok(device);
@@ -285,7 +329,8 @@ fn find_device(udid: &str, timeout: Duration) -> Result<Retained<AnyObject>, Emu
             return Err(EmulatorError::new(
                 ErrorCode::DeviceUnavailable,
                 "The device's screen did not appear on this Mac. Unlock it, tap Trust if it asks, \
-                 and make sure no other app (QuickTime Player, Xcode) is mirroring it.",
+                 make sure no other app (QuickTime Player, Xcode) is mirroring it, and connect \
+                 only one iPhone or iPad by cable.",
             ));
         }
         std::thread::sleep(Duration::from_millis(250));
@@ -501,7 +546,7 @@ impl ScreenCapture {
 
             let output: Retained<AnyObject> = msg_send![output_class, new];
             let format: Retained<AnyObject> =
-                msg_send![number_class, numberWithUnsignedInt: PIXEL_FORMAT_NV12_FULL];
+                msg_send![number_class, numberWithUnsignedInt: PIXEL_FORMAT_BGRA];
             let settings: Retained<AnyObject> = msg_send![
                 dictionary_class,
                 dictionaryWithObject: &*format,
