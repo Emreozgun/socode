@@ -151,7 +151,13 @@ mod tests {
             assert_eq!(stats.dead, 1);
             assert_eq!(stats.rejected, 0);
             drop(receiver);
-            // The name is gone with the receive right.
+            // The name goes with the receive right; launchd learns that
+            // the port died asynchronously, so a loaded machine may still
+            // answer for a moment.
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            while HelperLink::look_up(&name).is_ok() && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
             assert!(HelperLink::look_up(&name).is_err());
         }
 
