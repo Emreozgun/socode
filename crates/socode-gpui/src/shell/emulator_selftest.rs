@@ -780,6 +780,27 @@ impl Driver {
         rows
     }
 
+    /// The tree once two reads in a row agree (apps lay out again after a
+    /// launch), at most ~20 s.
+    async fn stable_ax(&self, cx: &mut Cx) -> Vec<(String, String, f64, f64)> {
+        let mut last = self.ax(cx).await;
+        for _ in 0..8 {
+            self.pause(cx, 800).await;
+            let next = self.ax(cx).await;
+            let settled = !next.is_empty()
+                && next.len() == last.len()
+                && next
+                    .iter()
+                    .zip(&last)
+                    .all(|(a, b)| a.1 == b.1 && (a.3 - b.3).abs() < 0.005);
+            last = next;
+            if settled {
+                break;
+            }
+        }
+        last
+    }
+
     /// The window point of a normalized screen point (portrait only).
     fn at(probe: &Value, x: f64, y: f64) -> Option<Point<Pixels>> {
         let s = probe["screen"].as_array()?;
@@ -865,7 +886,7 @@ impl Driver {
         // C1: a click on a Settings row opens it.
         self.fresh_settings(cx, settings).await;
         self.shot(cx, "real-02-settings", None).await;
-        let before = self.ax(cx).await;
+        let before = self.stable_ax(cx).await;
         let names: &[&str] = if ios {
             &["General", "Accessibility", "Privacy & Security"]
         } else {
@@ -882,19 +903,27 @@ impl Driver {
             self.click(cx, target, None).await;
         }
         self.pause(cx, 3000).await;
-        let after = self.ax(cx).await;
-        let changed = row.is_some() && texts(&before) != texts(&after);
+        let after = self.stable_ax(cx).await;
+        // The row's screen replaced the list: its siblings are gone.
+        let chosen = row.as_ref().map(|r| r.1.clone()).unwrap_or_default();
+        let siblings: Vec<String> = texts(&before)
+            .into_iter()
+            .filter(|t| names.contains(&t.as_str()) && *t != chosen)
+            .collect();
+        let changed = row.is_some()
+            && !siblings.is_empty()
+            && siblings.iter().all(|t| !texts(&after).contains(t));
         self.record(
             "a click on a Settings row reaches the device and opens it",
             changed,
-            json!({ "row": row.map(|r| r.1), "before": texts(&before).len(), "after": sample(&after) }),
+            json!({ "row": chosen, "siblings": siblings, "after": sample(&after) }),
         );
         self.shot(cx, "real-03-clicked", None).await;
 
         // C3: the wheel scrolls the list (Android: wheel events over scrcpy;
         // iOS: a slow drag).
         self.fresh_settings(cx, settings).await;
-        let before = self.ax(cx).await;
+        let before = self.stable_ax(cx).await;
         let probe = self.probe(cx);
         let wheel_before = probe["android_wheel"].as_u64().unwrap_or(0);
         if let Some(center) = Self::at(&probe, 0.5, 0.6) {
@@ -933,7 +962,7 @@ impl Driver {
             }
         }
         self.pause(cx, 3000).await;
-        let after = self.ax(cx).await;
+        let after = self.stable_ax(cx).await;
         let moved = moved_up(&before, &after);
         let wheel_after = self.probe(cx)["android_wheel"].as_u64().unwrap_or(0);
         self.record(
@@ -949,7 +978,7 @@ impl Driver {
 
         // C4, C5: typing and a paste reach a search field.
         self.fresh_settings(cx, settings).await;
-        let rows = self.ax(cx).await;
+        let rows = self.stable_ax(cx).await;
         let field = rows
             .iter()
             .find(|r| {
@@ -1106,24 +1135,27 @@ impl Driver {
             }
             self.pause(cx, 100).await;
         }
-        let list_hub = hub.clone();
-        let list_worktree = worktree.clone();
-        let state = cx
-            .background_executor()
-            .spawn(async move {
-                let list = list_hub.list_devices(&list_worktree, None).ok()?;
-                list.devices
-                    .iter()
-                    .find(|d| {
-                        d.device.id == device_id
-                            || d.device
-                                .id
-                                .avd_name()
-                                .is_some_and(|avd| device_id.as_str().contains(avd))
-                    })
-                    .map(|d| d.device.state)
-            })
-            .await;
+        let name = session.name.clone();
+        let mut state = None;
+        for _ in 0..30 {
+            let list_hub = hub.clone();
+            let list_worktree = worktree.clone();
+            let (device_id, name) = (device_id.clone(), name.clone());
+            state = cx
+                .background_executor()
+                .spawn(async move {
+                    let list = list_hub.list_devices(&list_worktree, None).ok()?;
+                    list.devices
+                        .iter()
+                        .find(|d| d.device.id == device_id || d.device.name == name)
+                        .map(|d| d.device.state)
+                })
+                .await;
+            if state == Some(socode_emulator::contract::DeviceState::Shutdown) {
+                break;
+            }
+            self.pause(cx, 1000).await;
+        }
         self.record(
             "Shut down stops the session and powers the device off",
             hub.session_for(&worktree).is_none()

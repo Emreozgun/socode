@@ -750,6 +750,14 @@ impl IosBackend {
     /// helper (`darwinNotificationGetState`, open question 11) or with
     /// `notifyutil` when there is no session; unknown counts as clear.
     pub fn device_hub_active(&self, device: &DeviceId) -> bool {
+        self.device_hub_state(device, true)
+    }
+
+    /// [`Self::device_hub_active`], asking the helper only when `helper`:
+    /// the tab's periodic check uses `notifyutil` instead, so it never
+    /// queues on the helper's command channel between a touch's begin and
+    /// end (which turned taps into long presses).
+    fn device_hub_state(&self, device: &DeviceId, helper: bool) -> bool {
         let key = device.as_str().to_string();
         if let Some((at, active)) = self
             .device_hub
@@ -761,7 +769,7 @@ impl IosBackend {
                 return *active;
             }
         }
-        let from_helper = self.session(device).and_then(|s| {
+        let from_helper = self.session(device).filter(|_| helper).and_then(|s| {
             s.request(Command::DeviceHubState, Duration::from_secs(2))
                 .ok()
                 .and_then(|v| v.get("active").and_then(Value::as_bool))
@@ -783,7 +791,12 @@ impl IosBackend {
     }
 
     fn check_input(&self, device: &DeviceId) -> Result<Arc<IosSession>, EmulatorError> {
-        if let Some(reason) = self.input_blocked(device) {
+        if self.device_hub_active(device) {
+            let reason = if device_hub_typing() {
+                DEVICE_HUB_TYPING_MESSAGE
+            } else {
+                DEVICE_HUB_MESSAGE
+            };
             return Err(EmulatorError::new(ErrorCode::InputBlocked, reason));
         }
         self.live_session(device)
@@ -1182,7 +1195,7 @@ impl EmulatorBackend for IosBackend {
     }
 
     fn input_blocked(&self, device: &DeviceId) -> Option<String> {
-        self.device_hub_active(device).then(|| {
+        self.device_hub_state(device, false).then(|| {
             if device_hub_typing() {
                 DEVICE_HUB_TYPING_MESSAGE.to_string()
             } else {

@@ -31,6 +31,8 @@ use std::{
 };
 
 #[cfg(test)]
+mod device_tests;
+#[cfg(test)]
 mod tests;
 pub mod tools;
 

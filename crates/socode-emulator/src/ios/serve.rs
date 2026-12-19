@@ -740,6 +740,9 @@ fn touch(
     y: f64,
     edge: u32,
 ) -> Result<(), WireError> {
+    if std::env::var_os("SOCODE_SIM_HELPER_TRACE").is_some() {
+        eprintln!("socode-sim-helper: touch {phase:?} ({x:.4}, {y:.4}) edge {edge}");
+    }
     hid(session)?.touch(phase, x, y, edge).map_err(failed)?;
     session.touching = match phase {
         TouchPhase::End => None,

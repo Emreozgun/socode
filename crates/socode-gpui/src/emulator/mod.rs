@@ -155,6 +155,10 @@ pub(crate) struct EmulatorView {
     rotate_epoch: u64,
     pointer: gesture::PointerTracker,
     pointer_device: Option<DeviceId>,
+    /// The body's origin when the press began: its moves and end are
+    /// mapped against it, so a layout change mid-press (the capture hint
+    /// appearing on the first click) cannot turn a tap into a drag.
+    pointer_origin: Option<gpui::Point<Pixels>>,
     wheel: wheel::WheelGesture,
     wheel_task: Option<Task<()>>,
     /// Trackpad momentum after a lift arrives as `Moved`: ignored until the
@@ -244,6 +248,7 @@ impl EmulatorView {
             rotate_epoch: 0,
             pointer: gesture::PointerTracker::new(),
             pointer_device: None,
+            pointer_origin: None,
             wheel: wheel::WheelGesture::new(),
             wheel_task: None,
             wheel_lifted: false,
@@ -983,6 +988,17 @@ impl EmulatorView {
         ))
     }
 
+    /// [`Self::local`] for a press in progress: against its own origin.
+    fn press_local(&self, position: gpui::Point<Pixels>) -> Option<(f32, f32)> {
+        match self.pointer_origin {
+            Some(origin) => Some((
+                f32::from(position.x - origin.x),
+                f32::from(position.y - origin.y),
+            )),
+            None => self.local(position),
+        }
+    }
+
     fn touch(&self, point: TouchPoint) {
         self.send(InputEvent::Touch {
             fingers: vec![point],
@@ -1006,6 +1022,7 @@ impl EmulatorView {
             self.keys.start();
             self.user_input(cx);
             self.pointer_device = self.stream.as_ref().map(|s| s.device.clone());
+            self.pointer_origin = self.body.get().map(|b| b.origin);
             self.touch(touch);
             cx.notify();
         }
@@ -1015,7 +1032,7 @@ impl EmulatorView {
         if !self.pointer.is_active() {
             return;
         }
-        if let Some(point) = self.local(event.position)
+        if let Some(point) = self.press_local(event.position)
             && let Some(touch) = self.pointer.moved(point)
         {
             self.touch(touch);
@@ -1026,12 +1043,13 @@ impl EmulatorView {
         if !self.pointer.is_active() {
             return;
         }
-        if let Some(point) = self.local(event.position)
+        if let Some(point) = self.press_local(event.position)
             && let Some(touch) = self.pointer.end(point)
         {
             self.touch(touch);
         }
         self.pointer_device = None;
+        self.pointer_origin = None;
     }
 
     fn scroll(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
