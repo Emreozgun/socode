@@ -272,6 +272,9 @@ Defined in the T1 findings below; listed here so the IDs stay unique.
 - B12. Device picker details (groups, search, descriptions).
 - B13. An attach finishing after its pane closed detaches at once.
 - B14. Shortcut Cmd-Alt-Shift-E for New Mobile Emulator.
+- B15. Placement: by default the emulator opens as a pane beside the
+  conversation (Orca's layout); a setting, and a per-tab action, open it in
+  a separate window instead.
 - C8. Two-finger gestures (pinch), later trackpad pinch.
 - C9. Stuck-input safety: release keys and touches on disconnect and blur.
 - C10. Device Hub check from the tab.
@@ -630,13 +633,13 @@ P0 contracts ──┬─▶ P1 iOS screen spike ──┬─▶ P3 iOS backend 
 - Goal: what the user sees: the emulator pane with device frame, toolbar,
   picker and states; mouse, wheel, keyboard and paste input; user control;
   the settings page; palette and shortcuts.
-- Covers: B2–B14, C1–C7 (UI side), C9, C10, C13, E1, E2, A9 and A10 (UI
+- Covers: B2–B15, C1–C7 (UI side), C9, C10, C13, E1, E2, A9 and A10 (UI
   parts), F3 (UI side).
 - Depends on: P1 (rounded corners and rotation in `surface()`) and P2 (the
   hub); may start on P0's fake backend. Parallel with P3 and P4.
 - Owns:
   - `crates/socode-gpui/src/emulator/**` (view, frame geometry, gesture,
-    wheel, toolbar, picker, copy), `crates/socode-gpui/src/shell/emulator_panes.rs`
+    wheel, toolbar, picker, copy, `window.rs` for B15), `crates/socode-gpui/src/shell/emulator_panes.rs`
     (including `Shell::ensure_emulator_pane`, replacing P2's stub).
   - Edits in `crates/socode-gpui/src/workspace.rs` (`emulator_panes` and
     every site that lists pane maps), `shell.rs` (action, binding,
@@ -659,8 +662,11 @@ P0 contracts ──┬─▶ P1 iOS screen spike ──┬─▶ P3 iOS backend 
     agent drives the device, clicking shows "You have control" and the
     agent gets `emulator_user_control`; closing the tab shuts down a device
     SOCode booted after 1.5 s, reopening within that time keeps it; the
-    settings page shows availability, the SDK folder, opening mode and the
-    example prompts. Every icon-only button has a tooltip.
+    settings page shows availability, the SDK folder, opening mode, the
+    placement setting and the example prompts; with placement "Separate
+    window" (or "Move to Separate Window" on the tab) the same live device
+    opens in its own window and moves back without restarting the stream.
+    Every icon-only button has a tooltip.
 - Brief: "Read task.md's UI section; it names every file, type and string.
   Build against the hub API from P0 (use the fake backend until P2's hub is
   in). Keep geometry, gesture and wheel logic GPUI-free in their own modules
@@ -2366,6 +2372,37 @@ left)/w`, `y = (py − top)/h`, ignored outside [0, 1]; undo the turn: 90 →
   Android attach whose serial is gone retries once by AVD name
   (`EP/session/emulator-attach-target.ts:10-31`).
 
+#### B15. Pane by default, separate window as an option
+
+Decision (user request, 2026-12-19): the default is Orca's layout, a pane
+split to the right of the conversation (B6): the tab shows a phone icon and
+the device name; the toolbar row shows the phone icon, the device name and
+"Connected", then icon buttons Rotate, Home and Shut down emulator; the
+device frame sits centred on the pane's muted background. A separate window
+is an option, never the default:
+
+- Setting `mobile_emulator_placement`: `"pane"` (default) or `"window"`,
+  row "Open emulator in" with "Pane beside the conversation" / "Separate
+  window" on the settings page (E1).
+- Per tab: the tab's overflow menu has "Move to Separate Window" (in pane
+  mode) and "Move Back to Pane" (in window mode); the choice is stored on
+  the `EmulatorPane` as `placement` and survives restart.
+- The window is a plain GPUI window (`cx.open_window`) titled "<device> -
+  Mobile Emulator", sized to the device frame plus the toolbar (the frame
+  geometry gives the size), resizable, remembering its bounds per device.
+  It holds the same `EmulatorView` entity the pane would (one view per
+  scope; moving between pane and window moves the entity, the stream keeps
+  running).
+- In window mode the pane entry stays in `emulator_panes` (so persistence,
+  reopen, palette "Go to Mobile Emulator" and the one-per-scope rule work
+  unchanged) but is not placed in a tab group; "Go to Mobile Emulator"
+  activates the window.
+- Closing the window is closing the tab: the 1.5 s close delay (B8) applies.
+- An agent attach in window mode opens the window without taking focus
+  (`show: true` activates it).
+- Restore after restart: a window-mode pane reopens its window only when
+  the user opens the emulator again (no windows popping up at launch).
+
 #### C1–C7. Input
 
 - C1 mouse (`EP/frame/emulator-device-frame.tsx`): primary button only;
@@ -2447,7 +2484,8 @@ wired in `G/settings/pages/mod.rs:43-61`, built with `self.group`,
 Preferences in `G/settings/preferences.rs`: `mobile_emulator_enabled: bool`
 (default true), `mobile_emulator_opening: String`, `mobile_emulator_device:
 Option<String>`, `mobile_emulator_recent_devices`, `android_sdk_path:
-Option<String>`; the shell pushes them to the core hub on change (as
+Option<String>`, `mobile_emulator_placement: String` (`"pane"` default,
+`"window"`; B15); the shell pushes them to the core hub on change (as
 `G/shell/settings.rs:427` does for the browser).
 
 Content (Orca `SM/MobileEmulatorSettingsPane.tsx:148-253`, adapted):
@@ -3087,6 +3125,9 @@ Shared:
   frame source is reused by the Mach tests. The example's dev-dependencies
   (gpui with test-support, gpui_apple, image, async-channel) build with the
   crate's tests.
+- 2026-12-19: B15 added at the user's request: the emulator opens as a pane
+  beside the conversation by default, as in Orca; a separate window is an
+  option (setting and per-tab action), owned by P5.
 - 2026-12-19: P3 done (iOS backend). `IosBackend`
   (`crates/socode-emulator/src/ios/backend.rs`) implements
   `EmulatorBackend` on `socode-sim-helper`: `simctl list -j` devices (iOS
