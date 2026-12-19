@@ -570,6 +570,34 @@ impl Default for Simctl {
     }
 }
 
+/// D26: the user's apps in `simctl listapps` (read as a property list):
+/// `[{app, name?, version?}]`, sorted by bundle id. System apps are left
+/// out.
+pub fn user_apps(listapps: &serde_json::Value) -> Vec<serde_json::Value> {
+    let Some(apps) = listapps.as_object() else {
+        return Vec::new();
+    };
+    let mut rows: Vec<(String, serde_json::Value)> = apps
+        .iter()
+        .filter(|(_, info)| info["ApplicationType"] == "User")
+        .map(|(id, info)| {
+            let mut row = serde_json::json!({ "app": id });
+            let name = info["CFBundleDisplayName"]
+                .as_str()
+                .or_else(|| info["CFBundleName"].as_str());
+            if let Some(name) = name {
+                row["name"] = name.into();
+            }
+            if let Some(version) = info["CFBundleShortVersionString"].as_str() {
+                row["version"] = version.into();
+            }
+            (id.clone(), row)
+        })
+        .collect();
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    rows.into_iter().map(|(_, row)| row).collect()
+}
+
 impl Simctl {
     /// `xcrun simctl <args>`. A missing `xcrun` answers
     /// `emulator_setup_missing`.
@@ -665,6 +693,23 @@ pub fn check_app_bundle(path: &Path) -> Result<(), EmulatorError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn user_apps_leave_system_apps_out() {
+        let list = serde_json::json!({
+            "com.apple.Preferences": {"ApplicationType": "System", "CFBundleDisplayName": "Settings"},
+            "dev.socode.b": {"ApplicationType": "User", "CFBundleName": "B"},
+            "dev.socode.a": {"ApplicationType": "User", "CFBundleDisplayName": "A", "CFBundleShortVersionString": "1.0"},
+        });
+        assert_eq!(
+            user_apps(&list),
+            vec![
+                serde_json::json!({"app": "dev.socode.a", "name": "A", "version": "1.0"}),
+                serde_json::json!({"app": "dev.socode.b", "name": "B"}),
+            ]
+        );
+        assert!(user_apps(&serde_json::Value::Null).is_empty());
+    }
 
     const FIXTURE: &str = include_str!("fixtures/simctl-list.json");
 

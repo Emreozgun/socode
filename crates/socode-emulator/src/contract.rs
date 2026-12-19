@@ -522,6 +522,78 @@ pub struct Image {
 }
 
 // ---------------------------------------------------------------------------
+// Platform actions (added by P6)
+
+/// A platform call beyond the shared ones (D20-D23, D25, D26), reached
+/// through `emulator_app`, `emulator_button` and `emulator_repair_input`.
+/// A backend answers `emulator_unsupported` for actions its platform lacks.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DeviceAction {
+    /// D22: the app in front, `{app, pid}`.
+    FrontmostApp,
+    /// D26: the apps the user installed, `{apps: [{app, name?, version?}]}`.
+    ListApps,
+    /// Stop a running app (Android `am force-stop`, iOS `simctl terminate`).
+    Terminate { app: String },
+    /// D26 (Android): clear an app's data.
+    ClearData { app: String },
+    /// D26: remove an app.
+    Uninstall { app: String },
+    /// D23 (iOS): deliver a push payload (a JSON object with `aps`).
+    Push {
+        app: String,
+        payload: serde_json::Value,
+    },
+    /// D21 (iOS): Debug > Simulate Memory Warning.
+    MemoryWarning,
+    /// C11, D21 (iOS): show or hide the software keyboard.
+    SoftwareKeyboard,
+    /// D25 (Android): the notification shade, quick settings, collapse.
+    Panel(PanelAction),
+    /// D20 (iOS): clear Device Hub's hold on input and restart the
+    /// simulator's backboardd (closes running apps). Callers confirm first.
+    RepairInput,
+}
+
+impl DeviceAction {
+    /// The action's name in errors.
+    pub fn name(&self) -> &'static str {
+        match self {
+            DeviceAction::FrontmostApp => "frontmost",
+            DeviceAction::ListApps => "list",
+            DeviceAction::Terminate { .. } => "terminate",
+            DeviceAction::ClearData { .. } => "clear_data",
+            DeviceAction::Uninstall { .. } => "uninstall",
+            DeviceAction::Push { .. } => "push",
+            DeviceAction::MemoryWarning => "memory_warning",
+            DeviceAction::SoftwareKeyboard => "software_keyboard",
+            DeviceAction::Panel(PanelAction::Notifications) => "notifications",
+            DeviceAction::Panel(PanelAction::QuickSettings) => "quick_settings",
+            DeviceAction::Panel(PanelAction::Collapse) => "collapse_panels",
+            DeviceAction::RepairInput => "repair_input",
+        }
+    }
+
+    /// The `emulator_unsupported` answer for a platform without it.
+    pub fn unsupported(&self, platform: Platform) -> EmulatorError {
+        EmulatorError::unsupported(format!(
+            "{} is not supported on {}.",
+            self.name(),
+            platform.label()
+        ))
+    }
+}
+
+/// D25's panels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PanelAction {
+    Notifications,
+    QuickSettings,
+    Collapse,
+}
+
+// ---------------------------------------------------------------------------
 // The backend
 
 pub trait EmulatorBackend: Send + Sync {
@@ -591,6 +663,17 @@ pub trait EmulatorBackend: Send + Sync {
     ) -> Result<(), EmulatorError>;
     fn logs(&self, device: &DeviceId, query: &LogQuery) -> Result<Vec<LogEntry>, EmulatorError>;
     fn exec(&self, device: &DeviceId, command: &str) -> Result<String, EmulatorError>;
+
+    /// A platform action beyond the shared calls, answered as JSON (added by
+    /// P6). The default supports none.
+    fn action(
+        &self,
+        device: &DeviceId,
+        action: &DeviceAction,
+    ) -> Result<serde_json::Value, EmulatorError> {
+        let _ = device;
+        Err(action.unsupported(self.platform()))
+    }
 }
 
 // ---------------------------------------------------------------------------

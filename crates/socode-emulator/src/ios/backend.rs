@@ -25,10 +25,10 @@ use super::{logs, simctl::DEVICE_HUB_KEY};
 use crate::ax::{self, RawAxNode, Rect};
 use crate::command::{self as runner, tail_chars};
 use crate::contract::{
-    Availability, AxNode, BootOutcome, Button, Capabilities, Device, DeviceId, DeviceState,
-    EmulatorBackend, FrameSource, Image, InputEvent, InputSink, KeyFrame, LogEntry, LogQuery,
-    Orientation, PermissionOp, Platform, SessionInfo, SetupProblem, SetupProblemKind, StopScope,
-    StreamKind, Subscription, TouchPoint,
+    Availability, AxNode, BootOutcome, Button, Capabilities, Device, DeviceAction, DeviceId,
+    DeviceState, EmulatorBackend, FrameSource, Image, InputEvent, InputSink, KeyFrame, LogEntry,
+    LogQuery, Orientation, PermissionOp, Platform, SessionInfo, SetupProblem, SetupProblemKind,
+    StopScope, StreamKind, Subscription, TouchPoint,
 };
 use crate::error::{EmulatorError, ErrorCode};
 use crate::keyboard;
@@ -1386,6 +1386,70 @@ impl EmulatorBackend for IosBackend {
             text.push_str("\n[output cut at 64 KiB]");
         }
         Ok(text)
+    }
+
+    fn action(&self, device: &DeviceId, action: &DeviceAction) -> Result<Value, EmulatorError> {
+        let done = || Ok(json!({"ok": true}));
+        let udid = device.as_str();
+        match action {
+            DeviceAction::FrontmostApp => {
+                let front = self.frontmost_app(device)?;
+                Ok(json!({"app": front.bundle_id, "pid": front.pid}))
+            }
+            DeviceAction::ListApps => {
+                let output = self.simctl().check(
+                    "simctl listapps",
+                    &["listapps", udid],
+                    simctl::SHORT_TIMEOUT,
+                )?;
+                let list = super::plist::parse(&output.stdout).ok_or_else(|| {
+                    EmulatorError::new(
+                        ErrorCode::CommandFailed,
+                        "simctl listapps printed no property list.",
+                    )
+                })?;
+                Ok(json!({"apps": simctl::user_apps(&list)}))
+            }
+            DeviceAction::Terminate { app } => {
+                let output = self
+                    .simctl()
+                    .run(&["terminate", udid, app.as_str()], simctl::SHORT_TIMEOUT)?;
+                // An app that is not running is already where the caller
+                // wants it.
+                if output.success() || output.text().contains("found nothing to terminate") {
+                    done()
+                } else {
+                    Err(output.failure("simctl terminate"))
+                }
+            }
+            DeviceAction::Uninstall { app } => {
+                self.simctl().check(
+                    "simctl uninstall",
+                    &["uninstall", udid, app.as_str()],
+                    simctl::SHORT_TIMEOUT,
+                )?;
+                done()
+            }
+            DeviceAction::Push { app, payload } => {
+                self.push_notification(device, app, payload)?;
+                done()
+            }
+            DeviceAction::MemoryWarning => {
+                self.memory_warning(device)?;
+                done()
+            }
+            DeviceAction::SoftwareKeyboard => {
+                self.toggle_software_keyboard(device)?;
+                done()
+            }
+            DeviceAction::RepairInput => {
+                self.repair_input(device, true)?;
+                done()
+            }
+            DeviceAction::ClearData { .. } | DeviceAction::Panel(_) => {
+                Err(action.unsupported(Platform::Ios))
+            }
+        }
     }
 }
 

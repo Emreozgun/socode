@@ -149,9 +149,52 @@ pub fn check_apk(path: &std::path::Path) -> Result<(), EmulatorError> {
     Ok(())
 }
 
+/// D22: the package of the resumed activity in `dumpsys activity
+/// activities` (`topResumedActivity=ActivityRecord{… u0 pkg/.Act t12}` on
+/// API 29+, `mResumedActivity:` or `ResumedActivity:` before).
+pub fn resumed_package(dumpsys: &str) -> Option<String> {
+    let mut lines: Vec<&str> = dumpsys
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.contains("ResumedActivity"))
+        .collect();
+    // The top one first: with several displays each has a resumed activity.
+    lines.sort_by_key(|line| !line.starts_with("topResumedActivity"));
+    lines.into_iter().find_map(|line| {
+        line.split(|c: char| c.is_whitespace() || c == '{' || c == '}')
+            .find_map(|word| word.split_once('/').map(|(package, _)| package))
+            .filter(|package| valid_package(package))
+            .map(str::to_string)
+    })
+}
+
+/// The first pid `pidof` printed.
+pub fn first_pid(text: &str) -> Option<u32> {
+    text.split_whitespace().next()?.parse().ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_resumed_activity_names_the_frontmost_package() {
+        let api33 = "  topResumedActivity=ActivityRecord{1c1b4e1 u0 com.android.settings/.Settings t12}\n    ResumedActivity: ActivityRecord{1c1b4e1 u0 com.android.settings/.Settings t12}\n";
+        assert_eq!(
+            resumed_package(api33).as_deref(),
+            Some("com.android.settings")
+        );
+        let old = "    mResumedActivity: ActivityRecord{9f2 u0 com.google.android.apps.nexuslauncher/.NexusLauncherActivity t2}";
+        assert_eq!(
+            resumed_package(old).as_deref(),
+            Some("com.google.android.apps.nexuslauncher")
+        );
+        let two = "ResumedActivity: ActivityRecord{1 u0 com.a/.A t1}\ntopResumedActivity=ActivityRecord{2 u0 com.b/.B t2}";
+        assert_eq!(resumed_package(two).as_deref(), Some("com.b"));
+        assert_eq!(resumed_package("nothing here"), None);
+        assert_eq!(first_pid("4321 99\n"), Some(4321));
+        assert_eq!(first_pid(""), None);
+    }
 
     fn out(status: i32, stdout: &str) -> Output {
         Output {

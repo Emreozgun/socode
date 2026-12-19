@@ -9,9 +9,10 @@
 //! today) into a [`FrameSource`].
 
 use crate::contract::{
-    Availability, AxNode, BootOutcome, Button, Capabilities, Device, DeviceId, DeviceKind,
-    DeviceState, EmulatorBackend, FrameSource, Image, InputEvent, InputSink, LogEntry, LogQuery,
-    NormFrame, Orientation, PermissionOp, Platform, SessionInfo, StopScope, StreamKind, TouchPoint,
+    Availability, AxNode, BootOutcome, Button, Capabilities, Device, DeviceAction, DeviceId,
+    DeviceKind, DeviceState, EmulatorBackend, FrameSource, Image, InputEvent, InputSink, LogEntry,
+    LogQuery, NormFrame, Orientation, PermissionOp, Platform, SessionInfo, StopScope, StreamKind,
+    TouchPoint,
 };
 use crate::error::{EmulatorError, ErrorCode};
 use std::collections::HashMap;
@@ -602,6 +603,38 @@ impl EmulatorBackend for FakeBackend {
     fn exec(&self, device: &DeviceId, command: &str) -> Result<String, EmulatorError> {
         self.input("exec", device)?;
         Ok(format!("fake: {command}"))
+    }
+
+    /// Supports what the real backend of its platform supports, and records
+    /// `"action:<name> <device>"`.
+    fn action(
+        &self,
+        device: &DeviceId,
+        action: &DeviceAction,
+    ) -> Result<serde_json::Value, EmulatorError> {
+        let platform = self.platform();
+        let supported = match action {
+            DeviceAction::FrontmostApp
+            | DeviceAction::ListApps
+            | DeviceAction::Terminate { .. }
+            | DeviceAction::Uninstall { .. } => true,
+            DeviceAction::ClearData { .. } | DeviceAction::Panel(_) => {
+                platform == Platform::Android
+            }
+            DeviceAction::Push { .. }
+            | DeviceAction::MemoryWarning
+            | DeviceAction::SoftwareKeyboard
+            | DeviceAction::RepairInput => platform == Platform::Ios,
+        };
+        if !supported {
+            return Err(action.unsupported(platform));
+        }
+        self.input(&format!("action:{}", action.name()), device)?;
+        Ok(match action {
+            DeviceAction::FrontmostApp => serde_json::json!({"app": "dev.socode.fake", "pid": 1}),
+            DeviceAction::ListApps => serde_json::json!({"apps": [{"app": "dev.socode.fake"}]}),
+            _ => serde_json::json!({"ok": true}),
+        })
     }
 }
 

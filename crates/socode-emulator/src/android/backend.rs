@@ -17,10 +17,10 @@ use super::scrcpy::session::ScrcpySession;
 use super::sdk::{self, AndroidEnv, SdkTools};
 use super::uiautomator;
 use crate::contract::{
-    Availability, AxNode, BootOutcome, Button, Capabilities, Device, DeviceId, DeviceKind,
-    DeviceState, EmulatorBackend, FrameSource, Image, InputSink, LogEntry, LogQuery, Orientation,
-    PermissionOp, Platform, SessionInfo, SetupProblem, SetupProblemKind, StopScope, StreamKind,
-    TouchPoint,
+    Availability, AxNode, BootOutcome, Button, Capabilities, Device, DeviceAction, DeviceId,
+    DeviceKind, DeviceState, EmulatorBackend, FrameSource, Image, InputSink, LogEntry, LogQuery,
+    Orientation, PermissionOp, Platform, SessionInfo, SetupProblem, SetupProblemKind, StopScope,
+    StreamKind, TouchPoint,
 };
 use crate::error::{EmulatorError, ErrorCode};
 use std::collections::{BTreeMap, HashMap};
@@ -646,13 +646,8 @@ impl AndroidBackend {
     }
 }
 
-/// D25's panels.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Panel {
-    Notifications,
-    QuickSettings,
-    Collapse,
-}
+/// D25's panels (the contract's [`PanelAction`]).
+pub use crate::contract::PanelAction as Panel;
 
 /// Host pixel deltas (content-motion sign) to Android scroll notches.
 /// Android's `AXIS_VSCROLL` is positive when scrolling up, which moves the
@@ -1342,6 +1337,53 @@ impl EmulatorBackend for AndroidBackend {
             None => text.push_str("\n[ended by a signal]"),
         }
         Ok(text)
+    }
+
+    fn action(
+        &self,
+        device: &DeviceId,
+        action: &DeviceAction,
+    ) -> Result<serde_json::Value, EmulatorError> {
+        use serde_json::json;
+        let done = || Ok(json!({"ok": true}));
+        match action {
+            DeviceAction::FrontmostApp => {
+                let out = self.shell(
+                    device,
+                    "dumpsys activity activities | grep -E 'ResumedActivity'",
+                    Duration::from_secs(10),
+                )?;
+                let app = apps::resumed_package(&out.stdout_text());
+                let pid = match &app {
+                    Some(app) => self
+                        .shell(
+                            device,
+                            &format!("pidof {}", quote(app)),
+                            Duration::from_secs(10),
+                        )
+                        .ok()
+                        .and_then(|out| apps::first_pid(&out.stdout_text())),
+                    None => None,
+                };
+                Ok(json!({"app": app, "pid": pid}))
+            }
+            DeviceAction::ListApps => {
+                let apps: Vec<serde_json::Value> = self
+                    .list_packages(device)?
+                    .into_iter()
+                    .map(|app| json!({"app": app}))
+                    .collect();
+                Ok(json!({"apps": apps}))
+            }
+            DeviceAction::Terminate { app } => self.force_stop(device, app).and_then(|_| done()),
+            DeviceAction::ClearData { app } => self.clear_data(device, app).and_then(|_| done()),
+            DeviceAction::Uninstall { app } => self.uninstall(device, app).and_then(|_| done()),
+            DeviceAction::Panel(panel) => self.panel(device, *panel).and_then(|_| done()),
+            DeviceAction::Push { .. }
+            | DeviceAction::MemoryWarning
+            | DeviceAction::SoftwareKeyboard
+            | DeviceAction::RepairInput => Err(action.unsupported(Platform::Android)),
+        }
     }
 }
 

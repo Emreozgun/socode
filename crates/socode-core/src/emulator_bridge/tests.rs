@@ -78,6 +78,9 @@ fn sample(tool: &str, properties: &serde_json::Map<String, Value>) -> Value {
             (EMULATOR_LOGS, "level") => json!("W"),
             (EMULATOR_BUTTON, "name") => json!("home"),
             (EMULATOR_PERMISSION, "op") => json!("grant"),
+            (EMULATOR_APP, "op") => json!("push"),
+            (EMULATOR_APP, "app") => json!("com.example.app"),
+            (EMULATOR_APP, "payload") => json!({"aps": {"alert": "Hi"}}),
             (EMULATOR_GESTURE, "points") => json!([
                 {"type": "begin", "x": 0.5, "y": 0.9, "edge": 3},
                 {"type": "move", "x": 0.5, "y": 0.6},
@@ -120,6 +123,8 @@ fn parses(tool: &str, arguments: &Value) -> Result<(), EmulatorError> {
         EMULATOR_LOGS => p::<LogsArgs>(tool, arguments),
         EMULATOR_EXEC => p::<ExecArgs>(tool, arguments),
         EMULATOR_STOP => p::<StopArgs>(tool, arguments),
+        EMULATOR_APP => p::<AppArgs>(tool, arguments),
+        EMULATOR_REPAIR_INPUT => p::<RepairInputArgs>(tool, arguments),
         other => panic!("no parser for {other}"),
     }
 }
@@ -196,14 +201,107 @@ fn schemas_match_the_argument_structs() {
 }
 
 #[test]
-fn every_tool_is_allowed_up_front_but_exec() {
+fn every_tool_is_allowed_up_front_but_exec_and_repair() {
     let allowed: Vec<&str> = claude_allowed_tools().split(',').collect();
-    assert_eq!(allowed.len(), ALL_TOOLS.len() - 1);
+    assert_eq!(allowed.len(), ALL_TOOLS.len() - 2);
     for tool in ALL_TOOLS {
         let listed = allowed.contains(&format!("mcp__socode_emulator__{tool}").as_str());
-        assert_eq!(listed, tool != EMULATOR_EXEC, "{tool}");
+        assert_eq!(
+            listed,
+            tool != EMULATOR_EXEC && tool != EMULATOR_REPAIR_INPUT,
+            "{tool}"
+        );
     }
-    assert_eq!(contract::NEEDS_APPROVAL, [EMULATOR_EXEC]);
+    assert_eq!(
+        contract::NEEDS_APPROVAL,
+        [EMULATOR_EXEC, EMULATOR_REPAIR_INPUT]
+    );
+}
+
+/// The platform actions P3 and P4 left without a tool (D20-D23, D25, D26)
+/// reach the backend through emulator_app, emulator_button and
+/// emulator_repair_input, and a platform without one says so.
+#[test]
+fn platform_actions_reach_the_backend() {
+    let fixture = Fixture::new();
+    fixture.ok(EMULATOR_ATTACH, json!({"platform": "ios"}));
+    let front = fixture.call(EMULATOR_APP, json!({"op": "frontmost"}));
+    assert!(text_of(&front).starts_with(UNTRUSTED_PREFIX), "{front:?}");
+    assert_eq!(
+        fixture.ok(EMULATOR_APP, json!({"op": "frontmost"})),
+        json!({"app": "dev.socode.fake", "pid": 1})
+    );
+    assert_eq!(
+        fixture.ok(EMULATOR_APP, json!({"op": "list"}))["apps"][0]["app"],
+        "dev.socode.fake"
+    );
+    fixture.ok(
+        EMULATOR_APP,
+        json!({"op": "terminate", "app": "dev.socode.fake"}),
+    );
+    fixture.ok(
+        EMULATOR_APP,
+        json!({"op": "uninstall", "app": "dev.socode.fake"}),
+    );
+    fixture.ok(
+        EMULATOR_APP,
+        json!({"op": "push", "app": "dev.socode.fake", "payload": {"aps": {"alert": "Hi"}}}),
+    );
+    assert_eq!(
+        fixture.code(
+            EMULATOR_APP,
+            json!({"op": "clear_data", "app": "dev.socode.fake"})
+        ),
+        "emulator_unsupported"
+    );
+    fixture.ok(EMULATOR_BUTTON, json!({"name": "memory_warning"}));
+    fixture.ok(EMULATOR_BUTTON, json!({"name": "software_keyboard"}));
+    assert_eq!(
+        fixture.code(EMULATOR_BUTTON, json!({"name": "notifications"})),
+        "emulator_unsupported"
+    );
+    fixture.ok(EMULATOR_REPAIR_INPUT, json!({}));
+    // The user's control holds back the ops that change the device only.
+    let device = socode_emulator::contract::DeviceId::new(FAKE_IPHONE_UDID);
+    fixture.hub.user_input(&device);
+    fixture.ok(EMULATOR_APP, json!({"op": "frontmost"}));
+    assert_eq!(
+        fixture.code(
+            EMULATOR_APP,
+            json!({"op": "terminate", "app": "dev.socode.fake"})
+        ),
+        "emulator_user_control"
+    );
+    assert_eq!(
+        fixture.code(EMULATOR_REPAIR_INPUT, json!({})),
+        "emulator_user_control"
+    );
+    fixture.hub.give_back_control(&device);
+
+    // Android has the panels and clear_data, not push or the iOS buttons.
+    fixture.ok(EMULATOR_ATTACH, json!({"platform": "android"}));
+    fixture.ok(EMULATOR_BUTTON, json!({"name": "notifications"}));
+    fixture.ok(EMULATOR_BUTTON, json!({"name": "quick_settings"}));
+    fixture.ok(EMULATOR_BUTTON, json!({"name": "collapse_panels"}));
+    fixture.ok(
+        EMULATOR_APP,
+        json!({"op": "clear_data", "app": "dev.socode.fake"}),
+    );
+    assert_eq!(
+        fixture.code(
+            EMULATOR_APP,
+            json!({"op": "push", "app": "dev.socode.fake", "payload": {"aps": {}}})
+        ),
+        "emulator_unsupported"
+    );
+    assert_eq!(
+        fixture.code(EMULATOR_BUTTON, json!({"name": "memory_warning"})),
+        "emulator_unsupported"
+    );
+    assert_eq!(
+        fixture.code(EMULATOR_REPAIR_INPUT, json!({})),
+        "emulator_unsupported"
+    );
 }
 
 #[test]

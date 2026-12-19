@@ -1199,3 +1199,44 @@ fn user_control_through_the_tracker() {
     *now.lock().unwrap() += Duration::from_secs(16);
     hub.target(&wt("a"), None, true).unwrap();
 }
+
+/// An attach without a device keeps the worktree's live device only when it
+/// is of the platform asked for (found by P6: `platform: android` used to
+/// answer the live iPhone).
+#[test]
+fn an_attach_for_the_other_platform_does_not_keep_the_live_device() {
+    let w = World::new();
+    w.agent("one", FAKE_IPHONE_UDID);
+    let same = w
+        .hub
+        .attach(AttachRequest {
+            worktree: wt("one"),
+            device: None,
+            platform: Some(Platform::Ios),
+            origin: AttachOrigin::Agent,
+            show: false,
+        })
+        .unwrap();
+    assert!(matches!(
+        same,
+        AttachOutcome::Attached(Attached { reused: true, .. })
+    ));
+    let other = w
+        .hub
+        .attach(AttachRequest {
+            worktree: wt("one"),
+            device: None,
+            platform: Some(Platform::Android),
+            origin: AttachOrigin::Agent,
+            show: false,
+        })
+        .unwrap();
+    let AttachOutcome::Attached(attached) = other else {
+        panic!("{other:?}");
+    };
+    assert_eq!(attached.platform, Platform::Android);
+    assert_eq!(
+        w.hub.session_for(&wt("one")).unwrap().platform,
+        Platform::Android
+    );
+}

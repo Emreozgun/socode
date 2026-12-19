@@ -9,8 +9,9 @@
 //! the app takes from [`jobs`] and runs, off its main thread, against its
 //! emulator hub (`socode_emulator::hub_api::EmulatorHubApi`); the connection
 //! waits for as long as the tool may take, plus a grace. The tools
-//! themselves are in [`tools`]. Every tool but `emulator_exec` is allowed up
-//! front; the user approves each `emulator_exec`.
+//! themselves are in [`tools`]. Every tool but `emulator_exec` and
+//! `emulator_repair_input` is allowed up front; the user approves each call
+//! of those two.
 use crate::browser::{Content, ToolOutput};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -703,7 +704,8 @@ pub fn configure_codex(command: &mut std::process::Command, environment: &HashMa
     }
 }
 
-/// The tools Claude may call without asking: all but `emulator_exec`.
+/// The tools Claude may call without asking: all but `emulator_exec` and
+/// `emulator_repair_input`.
 pub fn claude_allowed_tools() -> &'static str {
     static ALLOWED: OnceLock<String> = OnceLock::new();
     ALLOWED.get_or_init(|| {

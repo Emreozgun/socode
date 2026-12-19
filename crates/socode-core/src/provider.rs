@@ -1735,7 +1735,8 @@ fn launch_command(
                 }
             }
             // The mobile emulator. Everything is allowed up front but
-            // emulator_exec, which Claude asks the user about every time.
+            // emulator_exec and emulator_repair_input, which Claude asks the
+            // user about every time.
             if let Some(server) = (!settings.text_only)
                 .then(|| crate::emulator_bridge::mcp_server(&settings.environment))
                 .flatten()

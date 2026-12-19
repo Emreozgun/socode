@@ -7,7 +7,7 @@ use crate::browser::{Content, ToolOutput};
 use base64::Engine as _;
 use serde::Serialize;
 use serde_json::{json, Value};
-use socode_emulator::contract::{AxNode, InputEvent, Phase, Platform, TouchPoint};
+use socode_emulator::contract::{AxNode, DeviceAction, InputEvent, Phase, Platform, TouchPoint};
 use socode_emulator::error::{EmulatorError, ErrorCode};
 use socode_emulator::hub::screenshot::{encode_frame, ImageFormat};
 use socode_emulator::hub_api::{
@@ -145,7 +145,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: EMULATOR_BUTTON,
-        description: "Press a hardware or editing button: home, back, recents, power, lock, side_button, siri, volume_up, volume_down, swipe_home, enter, tab, backspace, forward_delete, up, down, left, right, page_up, page_down, line_home, line_end (aliases such as app_switcher, dpad_up, volup work too). A button the platform lacks answers emulator_unsupported.",
+        description: "Press a hardware or editing button: home, back, recents, power, lock, side_button, siri, volume_up, volume_down, swipe_home, enter, tab, backspace, forward_delete, up, down, left, right, page_up, page_down, line_home, line_end (aliases such as app_switcher, dpad_up, volup work too). Device actions work the same way: iOS memory_warning (Debug > Simulate Memory Warning) and software_keyboard (show or hide it); Android notifications, quick_settings and collapse_panels. A button the platform lacks answers emulator_unsupported.",
         properties: || with_device(json!({"name": {"type":"string","description":"The button."}})),
         required: &["name"],
         read_only: false,
@@ -187,6 +187,19 @@ const TOOLS: &[Tool] = &[
         read_only: false,
     },
     Tool {
+        name: EMULATOR_APP,
+        description: "Apps beyond install and launch. op frontmost: the app in front ({app, pid}). op list: the apps the user installed. op terminate: stop the app. op uninstall: remove it. op clear_data (Android): wipe its data. op push (iOS): deliver a push notification payload such as {\"aps\": {\"alert\": \"Hi\"}} to the app.",
+        properties: || {
+            with_device(json!({
+                "op": {"type":"string","enum":["frontmost","list","terminate","clear_data","uninstall","push"]},
+                "app": {"type":"string","description":"Bundle id or package name; every op but frontmost and list needs it."},
+                "payload": {"type":"object","description":"push: the notification payload, with an aps object."},
+            }))
+        },
+        required: &["op"],
+        read_only: false,
+    },
+    Tool {
         name: EMULATOR_OPEN_URL,
         description: "Open a URL or deep link (https://..., myapp://...) on the device.",
         properties: || with_device(json!({"url": {"type":"string"}})),
@@ -225,6 +238,13 @@ const TOOLS: &[Tool] = &[
         description: "Run what the other tools do not cover: an adb shell command on Android, or xcrun simctl arguments on iOS with {device} for the device's UDID. The user approves each call.",
         properties: || with_device(json!({"command": {"type":"string"}})),
         required: &["command"],
+        read_only: false,
+    },
+    Tool {
+        name: EMULATOR_REPAIR_INPUT,
+        description: "iOS: when Xcode's Device Hub holds the simulator's input (emulator_input_blocked), take it back without quitting Device Hub: clears its flag and restarts the simulator's home screen, which closes the running apps. The user approves each call; launch your app again afterwards.",
+        properties: || with_device(json!({})),
+        required: &[],
         read_only: false,
     },
     Tool {
@@ -514,8 +534,14 @@ fn dispatch(
         }
         EMULATOR_BUTTON => {
             let args: ButtonArgs = parse_args(tool, arguments)?;
-            let button = args.button()?;
             let target = hub.target(worktree, args.device.as_deref(), true)?;
+            let button = match args.press()? {
+                ButtonPress::Button(button) => button,
+                ButtonPress::Action(action) => {
+                    target.backend.action(&target.device, &action)?;
+                    return Ok(answer(&OkAnswer::default()));
+                }
+            };
             if !target.backend.supports_button(button) {
                 return Err(EmulatorError::unsupported(format!(
                     "{} has no {} button.",
@@ -574,6 +600,25 @@ fn dispatch(
                 args.activity.as_deref(),
                 &args.args,
             )?;
+            Ok(answer(&OkAnswer::default()))
+        }
+        EMULATOR_APP => {
+            let args: AppArgs = parse_args(tool, arguments)?;
+            let action = args.action()?;
+            let target = hub.target(worktree, args.device.as_deref(), args.op.drives())?;
+            let value = target.backend.action(&target.device, &action)?;
+            // App names and bundle ids come from the device.
+            Ok(match args.op {
+                AppOp::Frontmost | AppOp::List => untrusted(&value),
+                _ => answer(&value),
+            })
+        }
+        EMULATOR_REPAIR_INPUT => {
+            let args: RepairInputArgs = parse_args(tool, arguments)?;
+            let target = hub.target(worktree, args.device.as_deref(), true)?;
+            target
+                .backend
+                .action(&target.device, &DeviceAction::RepairInput)?;
             Ok(answer(&OkAnswer::default()))
         }
         EMULATOR_OPEN_URL => {

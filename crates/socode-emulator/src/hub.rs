@@ -1199,10 +1199,18 @@ impl EmulatorHub {
             .get(worktree)
             .map(|e| e.device.clone());
 
-        // A reopened tab or a repeated attach keeps the live device (A20).
+        // A reopened tab or a repeated attach keeps the live device (A20),
+        // unless the request asks for the other platform.
         if request.device.is_none() {
             if let Some(device) = &current {
-                if inner.reusable(device) {
+                let platform_fits = request.platform.is_none_or(|wanted| {
+                    inner
+                        .lock()
+                        .devices
+                        .get(device)
+                        .is_none_or(|record| record.platform == wanted)
+                });
+                if platform_fits && inner.reusable(device) {
                     check()?;
                     return Ok(AttachOutcome::Attached(
                         self.register_reuse(request, device),

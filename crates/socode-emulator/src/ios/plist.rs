@@ -109,14 +109,19 @@ fn to_value(object: &AnyObject, depth: usize) -> Value {
 
 /// Reads an XML or binary property list; `None` when it cannot be read.
 pub fn read(path: &Path) -> Option<Value> {
+    parse(&std::fs::read(path).ok()?)
+}
+
+/// Parses an XML, binary or OpenStep (`simctl listapps`) property list;
+/// `None` when it is none of them.
+pub fn parse(bytes: &[u8]) -> Option<Value> {
     autoreleasepool(|_| {
-        let path = objc::ns_string(&path.to_string_lossy())?;
         let data: *mut AnyObject = send!(
             objc::class(c"NSData").ok()?,
-            c"dataWithContentsOfFile:",
-            "@@:@",
-            fn(*mut AnyObject) -> *mut AnyObject,
-            (objc::ptr(&path))
+            c"dataWithBytes:length:",
+            "@@:r^vQ",
+            fn(*const std::ffi::c_void, usize) -> *mut AnyObject,
+            (bytes.as_ptr().cast(), bytes.len())
         )
         .ok()?;
         if data.is_null() {
@@ -164,6 +169,14 @@ mod tests {
         assert_eq!(value["displays"][0]["width"], 1206);
         assert_eq!(value["displays"][0]["scale"], 3.5);
         assert!(read(&dir.join("missing.plist")).is_none());
+        // `simctl listapps` prints the OpenStep format.
+        let apps = parse(
+            br#"{ "com.example.app" = { ApplicationType = User; CFBundleDisplayName = Example; CFBundleShortVersionString = "1.2"; }; }"#,
+        )
+        .unwrap();
+        assert_eq!(apps["com.example.app"]["ApplicationType"], "User");
+        assert_eq!(apps["com.example.app"]["CFBundleShortVersionString"], "1.2");
+        assert!(parse(b"{ not a plist").is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
