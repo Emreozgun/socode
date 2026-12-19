@@ -866,7 +866,8 @@ impl IosBackend {
     }
 
     /// D20: clears Device Hub's input flag, restarts the simulator's
-    /// backboardd and the helper. Closes running apps, so it runs only when
+    /// backboardd (and CoreSimulatorBridge, for accessibility) and the
+    /// helper. Closes running apps, so it runs only when
     /// `confirmed` (the caller showed [`REPAIR_CONFIRMATION`]). Never quits
     /// Device Hub: that shuts its simulators down.
     pub fn repair_input(&self, device: &DeviceId, confirmed: bool) -> Result<(), EmulatorError> {
@@ -902,6 +903,23 @@ impl IosBackend {
             ],
             simctl::SHORT_TIMEOUT,
         )?;
+        // CoreSimulatorBridge caches backboardd's accessibility server port:
+        // without its restart the AX tree stays empty after the repair
+        // ("AX Lookup problem - errorCode:1102 Unknown service name").
+        if let Err(error) = self.simctl().check(
+            "launchctl kickstart CoreSimulator.bridge",
+            &[
+                "spawn",
+                udid,
+                "launchctl",
+                "kickstart",
+                "-k",
+                "system/com.apple.CoreSimulator.bridge",
+            ],
+            simctl::SHORT_TIMEOUT,
+        ) {
+            eprintln!("emulator: restarting the simulator bridge after a repair failed: {error}");
+        }
         self.device_hub
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -917,6 +935,24 @@ impl IosBackend {
             );
             std::thread::spawn(move || old.shutdown());
         }
+        Ok(())
+    }
+
+    /// Sets Device Hub's input flag in the guest (in the helper, through
+    /// `darwinNotificationSetState`) and forgets the cached answer. Tests and
+    /// the self-test simulate a takeover with it (round 2: never by
+    /// launching or quitting Device Hub); nothing else calls it.
+    pub fn set_device_hub_flag(
+        &self,
+        device: &DeviceId,
+        active: bool,
+    ) -> Result<(), EmulatorError> {
+        self.live_session(device)?
+            .request(Command::SetDeviceHubState { active }, INPUT_TIMEOUT)?;
+        self.device_hub
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(device.as_str());
         Ok(())
     }
 

@@ -458,6 +458,87 @@ fn a_paused_stream_keeps_its_surface_live() {
     backend.stop_session(&device, StopScope::default());
 }
 
+/// F1 end to end without Device Hub (round 2): the guest's flag set as
+/// Device Hub sets it is detected (the tab's `input_blocked`, which reads it
+/// with `notifyutil`, and the agent tools' check, which asks the helper),
+/// agent input answers `emulator_input_blocked`, repair needs confirmation,
+/// clears the flag, restarts backboardd and the helper, and input works
+/// again. With only the flag set real input may still reach the device:
+/// what is checked is SOCode's detection, answers and repair.
+#[test]
+#[ignore = "needs an iOS simulator (SOCODE_TEST_SIM_UDID); restarts its backboardd"]
+fn simulated_device_hub_takeover_is_blocked_and_repaired() {
+    let (backend, device) = attached();
+    let notifyutil = || {
+        let out = std::process::Command::new("xcrun")
+            .args(["simctl", "spawn", device.as_str(), "notifyutil", "-g"])
+            .arg(super::simctl::DEVICE_HUB_KEY)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    backend.set_device_hub_flag(&device, true).unwrap();
+    assert!(notifyutil().ends_with(" 1"), "{}", notifyutil());
+    eprintln!("device hub: flag set");
+    let blocked = backend.input_blocked(&device).expect("the tab sees it");
+    assert!(blocked.contains("Device Hub"), "{blocked}");
+    assert!(backend.device_hub_active(&device));
+    for error in [
+        backend.tap(&device, 0.5, 0.5).unwrap_err(),
+        backend.button(&device, Button::Home).unwrap_err(),
+        backend
+            .gesture(
+                &device,
+                &[
+                    TouchPoint::new(Phase::Begin, 0.5, 0.6),
+                    TouchPoint::new(Phase::End, 0.5, 0.4),
+                ],
+            )
+            .unwrap_err(),
+    ] {
+        assert_eq!(error.code, ErrorCode::InputBlocked, "{error}");
+    }
+    if !super::backend::device_hub_typing() {
+        assert_eq!(
+            backend.type_text(&device, "a").unwrap_err().code,
+            ErrorCode::InputBlocked
+        );
+    }
+    eprintln!("device hub: agent input blocked");
+    let unconfirmed = backend.repair_input(&device, false).unwrap_err();
+    assert_eq!(unconfirmed.code, ErrorCode::InvalidArgument);
+    assert!(notifyutil().ends_with(" 1"), "nothing ran unconfirmed");
+    let pid = backend.session_debug(&device).unwrap()["helper_pid"].clone();
+    eprintln!("device hub: repairing");
+    backend.repair_input(&device, true).unwrap();
+    assert!(notifyutil().ends_with(" 0"), "{}", notifyutil());
+    assert_eq!(backend.input_blocked(&device), None);
+    assert_ne!(
+        backend.session_debug(&device).unwrap()["helper_pid"],
+        pid,
+        "a fresh helper"
+    );
+    eprintln!("device hub: repaired");
+    // Input works again once SpringBoard is back after backboardd.
+    let general = (0..30).find_map(|_| {
+        let _ = backend.launch(&device, "com.apple.Preferences", None, &[]);
+        let found = wait_for_label(&backend, &device, "General", Duration::from_secs(2));
+        found.or_else(|| {
+            std::thread::sleep(Duration::from_secs(1));
+            None
+        })
+    });
+    let general = general.expect("Settings after the repair");
+    let (x, y) = center(&general);
+    backend.tap(&device, x, y).unwrap();
+    assert!(
+        wait_for_label(&backend, &device, "About", Duration::from_secs(10)).is_some(),
+        "the tap after the repair opened General: {:?}",
+        labels(&backend, &device)
+    );
+    backend.stop_session(&device, StopScope::default());
+}
+
 /// Shuts the simulator down at the end.
 #[test]
 #[ignore = "needs an iOS simulator (SOCODE_TEST_SIM_UDID); shuts it down"]
