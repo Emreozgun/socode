@@ -40,7 +40,43 @@ fn backends() -> Vec<Arc<dyn EmulatorBackend>> {
         use socode_emulator::ios::backend::IosBackend;
         backends.push(Arc::new(IosBackend::default()));
     }
+    #[cfg(target_os = "macos")]
+    backends.push(android_backend());
     backends
+}
+
+/// The Android backend (P4), kept to follow the SDK folder chosen in
+/// Settings (A13).
+#[cfg(target_os = "macos")]
+static ANDROID: std::sync::OnceLock<Arc<socode_emulator::android::AndroidBackend>> =
+    std::sync::OnceLock::new();
+
+#[cfg(target_os = "macos")]
+fn android_backend() -> Arc<dyn EmulatorBackend> {
+    use socode_emulator::android::{AndroidBackend, AndroidConfig, AndroidEnv};
+    ANDROID
+        .get_or_init(|| {
+            Arc::new(AndroidBackend::new(AndroidConfig {
+                env: AndroidEnv::from_process(),
+                data_dir: emulator_bridge::data_dir(),
+            }))
+        })
+        .clone()
+}
+
+/// The Android SDK folder chosen in Settings; `None` finds it (A13).
+pub(crate) fn set_android_sdk(path: Option<&str>) {
+    #[cfg(target_os = "macos")]
+    if let Some(android) = ANDROID.get() {
+        let wanted = path.map(PathBuf::from);
+        let mut config = android.config();
+        if config.env.settings_sdk != wanted {
+            config.env.settings_sdk = wanted;
+            android.set_config(config);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = path;
 }
 
 /// Creates the hub and starts running the tools' jobs and the hub's events.
@@ -87,6 +123,25 @@ pub(crate) fn start(cx: &mut App) {
     cx.spawn(async move |cx| {
         while let Ok(event) = events.recv().await {
             cx.update(|cx| handle_event(&event, cx));
+        }
+    })
+    .detach();
+
+    // A9: the devices the user chose, saved with every window's preferences.
+    let (recents, chosen) = async_channel::unbounded();
+    hub.on_recents_changed(move |list| {
+        let _ = recents.try_send(list.to_vec());
+    })
+    .detach();
+    cx.spawn(async move |cx| {
+        while let Ok(list) = chosen.recv().await {
+            cx.update(|cx| {
+                for handle in shells(cx) {
+                    let list = list.clone();
+                    let _ =
+                        handle.update(cx, |shell, _, cx| shell.remember_emulator_recents(list, cx));
+                }
+            });
         }
     })
     .detach();
@@ -189,24 +244,7 @@ impl Shell {
             .any(|session| emulator_bridge::worktree_key(Path::new(&session.cwd)) == worktree)
     }
 
-    /// Opens (or keeps) the emulator tab of `worktree`, in the background
-    /// unless `show` (A23). P5 replaces this stub with the tab; until then
-    /// it only logs.
-    pub(crate) fn ensure_emulator_pane(
-        &mut self,
-        worktree: &Path,
-        show: bool,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
-        eprintln!(
-            "emulator: an emulator tab for {} was asked for (show: {show}); the tab lands with P5",
-            worktree.display()
-        );
-    }
-
     /// The app's emulator hub, once started.
-    #[allow(dead_code)]
     pub(crate) fn emulator_hub(cx: &App) -> Option<Arc<EmulatorHub>> {
         cx.try_global::<EmulatorHubHandle>()
             .map(|handle| handle.0.clone())

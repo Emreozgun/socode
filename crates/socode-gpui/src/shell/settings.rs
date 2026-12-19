@@ -421,6 +421,7 @@ impl Shell {
             self.workspace.preferences.idle_agent_minutes as u64,
         );
         socode_core::accounts::set_claude_entrypoint(self.workspace.preferences.claude_entrypoint);
+        self.apply_emulator_preferences(cx);
         self.apply_usage_counts();
         // Turning it off closes the clients' connections: only on a change.
         let external_cdp =

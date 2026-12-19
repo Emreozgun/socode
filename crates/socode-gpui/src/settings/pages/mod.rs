@@ -11,6 +11,7 @@ pub(super) mod integrations;
 mod keybindings;
 mod link_routing;
 mod mcp;
+mod mobile_emulator;
 mod monos;
 mod passwords;
 mod performance;
@@ -48,6 +49,7 @@ impl SettingsView {
             Section::Terminal => self.terminal_page(cx),
             Section::Keybindings => self.keybindings_page(cx),
             Section::Browser => self.browser_page(cx),
+            Section::MobileEmulator => self.mobile_emulator_page(cx),
             Section::Chat => self.chat_page(cx),
             Section::Providers => self.providers_page(cx),
             Section::Performance => self.performance_page(cx),

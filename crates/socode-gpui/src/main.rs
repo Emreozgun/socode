@@ -45,6 +45,8 @@ mod diff_window;
 mod editor_analysis;
 mod editor_scrollbar;
 mod editor_syntax;
+// The mobile emulator tab (task.md P5).
+mod emulator;
 mod everywhere;
 mod explorer;
 mod favicons;

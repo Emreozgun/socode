@@ -1,0 +1,211 @@
+//! What the emulator tab says (task.md, "UI copy"): Orca's sentences with
+//! SOCode's names, kept in one place so the view and its tests agree.
+
+use socode_emulator::contract::{Device, DeviceState, Platform};
+use socode_emulator::hub_api::{SelectionRequired, SessionState, SessionView};
+use socode_emulator::{EmulatorError, ErrorCode};
+
+pub(crate) const TITLE: &str = "Mobile Emulator";
+pub(crate) const STARTING: &str = "Starting\u{2026}";
+pub(crate) const SHUTTING_DOWN: &str = "Shutting down\u{2026}";
+
+pub(crate) const CONNECTED: &str = "Connected";
+pub(crate) const WORKING: &str = "Working\u{2026}";
+pub(crate) const NOT_CONNECTED: &str = "Not connected";
+
+pub(crate) const NO_EMULATOR: &str = "No emulator connected";
+pub(crate) const CONNECTING: &str = "Connecting emulator\u{2026}";
+pub(crate) const DISCONNECTED: &str = "Stream disconnected";
+pub(crate) const PREVIEW: &str = "Emulator preview";
+
+pub(crate) const SCREEN: &str = "Emulator screen";
+pub(crate) const SCREEN_CAPTURED: &str =
+    "Emulator screen, keyboard captured. Press Escape to release.";
+pub(crate) const CAPTURE_HINT: &str = "Typing goes to the device. Press Escape to release.";
+pub(crate) const CAPTURE_HINT_SETTINGS: &str = "In the emulator tab, click the screen or press Enter to type into the device; Escape gives the keyboard back, and \u{2318}V pastes.";
+
+pub(crate) const CHOOSE: &str = "Choose emulator";
+pub(crate) const SEARCH: &str = "Search devices\u{2026}";
+pub(crate) const NO_MATCH: &str = "No matching devices";
+pub(crate) const RUNTIME_UNAVAILABLE: &str = "Runtime unavailable";
+pub(crate) const USED_DEVICES: &str = "Used devices";
+
+pub(crate) const LIST_FAILED: &str = "Could not list emulator devices.";
+pub(crate) const START_FAILED: &str = "Could not start the emulator. Make sure Xcode (iOS) or Android Studio (Android) is set up, then try another device.";
+pub(crate) const SHUTDOWN_FAILED: &str =
+    "Could not shut down the emulator. Try again, or stop it from your emulator manager.";
+pub(crate) const NO_DEVICES: &str = "No emulator devices found. Add an iOS Simulator in Xcode, or an Android Virtual Device in Android Studio.";
+pub(crate) const DISABLED: &str =
+    "The mobile emulator is turned off. Turn it on in Settings \u{2192} Mobile Emulator.";
+pub(crate) const NO_FRAMES: &str = "The emulator stream sent no frames.";
+
+/// The line above the screen when the tab must ask for a device (A24).
+pub(crate) fn selection_message(reason: SelectionRequired) -> &'static str {
+    match reason {
+        SelectionRequired::Missing => {
+            "The saved device is no longer on this computer. Choose another device."
+        }
+        SelectionRequired::Unavailable => {
+            "The saved device runtime is unavailable. Choose another device or install its runtime."
+        }
+        SelectionRequired::Ask => "Choose a device to open.",
+        SelectionRequired::FirstUse => {
+            "Choose your first device. SOCode will remember successful selections on this computer."
+        }
+    }
+}
+
+/// An attach failure as the tab shows it: the hub's own sentence for the
+/// errors that say what to do, Orca's general one otherwise.
+pub(crate) fn attach_error(error: &EmulatorError) -> String {
+    match error.code {
+        ErrorCode::Disabled => DISABLED.into(),
+        ErrorCode::SetupMissing
+        | ErrorCode::DeviceNotFound
+        | ErrorCode::DeviceUnavailable
+        | ErrorCode::BootTimeout
+        | ErrorCode::HelperFailed
+        | ErrorCode::NotReady
+        | ErrorCode::InputBlocked
+        | ErrorCode::Unsupported
+        | ErrorCode::CommandFailed
+        | ErrorCode::Timeout
+            if !error.message.is_empty() =>
+        {
+            error.message.clone()
+        }
+        _ => START_FAILED.into(),
+    }
+}
+
+/// "Running", "Starting" or "Stopped" for the picker's second line.
+pub(crate) fn state_word(state: DeviceState) -> &'static str {
+    match state {
+        DeviceState::Booted => "Running",
+        DeviceState::Booting => "Starting",
+        DeviceState::Shutdown => "Stopped",
+        DeviceState::Unavailable => RUNTIME_UNAVAILABLE,
+    }
+}
+
+/// "iOS 27.2", "Android 16 · API 36", or the platform alone.
+pub(crate) fn description(device: &Device) -> String {
+    let os = device.os_version.as_deref().map(str::trim).unwrap_or("");
+    let base = match device.platform {
+        // Simulators report "iOS 27.2" already; keep a bare number readable.
+        Platform::Ios if os.is_empty() => "iOS".to_string(),
+        Platform::Ios if os.starts_with("iOS") || os.starts_with("iPadOS") => os.to_string(),
+        Platform::Ios => format!("iOS {os}"),
+        Platform::Android if os.is_empty() => "Android".to_string(),
+        Platform::Android => format!("Android {os}"),
+    };
+    match device.api_level {
+        Some(api) if device.platform == Platform::Android => format!("{base} \u{b7} API {api}"),
+        _ => base,
+    }
+}
+
+/// The toolbar's state next to the device name.
+pub(crate) fn status(session: Option<&SessionView>, busy: bool) -> &'static str {
+    if busy {
+        return WORKING;
+    }
+    match session.map(|s| s.state) {
+        Some(SessionState::Live) => CONNECTED,
+        Some(SessionState::Starting) => WORKING,
+        _ => NOT_CONNECTED,
+    }
+}
+
+/// "You have control · gives back in 12s" or "Agent is driving".
+pub(crate) fn control_line(session: &SessionView) -> Option<String> {
+    if let Some(left) = session.user_control {
+        let secs = left.as_secs_f32().ceil().max(1.) as u64;
+        return Some(format!("You have control \u{b7} gives back in {secs}s"));
+    }
+    session
+        .agent_active
+        .then(|| "Agent \u{b7} driving this device".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use socode_emulator::contract::{DeviceId, DeviceKind, Orientation};
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    fn device(platform: Platform, os: Option<&str>, api: Option<u32>) -> Device {
+        Device {
+            platform,
+            id: DeviceId::new("id"),
+            name: "Phone".into(),
+            kind: DeviceKind::Simulator,
+            state: DeviceState::Booted,
+            unavailable_reason: None,
+            os_version: os.map(Into::into),
+            api_level: api,
+            runtime_id: None,
+            last_used_at: None,
+        }
+    }
+
+    #[test]
+    fn descriptions_name_the_os_and_api_level() {
+        assert_eq!(
+            description(&device(Platform::Ios, Some("iOS 27.2"), None)),
+            "iOS 27.2"
+        );
+        assert_eq!(
+            description(&device(Platform::Ios, Some("27.2"), None)),
+            "iOS 27.2"
+        );
+        assert_eq!(
+            description(&device(Platform::Android, Some("16"), Some(36))),
+            "Android 16 \u{b7} API 36"
+        );
+        assert_eq!(
+            description(&device(Platform::Android, None, None)),
+            "Android"
+        );
+    }
+
+    #[test]
+    fn status_follows_the_session() {
+        let mut session = SessionView {
+            worktree: PathBuf::from("/w"),
+            device: DeviceId::new("d"),
+            name: "iPhone".into(),
+            platform: Platform::Ios,
+            state: SessionState::Live,
+            orientation: Orientation::Portrait,
+            screen: None,
+            booted_by_socode: false,
+            shared_with: 0,
+            user_control: None,
+            agent_active: false,
+            input_blocked: None,
+        };
+        assert_eq!(status(Some(&session), false), CONNECTED);
+        assert_eq!(status(Some(&session), true), WORKING);
+        assert_eq!(status(None, false), NOT_CONNECTED);
+        assert_eq!(control_line(&session), None);
+        session.agent_active = true;
+        assert!(control_line(&session).unwrap().starts_with("Agent"));
+        session.user_control = Some(Duration::from_millis(11_200));
+        assert_eq!(
+            control_line(&session).unwrap(),
+            "You have control \u{b7} gives back in 12s"
+        );
+        session.state = SessionState::Disconnected;
+        assert_eq!(status(Some(&session), false), NOT_CONNECTED);
+    }
+
+    #[test]
+    fn errors_keep_the_hubs_advice_and_fall_back_to_orcas_sentence() {
+        let setup = EmulatorError::new(ErrorCode::SetupMissing, "Install Xcode.");
+        assert_eq!(attach_error(&setup), "Install Xcode.");
+        let other = EmulatorError::new(ErrorCode::InvalidArgument, "bad selector");
+        assert_eq!(attach_error(&other), START_FAILED);
+    }
+}
