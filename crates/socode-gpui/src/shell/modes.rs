@@ -1971,7 +1971,9 @@ impl Shell {
     /// removes it, and appends what it did to `<file>.log`:
     /// `mode dev|browser`, `tab <url>`, `favorite`, `tint <name>`,
     /// `hold <position>` (holds the rail mid-swipe, as fingers would),
-    /// `release`, `compact on|off` and `shot <png>`, a picture of the window
+    /// `release`, `compact on|off`, `onboarded` (closes a fresh data
+    /// folder's onboarding), `tour` and `tour-next` (Help > Feature Tour and
+    /// its Next button) and `shot <png>`, a picture of the window
     /// drawn off screen (Chromium's pages are not in it).
     pub(super) fn start_modes_dev_hook(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Some(file) = std::env::var_os("SOCODE_MODES_DEV").filter(|f| !f.is_empty()) else {
@@ -2044,6 +2046,17 @@ impl Shell {
             "mode" => {
                 let mode = AppMode::from_id(arg).ok_or("unknown mode")?;
                 self.set_mode(mode, window, cx);
+            }
+            "onboarded" => {
+                if self.onboarding.take().is_some() {
+                    self.workspace.preferences.onboarded = true;
+                    cx.notify();
+                }
+            }
+            "tour" => self.open_feature_tour(window, cx),
+            "tour-next" => {
+                let tour = self.feature_tour.as_ref().ok_or("no tour is open")?;
+                tour.view.update(cx, |tour, cx| tour.next(cx));
             }
             "tab" => {
                 self.browse_new_tab(Some(arg.to_string()), None, true, window, cx);
