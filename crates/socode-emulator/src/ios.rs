@@ -25,6 +25,7 @@ pub mod selector;
 
 pub mod chrome;
 pub mod device_hub_keyboard;
+pub mod guest;
 pub mod logs;
 pub mod simctl;
 
