@@ -368,6 +368,21 @@ impl Render for CommitDialog {
                                     .py_1()
                                     .text_size(px(13.))
                                     .text_color(content(1.))
+                                    // The box is taller than a short message:
+                                    // a click below the text types at its end.
+                                    .cursor(gpui::CursorStyle::IBeam)
+                                    .on_mouse_down(gpui::MouseButton::Left, {
+                                        let message = message.clone();
+                                        move |event, window, cx| {
+                                            message.update(cx, |message, cx| {
+                                                message.focus_end_outside(
+                                                    event.position,
+                                                    window,
+                                                    cx,
+                                                )
+                                            });
+                                        }
+                                    })
                                     .child(message)
                                     .child(generate),
                             )
@@ -716,5 +731,37 @@ mod tests {
                 );
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_click_below_the_message_types_at_its_end(cx: &mut gpui::TestAppContext) {
+        use gpui::VisualTestContext;
+        cx.update(input::bind);
+        let _serial = SIZE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        *REMEMBERED_SIZE.lock().unwrap() = Default::default();
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_string_lossy().to_string();
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |window, cx| {
+                open_dialog(cwd, window, cx)
+            })
+            .unwrap()
+        });
+        let message = window
+            .update(cx, |dialog, _, cx| dialog.form.read(cx).message.clone())
+            .unwrap();
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.update(|_, cx| message.update(cx, |m, cx| m.set_text("abc".into(), cx)));
+        visual.run_until_parked();
+        visual.update(|window, cx| window.blur(cx));
+        visual.run_until_parked();
+        visual.update(|window, cx| assert!(!message.focus_handle(cx).is_focused(window)));
+        let below = visual.debug_bounds("commit-message").unwrap().center();
+        visual.simulate_click(below, Default::default());
+        visual.run_until_parked();
+        visual.update(|window, cx| assert!(message.focus_handle(cx).is_focused(window)));
+        visual.simulate_input("d");
+        visual.run_until_parked();
+        visual.update(|_, cx| assert_eq!(message.read(cx).content.to_string(), "abcd"));
     }
 }
