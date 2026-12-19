@@ -1,5 +1,5 @@
 //! The footer's updates chip: a quiet warning while a newer SOCode, Claude
-//! Code, Codex, … waits, in place of a top-right notice. Its menu updates
+//! Code, Codex, … waits, in place of a notification card. Its menu updates
 //! SOCode (download, then restart), one harness or all of them, or dismisses
 //! the lot. SOCode's own card (`app_update`) still asks first; the chip keeps
 //! the offer after its Later.
