@@ -302,14 +302,16 @@ Defined in the T1 findings below; listed here so the IDs stay unique.
 
 ### Later (not in the first release)
 
-- L1. (iOS) Camera fixture injection.
+- L1. (iOS) Camera fixture injection. (R3: host API built, see "R3
+  findings".)
 - L2. Screen recording (`simctl io recordVideo`, `adb shell screenrecord`).
 - L3. Continuous log stream in a terminal tab.
 - L4. Physical iOS devices.
 - L5. (iOS) iPhone Duo and foldables (several framebuffers, hinge poses,
-  needs an in-simulator helper).
+  needs an in-simulator helper). (R3: guest service and host API built;
+  not run on a Duo, which needs an iOS 27.1 runtime this Mac lacks.)
 - L6. (iOS) Simulator accessibility settings (reduce motion, VoiceOver,
-  colour filters), which need an in-simulator binary.
+  colour filters), which need an in-simulator binary. (R3: host API built.)
 - L7. (Android) Audio forwarding and multiple displays.
 - L8. (iOS) A ring of helper-owned surfaces instead of drawing the
   simulator's own surface in place, only if a person sees tearing (open
@@ -3450,6 +3452,108 @@ stats }`, `displays(&DeviceId) -> Vec<AndroidDisplay>`,
 `display_id(&DeviceId) -> u32`, `set_display(&DeviceId, u32)`. Choices
 are per stream: `stop_session` forgets them (audio off, display 0).
 
+### R3 findings: in-simulator programs (L1, L5, L6)
+
+Layout. `crates/socode-sim-guest/` is its own Cargo workspace (an empty
+`[workspace]` table; the app's workspace does not list it), so the app build
+never compiles it; no dependencies, `Cargo.lock` committed, built
+`--locked` into `target/sim-guest`. `scripts/build-sim-guest.sh` builds the
+two Rust programs for `aarch64-apple-ios-sim` (`rustup target add
+aarch64-apple-ios-sim`; the linker finds Xcode's iphonesimulator SDK by
+itself), compiles the camera dylib with the simulator SDK's clang, strips
+(`strip -x` for the dylib), ad-hoc signs (`codesign -s - --timestamp=none`)
+and copies them with `SHA256SUMS` to `crates/socode-emulator/assets/sim-guest/`.
+Paths are remapped, so two runs give byte-identical assets (checked).
+`ios::guest::assets` embeds them with `include_bytes!`, pins each SHA-256
+(a test compares the bytes, the pins and `SHA256SUMS`, and checks each is an
+arm64 Mach-O of the right kind) and writes them on first use to
+`<temp>/socode-sim-guest/<first 16 hex of the hash>/<name>` (override
+`SOCODE_SIM_GUEST_DIR`), executable, by write-and-rename. Simulator
+processes see the Mac's file system, so `simctl spawn` runs them and
+`DYLD_INSERT_LIBRARIES` loads the dylib from there; no copy into the
+device is needed.
+
+| Asset | Language | Size |
+| --- | --- | --- |
+| `socode-sim-ax` | Rust | 285 KB |
+| `socode-sim-duo` | Rust | 302 KB |
+| `libsocode-sim-camera.dylib` | Objective-C | 136 KB |
+
+The camera injector stays Objective-C (serve-sim's sources, modified): it
+subclasses ten AVFoundation and CoreMotion classes, overrides dozens of
+struct-returning properties and swizzles about sixty methods with ARC and
+blocks; in Rust every one would be an unchecked runtime encoding inside the
+user's app. `crates/socode-sim-guest/README.md` gives the full reasoning.
+
+L6, accessibility settings (`ios::guest::ax`). `socode-sim-ax status | get
+<key> | set <key> <value>` calls libAccessibility's `_AXS…` getters and
+setters, MediaAccessibility's `MADisplayFilterPref…` and UIKit's
+`UIViewGlassLegibilitySetting` preference with `notify_post`, all through
+`dlsym`. Keys: `reduce-motion`, `button-shapes` (alias `show-borders`),
+`reduce-transparency`, `voiceover`, `grayscale` (the grayscale colour
+filter as a switch), `color-filter` (none, grayscale, red-green, green-red,
+blue-yellow), `liquid-glass` (clear, tinted). `set` prints the new status,
+so one spawn per change (a spawn costs about a second). Verified on an
+iPhone 17 simulator (iOS 27.0) booted for the test: every key set and read
+back, the backing defaults (`com.apple.Accessibility`,
+`com.apple.mediaaccessibility`) changed, a screenshot showed the grayscale
+filter and VoiceOver's gesture sheet live; the ignored round-trip test
+passes and restores the settings.
+
+L1, camera (`ios::guest::camera`, `camera_shm`, `frames`). Host side in
+Rust in the calling process: a POSIX shm control region
+(`/socode-cam-<pid hex>-<serial hex>`, 88 bytes: serve-sim's 64-byte header
+and surface table, layout asserted at compile time) and four global BGRA
+1280x720 IOSurfaces (`IOSurfaceIsGlobal`, deprecated but honoured on macOS
+27; the dylib resolved 4 of 4 ids). Sources: a still image (ImageIO, drawn
+aspect-fill), a movie (AVAssetReader through `ios::objc::send!`, paced by
+presentation time, looped) or the test pattern (bars, a moving block and
+the frame number in 16 squares along the bottom). `camera_inject` grants
+camera privacy, relaunches the app with `SIMCTL_CHILD_DYLD_INSERT_LIBRARIES`
+and `SIMCTL_CHILD_SOCODE_CAMERA_SHM`; `camera_set_source` swaps sources
+live; `camera_stop` ends the feed and optionally relaunches plainly.
+iOS 27 no longer routes `+[AVCaptureDevice defaultDeviceWithMediaType:]`
+through the method serve-sim swizzles, so apps got no camera; our port
+swizzles it too. Verified end to end with a small camera app built outside
+the repository (`/tmp/r3-camtest`, ObjC, AVCaptureSession with a BGRA video
+data output logging the frame number it decodes and two pixels): without
+injection it finds no device; with it, "Simulated Camera Back (SOCode)",
+30 fps of the pattern with increasing frame numbers and the right bar
+colours, then the solid green PNG, then a looping H.264 movie, switched
+without a relaunch. Not verified: preview layers, photo capture
+(`AVCapturePhotoOutput`), `UIImagePickerController`, the CoreMotion stubs
+and a React Native or Expo camera app; mirror mode is left at auto.
+
+L5, iPhone Duo (`ios::guest::duo`). Xcode 27.2 has the device type
+`com.apple.CoreSimulator.SimDeviceType.iPhone-Duo` (iPhone19,4), but it needs
+an iOS 27.1 runtime and this Mac has 27.0 and 18.1 only ("Incompatible
+device" on create); downloading a runtime was not done. Built anyway:
+`socode-sim-duo` (Rust over the Objective-C runtime: a run-time delegate
+class, two `HIDVirtualEventService`s, `IOHIDEventCreateVendorDefinedEvent`
+with Device Hub's payload, unit-tested byte for byte), the host bridge (one
+guest per device, `OK` within 3 s or it is restarted; pose changes sweep
+300 ms from the last angle), presets closed 0°, tent 80°, tabletop 100°,
+book 130°, open 180° (aliases cover, inner, flat), panel sizes and touch
+targets (cover 1398x2034 → 0x40000001, inner 2007x2853 → 0x40000003). On a
+plain iPhone the service activates and acknowledges (ignored test passes);
+on a real Duo the hinge, the panel switch and the touch targets are
+unverified. R1's selector already picks framebuffers by preferred size;
+wiring the touch target into HID for the Duo is R5's (or a later round's)
+once a 27.1 runtime is available.
+
+Host API (all take a booted simulator's UDID; R5 wires them into tools and
+UI): see the module comment of `crates/socode-emulator/src/ios/guest.rs`.
+
+Tests: 18 unit tests in `ios::guest` (asset pins, ring layout and a second
+mapping reading published frames, slot choice, pattern and scaler,
+settings normalization, Duo commands and poses) and 10 in the guest crate
+(protocol parsing, payload bytes); ignored: `ios::guest::device_tests`
+(accessibility round trip, camera injection with
+`SOCODE_SIM_GUEST_CAMERA_APP` and `SOCODE_SIM_GUEST_CAMERA_VIDEO`, Duo
+service) with `SOCODE_SIM_GUEST_UDID`, and
+`camera::tests::a_video_feeds_the_ring_at_its_pace` with
+`SOCODE_CAMERA_TEST_VIDEO`.
+
 ### Licenses to carry
 
 - serve-sim 0.1.47: Apache-2.0, "Copyright 2026 Evan Bacon" (upstream
@@ -3458,6 +3562,9 @@ are per stream: `stop_session` forgets them (audio off, display 0).
   (https://github.com/EvanBacon/serve-sim), Copyright 2026 Evan Bacon,
   licensed under Apache-2.0", with the license text in
   `docs/native/LICENSE-SERVE-SIM-APACHE`.
+- The in-simulator programs (R3) port serve-sim's `SimAXSettings`,
+  `SimDuoHID` (Rust rewrites) and `SimCameraInjector` (Objective-C,
+  modified, each file names its source); NOTICE has a paragraph for them.
 - idb: MIT, "Copyright (c) Meta Platforms, Inc. and affiliates." The AX
   bridge, GSEvent orientation and Indigo button constants derive from it.
   NOTICE entry plus `docs/native/LICENSE-IDB-MIT`.
@@ -3880,3 +3987,11 @@ Questions 24 to 26 are answered in "P5 findings" (UI section).
   display listing and `display_id`; `form_factor` from
   `ro.build.characteristics` and the AVD config. See "R2 findings:
   Android audio, displays, form factor".
+- 2026-12-19: R3 done (in-simulator programs). New `crates/socode-sim-guest`
+  (own workspace), `scripts/build-sim-guest.sh`, pinned assets in
+  `crates/socode-emulator/assets/sim-guest/`, host side in
+  `crates/socode-emulator/src/ios/guest/`. L6 accessibility settings and L1
+  camera injection (image, movie, test pattern) verified on an iPhone 17
+  simulator SOCode's agent booted and removed afterwards; L5 built and
+  unit-tested but not run on an iPhone Duo (needs an iOS 27.1 runtime).
+  Details in "R3 findings: in-simulator programs".
