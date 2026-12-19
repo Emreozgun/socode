@@ -6,12 +6,12 @@
 //! get idle state." (a screen that keeps changing, such as a ticking clock,
 //! after uiautomator's 10 s wait) answers `emulator_not_ready`. Bounds `[l,t][r,b]` are in the current (rotated)
 //! screen's pixels; `wm size` is the natural size, swapped when the
-//! hierarchy's `rotation` is odd. Frames are normalized to 0..1, rounded to 4
-//! decimals; nodes wholly off screen are dropped; at most `max_nodes` nodes
-//! are kept depth first, and a node whose children were cut says
-//! `truncated`. Note: a dump kills a running UiAutomation (Espresso, Appium).
+//! hierarchy's `rotation` is odd. The nodes are normalized by the shared
+//! [`crate::ax::normalize`] (0..1 frames rounded to 4 decimals, off-screen
+//! nodes dropped, a depth-first budget, `truncated`). Note: a dump kills a running UiAutomation (Espresso, Appium).
 
-use crate::contract::{AxNode, NormFrame};
+use crate::ax::{RawAxNode, Rect};
+use crate::contract::AxNode;
 use crate::error::{EmulatorError, ErrorCode};
 
 /// The shell line that dumps, prints and removes the hierarchy.
@@ -47,85 +47,62 @@ pub fn parse_bounds(bounds: &str) -> Option<(i64, i64, i64, i64)> {
     Some((l, t, r, b))
 }
 
-fn round4(value: f64) -> f64 {
-    (value * 10_000.0).round() / 10_000.0
-}
-
 /// The short class name: `android.widget.TextView` → `TextView`.
 pub fn short_class(class: &str) -> &str {
     class.rsplit(['.', '$']).next().unwrap_or(class)
 }
 
-struct Builder {
-    width: f64,
-    height: f64,
-    budget: usize,
-    count: usize,
-    truncated: bool,
-}
-
-impl Builder {
-    fn frame(&self, node: roxmltree::Node) -> Option<NormFrame> {
-        let (l, t, r, b) = parse_bounds(node.attribute("bounds")?)?;
-        let frame = NormFrame {
-            x: round4(l as f64 / self.width),
-            y: round4(t as f64 / self.height),
-            width: round4((r - l).max(0) as f64 / self.width),
-            height: round4((b - t).max(0) as f64 / self.height),
-        };
-        let off = frame.x >= 1.0
-            || frame.y >= 1.0
-            || frame.x + frame.width <= 0.0
-            || frame.y + frame.height <= 0.0;
-        (!off).then_some(frame)
-    }
-
-    /// Converts `node` and its subtree, or `None` when it is off screen.
-    fn node(&mut self, node: roxmltree::Node) -> Option<AxNode> {
-        let frame = self.frame(node)?;
-        self.count += 1;
-        let attr = |name: &str| node.attribute(name).unwrap_or("").to_string();
-        let flag = |name: &str| node.attribute(name).map(|v| v == "true");
-        let text = attr("text");
-        let desc = attr("content-desc");
-        let hint = attr("hint");
-        let class = attr("class");
-        let resource_id = attr("resource-id");
-        let label = if !desc.is_empty() {
-            desc
-        } else if !text.is_empty() {
-            text.clone()
+/// `node` and its subtree as raw nodes in pixels; [`crate::ax::normalize`]
+/// turns them into the shared shape. A node without readable bounds gets a
+/// frame that is not a number, which normalization drops with its subtree.
+fn raw_node(node: roxmltree::Node) -> RawAxNode {
+    let attr = |name: &str| node.attribute(name).unwrap_or("").to_string();
+    let flag = |name: &str| node.attribute(name).map(|v| v == "true");
+    let frame = node.attribute("bounds").and_then(parse_bounds).map_or(
+        Rect {
+            x: f64::NAN,
+            y: f64::NAN,
+            width: f64::NAN,
+            height: f64::NAN,
+        },
+        |(l, t, r, b)| Rect {
+            x: l as f64,
+            y: t as f64,
+            width: (r - l).max(0) as f64,
+            height: (b - t).max(0) as f64,
+        },
+    );
+    let text = attr("text");
+    let desc = attr("content-desc");
+    let hint = attr("hint");
+    let class = attr("class");
+    let label = if !desc.is_empty() {
+        desc
+    } else if !text.is_empty() {
+        text.clone()
+    } else {
+        hint
+    };
+    let password = flag("password") == Some(true);
+    RawAxNode {
+        role: if class.is_empty() {
+            "View".to_string()
         } else {
-            hint
-        };
-        let password = flag("password") == Some(true);
-        let mut out = AxNode {
-            role: if class.is_empty() {
-                "View".to_string()
-            } else {
-                short_class(&class).to_string()
-            },
-            label,
-            value: if password { String::new() } else { text },
-            id: (!resource_id.is_empty()).then_some(resource_id),
-            enabled: flag("enabled").unwrap_or(true),
-            clickable: flag("clickable").filter(|c| *c),
-            focused: flag("focused").filter(|f| *f),
-            frame,
-            children: Vec::new(),
-            truncated: false,
-        };
-        for child in node.children().filter(|c| c.has_tag_name("node")) {
-            if self.count >= self.budget {
-                out.truncated = true;
-                self.truncated = true;
-                break;
-            }
-            if let Some(child) = self.node(child) {
-                out.children.push(child);
-            }
-        }
-        Some(out)
+            short_class(&class).to_string()
+        },
+        role_description: None,
+        label: Some(label),
+        value: (!password).then_some(text),
+        id: Some(attr("resource-id")),
+        enabled: flag("enabled"),
+        clickable: flag("clickable").filter(|c| *c),
+        focused: flag("focused").filter(|f| *f),
+        frame,
+        children: node
+            .children()
+            .filter(|c| c.has_tag_name("node"))
+            .map(raw_node)
+            .collect(),
     }
 }
 
@@ -188,27 +165,22 @@ pub fn parse_dump(
             "The display size is not known yet; retry shortly.",
         ));
     }
-    let mut builder = Builder {
-        width: w as f64,
-        height: h as f64,
-        budget: max_nodes.max(1),
-        count: 0,
-        truncated: false,
+    let roots: Vec<RawAxNode> = root
+        .children()
+        .filter(|c| c.has_tag_name("node"))
+        .map(raw_node)
+        .collect();
+    let screen = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: f64::from(w),
+        height: f64::from(h),
     };
-    let mut nodes = Vec::new();
-    for child in root.children().filter(|c| c.has_tag_name("node")) {
-        if builder.count >= builder.budget {
-            builder.truncated = true;
-            break;
-        }
-        if let Some(node) = builder.node(child) {
-            nodes.push(node);
-        }
-    }
+    let tree = crate::ax::normalize(&roots, Some(screen), max_nodes);
     Ok(AxTree {
-        nodes,
-        node_count: builder.count,
-        truncated: builder.truncated,
+        nodes: tree.nodes,
+        node_count: tree.node_count,
+        truncated: tree.truncated,
         screen: (w, h),
     })
 }
@@ -216,6 +188,7 @@ pub fn parse_dump(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contract::NormFrame;
 
     const DUMP: &str = r#"UI hierchary dumped to: /dev/tty
 <?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation="0"><node index="0" text="" resource-id="" class="android.widget.FrameLayout" package="com.android.settings" content-desc="" checkable="false" checked="false" clickable="false" enabled="true" focusable="false" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[0,0][1080,2400]"><node index="0" text="Network &amp; internet" resource-id="android:id/title" class="android.widget.TextView" package="com.android.settings" content-desc="" checkable="false" checked="false" clickable="true" enabled="true" focusable="true" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[54,600][1026,700]" /><node index="1" text="" resource-id="" class="android.widget.ImageButton" package="com.android.settings" content-desc="Search settings" checkable="false" checked="false" clickable="true" enabled="false" focusable="true" focused="true" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[-20,100][108,228]" /><node index="2" text="secret" resource-id="pw" class="android.widget.EditText" password="true" bounds="[0,300][540,400]" /><node index="3" text="off" class="android.view.View" bounds="[1080,0][1200,100]" /></node></hierarchy>"#;

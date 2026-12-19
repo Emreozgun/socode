@@ -12,6 +12,8 @@
 //! - [`hub_api`]: what the UI and the agent job runner call on the hub, plus
 //!   the fake backend behind the `fake` feature.
 //! - [`tools`]: the `socode_emulator` tool names, arguments and answers.
+//! - [`command`]: running `adb`, `emulator` and `xcrun simctl` with a time
+//!   limit and an output cap.
 
 pub mod contract;
 pub mod error;
@@ -20,6 +22,7 @@ pub mod tools;
 
 pub mod android;
 pub mod ax;
+pub mod command;
 pub mod hub;
 pub mod ios;
 pub mod keyboard;

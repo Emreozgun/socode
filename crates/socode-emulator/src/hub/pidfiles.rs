@@ -4,7 +4,8 @@
 //! The helper exits by itself when the app dies (it watches its parent), so
 //! a leftover is rare; at startup the hub still stops any listed helper
 //! whose app is gone, but only when the process with that pid is our helper
-//! for that UDID, since pids are reused.
+//! (its executable, read with `proc_pidpath`) for that UDID (its command
+//! line), since pids are reused.
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -67,6 +68,12 @@ pub trait Processes {
     fn alive(&self, pid: u32) -> bool;
     /// Its command line, if it can be read.
     fn command(&self, pid: u32) -> Option<String>;
+    /// The file name of its executable (`proc_pidpath`), if it can be read;
+    /// unlike the command line, a process cannot fake it.
+    fn executable(&self, pid: u32) -> Option<String> {
+        let _ = pid;
+        None
+    }
     /// Sends SIGTERM.
     fn terminate(&self, pid: u32);
 }
@@ -94,6 +101,11 @@ impl Processes for System {
             .success()
             .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
             .filter(|command| !command.is_empty())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn executable(&self, pid: u32) -> Option<String> {
+        crate::command::executable_name(pid)
     }
 
     fn terminate(&self, pid: u32) {
@@ -139,10 +151,16 @@ pub fn sweep(dir: &Path, processes: &dyn Processes) -> Vec<u32> {
         if record.app_pid == std::process::id() || processes.alive(record.app_pid) {
             continue;
         }
+        // The executable's own path when it can be read, else the command
+        // line, must be our helper; the command line names the device.
         let ours = processes.alive(record.pid)
-            && processes
-                .command(record.pid)
-                .is_some_and(|command| command.contains(HELPER_NAME) && command.contains(&device));
+            && processes.command(record.pid).is_some_and(|command| {
+                command.contains(&device)
+                    && match processes.executable(record.pid) {
+                        Some(name) => name == HELPER_NAME,
+                        None => command.contains(HELPER_NAME),
+                    }
+            });
         if ours {
             processes.terminate(record.pid);
             stopped.push(record.pid);
@@ -161,6 +179,7 @@ mod tests {
     struct FakeProcesses {
         alive: Vec<u32>,
         commands: HashMap<u32, String>,
+        executables: HashMap<u32, String>,
         terminated: RefCell<Vec<u32>>,
     }
 
@@ -170,6 +189,9 @@ mod tests {
         }
         fn command(&self, pid: u32) -> Option<String> {
             self.commands.get(&pid).cloned()
+        }
+        fn executable(&self, pid: u32) -> Option<String> {
+            self.executables.get(&pid).cloned()
         }
         fn terminate(&self, pid: u32) {
             self.terminated.borrow_mut().push(pid);
@@ -214,6 +236,7 @@ mod tests {
                 (501, "/usr/bin/vim notes.txt".to_string()),
                 (502, format!("{HELPER_NAME} serve LIVE-UDID")),
             ]),
+            executables: HashMap::new(),
             terminated: RefCell::new(Vec::new()),
         };
         assert_eq!(sweep(&dir, &processes), vec![500]);
@@ -224,6 +247,28 @@ mod tests {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(left, vec!["LIVE-UDID.json".to_string()]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_executable_wins_over_a_command_line_that_names_the_helper() {
+        let root =
+            std::env::temp_dir().join(format!("socode-emulator-pidfiles-x-{}", std::process::id()));
+        let dir = helpers_dir(&root);
+        let _ = std::fs::remove_dir_all(&root);
+        let udid = "FA4E0000-0000-4000-8000-000000000002";
+        put(&dir, udid, 600, 93);
+        put(&dir, "REAL-UDID", 601, 94);
+        let processes = FakeProcesses {
+            alive: vec![600, 601],
+            commands: HashMap::from([
+                (600, format!("/bin/sh -c 'sleep 9; {HELPER_NAME} {udid}'")),
+                (601, format!("{HELPER_NAME} serve --udid REAL-UDID")),
+            ]),
+            executables: HashMap::from([(600, "sh".to_string()), (601, HELPER_NAME.to_string())]),
+            terminated: RefCell::new(Vec::new()),
+        };
+        assert_eq!(sweep(&dir, &processes), vec![601]);
         let _ = std::fs::remove_dir_all(&root);
     }
 

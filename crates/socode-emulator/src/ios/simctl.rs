@@ -8,7 +8,7 @@
 //! refused with the candidates, and `emulator_exec` limited to the
 //! session's device.
 
-use crate::android::command::{self, Output};
+use crate::command::{self, Output};
 use crate::contract::{Device, DeviceId, DeviceKind, DeviceState, PermissionOp, Platform};
 use crate::error::{EmulatorError, ErrorCode};
 use serde::Deserialize;

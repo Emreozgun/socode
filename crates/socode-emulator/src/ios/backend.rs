@@ -22,8 +22,8 @@ use super::client::{find_helper, HelperProcess};
 use super::helper_ipc::{Command, Event};
 use super::simctl::{self, SimList, Simctl};
 use super::{logs, simctl::DEVICE_HUB_KEY};
-use crate::android::command::{self as runner, tail_chars};
 use crate::ax::{self, RawAxNode, Rect};
+use crate::command::{self as runner, tail_chars};
 use crate::contract::{
     Availability, AxNode, BootOutcome, Button, Capabilities, Device, DeviceId, DeviceState,
     EmulatorBackend, FrameSource, Image, InputEvent, InputSink, KeyFrame, LogEntry, LogQuery,
@@ -924,20 +924,7 @@ pub fn orphan_helpers(ps: &str, udid: &str) -> Vec<u32> {
         .collect()
 }
 
-/// The file name of `pid`'s executable (`proc_pidpath`).
-pub fn executable_name(pid: u32) -> Option<String> {
-    let mut buffer = vec![0u8; 4 * 1024];
-    // SAFETY: a buffer of the size given.
-    let len =
-        unsafe { libc::proc_pidpath(pid as i32, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
-    if len <= 0 {
-        return None;
-    }
-    let path = String::from_utf8_lossy(&buffer[..len as usize]).into_owned();
-    Path::new(&path)
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-}
+pub use crate::command::executable_name;
 
 #[derive(Deserialize)]
 struct AxWalk {

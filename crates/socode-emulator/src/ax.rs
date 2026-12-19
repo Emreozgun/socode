@@ -11,8 +11,8 @@
 //! subtree; the whole wrapped as `{screen, node_count, truncated, nodes}`.
 //!
 //! The iOS helper sends its walk as [`RawAxNode`]s in points (the screen is
-//! the first root's frame). Android's `uiautomator` reader keeps its own
-//! normalization over pixel bounds for now (`android/uiautomator.rs`).
+//! the first root's frame); Android's `uiautomator` reader sends its dump
+//! in pixels (`android/uiautomator.rs`).
 
 use crate::contract::{AxNode, NormFrame};
 use serde::{Deserialize, Serialize};
