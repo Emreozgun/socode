@@ -113,26 +113,37 @@ impl Agent {
         self.hub.session_for(&self.scope.worktree).unwrap().device
     }
 
-    /// The AX rows `(label, centre x, centre y)`, polled until `want`
-    /// shows up (at most `limit`).
+    /// The centre of the node labelled `want`, polled until it shows up
+    /// and stays put for two reads (apps lay out again after a launch: on
+    /// iOS 27 a Settings row appears above General a moment later), at
+    /// most `limit`.
     fn wait_label(&self, want: &str, limit: Duration) -> Option<(f64, f64)> {
         let deadline = Instant::now() + limit;
+        let mut last: Option<(f64, f64)> = None;
         loop {
-            let output = self.call(EMULATOR_AX, json!({}));
-            if !output.is_error {
-                let text = text(&output);
-                let json = text.strip_prefix(tools::UNTRUSTED).unwrap_or(&text).trim();
-                if let Ok(tree) = serde_json::from_str::<Value>(json) {
-                    if let Some(found) = find(&tree["nodes"], want) {
-                        return Some(found);
-                    }
+            let now = self.find_label(want);
+            if let (Some(a), Some(b)) = (now, last) {
+                if (a.0 - b.0).abs() < 0.005 && (a.1 - b.1).abs() < 0.005 {
+                    return now;
                 }
             }
             if Instant::now() >= deadline {
-                return None;
+                return now;
             }
+            last = now;
             std::thread::sleep(Duration::from_millis(700));
         }
+    }
+
+    fn find_label(&self, want: &str) -> Option<(f64, f64)> {
+        let output = self.call(EMULATOR_AX, json!({}));
+        if output.is_error {
+            return None;
+        }
+        let text = text(&output);
+        let json = text.strip_prefix(tools::UNTRUSTED).unwrap_or(&text).trim();
+        let tree = serde_json::from_str::<Value>(json).ok()?;
+        find(&tree["nodes"], want)
     }
 }
 
