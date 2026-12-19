@@ -13,8 +13,8 @@
 //! `worktree_cwd`, else its `cwd` (task.md, D1-D15).
 
 use crate::contract::{
-    Device, DeviceId, EmulatorBackend, FrameSource, InputSink, Orientation, Platform, SetupProblem,
-    Subscription,
+    Device, DeviceAction, DeviceId, EmulatorBackend, FrameSource, InputSink, Orientation, Platform,
+    SetupProblem, Subscription,
 };
 use crate::error::EmulatorError;
 use serde::{Deserialize, Serialize};
@@ -298,5 +298,27 @@ pub trait EmulatorHubApi: Send + Sync {
     /// new orientation. Added by P2.
     fn note_orientation(&self, device: &DeviceId, orientation: Orientation) {
         let _ = (device, orientation);
+    }
+
+    /// Blocking (a few seconds at most; the iOS answer is cached 5 s). F1,
+    /// C10: why input cannot reach a started session's device now (Xcode's
+    /// Device Hub), for the tab's notice. Added by P6.
+    fn input_blocked(&self, device: &DeviceId) -> Option<String> {
+        let _ = device;
+        None
+    }
+
+    /// Blocking. A platform action on a started session's device, for the
+    /// tab (its Repair input, D20). Added by P6.
+    fn device_action(
+        &self,
+        device: &DeviceId,
+        action: &DeviceAction,
+    ) -> Result<serde_json::Value, EmulatorError> {
+        let _ = device;
+        Err(EmulatorError::unsupported(format!(
+            "{} is not supported here.",
+            action.name()
+        )))
     }
 }

@@ -101,6 +101,18 @@ enum Busy {
     ShuttingDown,
 }
 
+/// How often the tab asks about Device Hub while the user interacts (C10).
+const DEVICE_HUB_RECHECK: Duration = Duration::from_secs(5);
+
+/// The notice's Repair Input flow (D20).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Repair {
+    Idle,
+    /// The confirmation sentence and its buttons are shown.
+    Confirming,
+    Running,
+}
+
 /// Whether the view attaches by itself when it is first drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AutoAttach {
@@ -166,6 +178,14 @@ pub(crate) struct EmulatorView {
     in_window: bool,
     last_paint: Cell<Instant>,
     control_tick: Option<Task<()>>,
+    /// C10: why Device Hub blocks input, from the last check.
+    device_hub: Option<String>,
+    device_hub_checked: Option<Instant>,
+    device_hub_task: Option<Task<()>>,
+    repair: Repair,
+    repair_task: Option<Task<()>>,
+    /// Wheel events sent to Android as wheel scrolls (the self-test reads it).
+    android_wheel: u32,
     _hub_events: (socode_emulator::contract::Subscription, Task<()>),
     _blur: Option<Subscription>,
 }
@@ -242,6 +262,12 @@ impl EmulatorView {
             in_window: false,
             last_paint: Cell::new(Instant::now()),
             control_tick: None,
+            device_hub: None,
+            device_hub_checked: None,
+            device_hub_task: None,
+            repair: Repair::Idle,
+            repair_task: None,
+            android_wheel: 0,
             _hub_events: (subscription, pump),
             _blur: None,
         };
@@ -338,7 +364,37 @@ impl EmulatorView {
             "visual": self.visual,
             "title": self.title(),
             "in_window": self.in_window,
+            "device_hub": self.device_hub,
+            "repair": format!("{:?}", self.repair),
+            "android_wheel": self.android_wheel,
+            "interactive": self.interactive(),
+            "disconnected": self.stream.as_ref().map(|s| s.frames.is_disconnected()),
+            "generation": self.stream.as_ref().map(|s| s.frames.generation()),
         })
+    }
+
+    /// For the self-test: a toolbar or menu button.
+    #[cfg(feature = "selftest")]
+    pub(crate) fn press_button(&mut self, button: Button, cx: &mut Context<Self>) {
+        self.press(button, cx);
+    }
+
+    /// For the self-test: the toolbar's Shut down.
+    #[cfg(feature = "selftest")]
+    pub(crate) fn press_shut_down(&mut self, cx: &mut Context<Self>) {
+        self.shut_down(cx);
+    }
+
+    /// For the self-test: the notice's Repair Input, then its confirmation.
+    #[cfg(feature = "selftest")]
+    pub(crate) fn press_repair(&mut self, confirmed: bool, cx: &mut Context<Self>) {
+        self.repair_input(confirmed, cx);
+    }
+
+    /// For the self-test: ask about Device Hub now.
+    #[cfg(feature = "selftest")]
+    pub(crate) fn recheck_device_hub(&mut self, cx: &mut Context<Self>) {
+        self.check_device_hub(true, cx);
     }
 
     /// For the self-test: pick a device as the picker's row does.
@@ -469,6 +525,7 @@ impl EmulatorView {
                 }
                 self.stream = Some(stream);
                 self.follow_frames(cx);
+                self.check_device_hub(true, cx);
             }
             (Some(_), None) => self.release_stream(),
             (None, None) => {}
@@ -481,6 +538,10 @@ impl EmulatorView {
         {
             let _ = input.send(InputEvent::ReleaseAll);
         }
+        self.device_hub = None;
+        self.device_hub_checked = None;
+        self.device_hub_task = None;
+        self.repair = Repair::Idle;
         self.pointer = gesture::PointerTracker::new();
         self.wheel = wheel::WheelGesture::new();
         self.wheel_task = None;
@@ -723,10 +784,94 @@ impl EmulatorView {
     }
 
     /// C7: the user works the screen; while an agent drives the device the
-    /// user takes control.
-    fn user_input(&self) {
+    /// user takes control. C10: it also checks Device Hub (at most every
+    /// 5 s).
+    fn user_input(&mut self, cx: &mut Context<Self>) {
         if let Some(stream) = &self.stream {
             self.hub.user_input(&stream.device);
+        }
+        self.check_device_hub(false, cx);
+    }
+
+    /// C10: asks whether Xcode's Device Hub holds the simulator's input,
+    /// off the main thread; on attach (`force`) and on interaction at most
+    /// every [`DEVICE_HUB_RECHECK`].
+    fn check_device_hub(&mut self, force: bool, cx: &mut Context<Self>) {
+        let Some(stream) = &self.stream else {
+            return;
+        };
+        if stream.platform != Platform::Ios {
+            return;
+        }
+        let recent = self
+            .device_hub_checked
+            .is_some_and(|at| at.elapsed() < DEVICE_HUB_RECHECK);
+        if !force && (recent || self.device_hub_task.is_some()) {
+            return;
+        }
+        self.device_hub_checked = Some(Instant::now());
+        let hub = self.hub.clone();
+        let device = stream.device.clone();
+        self.device_hub_task = Some(cx.spawn(async move |this, cx| {
+            let asked = device.clone();
+            let blocked = cx
+                .background_executor()
+                .spawn(async move { hub.input_blocked(&asked) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.device_hub_task = None;
+                let same = this.stream.as_ref().is_some_and(|s| s.device == device);
+                if same && this.device_hub != blocked {
+                    this.device_hub = blocked;
+                    if this.device_hub.is_none() {
+                        this.repair = Repair::Idle;
+                    }
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// D20 from the tab: the notice's "Repair Input" asks first, then
+    /// clears Device Hub's hold and checks again.
+    pub(super) fn repair_input(&mut self, confirmed: bool, cx: &mut Context<Self>) {
+        let Some(device) = self.stream.as_ref().map(|s| s.device.clone()) else {
+            return;
+        };
+        if !confirmed {
+            self.repair = Repair::Confirming;
+            cx.notify();
+            return;
+        }
+        self.repair = Repair::Running;
+        cx.notify();
+        let hub = self.hub.clone();
+        self.repair_task = Some(cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    hub.device_action(
+                        &device,
+                        &socode_emulator::contract::DeviceAction::RepairInput,
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.repair = Repair::Idle;
+                this.repair_task = None;
+                if let Err(error) = result {
+                    this.error = Some(error.message);
+                }
+                this.check_device_hub(true, cx);
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(super) fn cancel_repair(&mut self, cx: &mut Context<Self>) {
+        if self.repair == Repair::Confirming {
+            self.repair = Repair::Idle;
+            cx.notify();
         }
     }
 
@@ -734,7 +879,7 @@ impl EmulatorView {
         if !self.interactive() {
             return;
         }
-        self.user_input();
+        self.user_input(cx);
         self.send(InputEvent::Button { button });
         cx.notify();
     }
@@ -750,7 +895,7 @@ impl EmulatorView {
             _ => Orientation::Portrait,
         };
         self.cancel_input(cx);
-        self.user_input();
+        self.user_input(cx);
         let epoch = self.rotate_epoch;
         let hub = self.hub.clone();
         let worktree = self.worktree.clone();
@@ -859,7 +1004,7 @@ impl EmulatorView {
         let edges = self.platform() == Some(Platform::Ios);
         if let Some(touch) = self.pointer.begin(point, screen, turn, edges) {
             self.keys.start();
-            self.user_input();
+            self.user_input(cx);
             self.pointer_device = self.stream.as_ref().map(|s| s.device.clone());
             self.touch(touch);
             cx.notify();
@@ -928,7 +1073,8 @@ impl EmulatorView {
             && let Some(android) = crate::shell::emulator_agent::android()
             && let Some(device) = self.stream.as_ref().map(|s| s.device.clone())
         {
-            self.user_input();
+            self.user_input(cx);
+            self.android_wheel += 1;
             let (dx, dy) = (f64::from(delta.0), f64::from(delta.1));
             cx.background_executor()
                 .spawn(async move {
@@ -941,7 +1087,7 @@ impl EmulatorView {
         }
         let now = wheel_now();
         if !self.wheel.is_active() {
-            self.user_input();
+            self.user_input(cx);
         }
         let touches = self
             .wheel
@@ -1039,7 +1185,7 @@ impl EmulatorView {
                 if !interactive {
                     return;
                 }
-                self.user_input();
+                self.user_input(cx);
                 for frame in frames {
                     self.send(InputEvent::Key { frame });
                 }
@@ -1058,7 +1204,7 @@ impl EmulatorView {
             cx.notify();
             return;
         }
-        self.user_input();
+        self.user_input(cx);
         self.keys.start();
         if self.platform() == Some(Platform::Android) {
             if text.len() > socode_emulator::keyboard::MAX_TEXT_BYTES {

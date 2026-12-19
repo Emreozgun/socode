@@ -57,8 +57,22 @@ const DEVICE_HUB_CACHE: Duration = Duration::from_secs(5);
 /// by key would outlast the tool's 30 s.
 pub const MAX_TYPED_CHARS: usize = 400;
 
-/// F1's sentence.
-pub const DEVICE_HUB_MESSAGE: &str = "Xcode's Device Hub has taken over input for this simulator, so taps and typing won't reach it. Quit Device Hub, then attach the simulator again.";
+/// F1's sentence, when SOCode cannot type through Device Hub.
+pub const DEVICE_HUB_MESSAGE: &str = "Xcode's Device Hub has taken over input for this simulator, so taps and typing won't reach it. Quit Device Hub, then attach the simulator again, or repair input (closes the simulator's running apps). To type through Device Hub meanwhile, allow SOCode in System Settings > Privacy & Security > Accessibility.";
+/// F1's sentence when typing goes through Device Hub (the Accessibility
+/// permission is granted).
+pub const DEVICE_HUB_TYPING_MESSAGE: &str = "Xcode's Device Hub has taken over input for this simulator: typing reaches it through Device Hub while Device Hub shows this simulator, but taps and gestures don't. Quit Device Hub, then attach the simulator again, or repair input (closes the simulator's running apps).";
+
+/// Whether keys can go through Device Hub while it holds the input (F1):
+/// the route is on and SOCode has the Accessibility permission, which the
+/// helper it spawns shares (open question 10).
+pub fn device_hub_typing() -> bool {
+    !super::device_hub_keyboard::disabled_by(
+        std::env::var(super::device_hub_keyboard::ENV_DISABLE)
+            .ok()
+            .as_deref(),
+    ) && super::device_hub_keyboard::post_event_access()
+}
 /// D20's confirmation.
 pub const REPAIR_CONFIRMATION: &str =
     "This restarts the simulator's home screen and closes running apps.";
@@ -775,6 +789,15 @@ impl IosBackend {
         self.live_session(device)
     }
 
+    /// [`Self::check_input`] for typing, which Device Hub's keyboard route
+    /// still delivers when SOCode may post events.
+    fn check_typing(&self, device: &DeviceId) -> Result<Arc<IosSession>, EmulatorError> {
+        if device_hub_typing() {
+            return self.live_session(device);
+        }
+        self.check_input(device)
+    }
+
     /// D20: clears Device Hub's input flag, restarts the simulator's
     /// backboardd and the helper. Closes running apps, so it runs only when
     /// `confirmed` (the caller showed [`REPAIR_CONFIRMATION`]). Never quits
@@ -879,7 +902,7 @@ impl IosBackend {
 
     /// Text through the pasteboard and Cmd-V (open question 9).
     pub fn paste_text(&self, device: &DeviceId, text: &str) -> Result<(), EmulatorError> {
-        let session = self.check_input(device)?;
+        let session = self.check_typing(device)?;
         paste(&session, self.simctl(), text).map(|_| ())
     }
 
@@ -1159,8 +1182,13 @@ impl EmulatorBackend for IosBackend {
     }
 
     fn input_blocked(&self, device: &DeviceId) -> Option<String> {
-        self.device_hub_active(device)
-            .then(|| DEVICE_HUB_MESSAGE.to_string())
+        self.device_hub_active(device).then(|| {
+            if device_hub_typing() {
+                DEVICE_HUB_TYPING_MESSAGE.to_string()
+            } else {
+                DEVICE_HUB_MESSAGE.to_string()
+            }
+        })
     }
 
     fn tap(&self, device: &DeviceId, x: f64, y: f64) -> Result<(), EmulatorError> {
@@ -1198,7 +1226,7 @@ impl EmulatorBackend for IosBackend {
                 keyboard::MAX_TEXT_BYTES
             )));
         }
-        let session = self.check_input(device)?;
+        let session = self.check_typing(device)?;
         match keyboard::text_frames(text) {
             Ok(frames) if text.chars().count() <= MAX_TYPED_CHARS => {
                 send_keys(&session, frames).map(|_| ())

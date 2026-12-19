@@ -39,6 +39,14 @@ pub(crate) const DISABLED: &str =
     "The mobile emulator is turned off. Turn it on in Settings \u{2192} Mobile Emulator.";
 pub(crate) const NO_FRAMES: &str = "The emulator stream sent no frames.";
 
+/// D20's confirmation in the Device Hub notice (the backend's sentence).
+pub(crate) const REPAIR_CONFIRMATION: &str =
+    "Repair input? This restarts the simulator's home screen and closes running apps.";
+pub(crate) const REPAIRING: &str = "Repairing input\u{2026}";
+/// System Settings > Privacy & Security > Accessibility.
+pub(crate) const ACCESSIBILITY_SETTINGS_URL: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+
 /// The line above the screen when the tab must ask for a device (A24).
 pub(crate) fn selection_message(reason: SelectionRequired) -> &'static str {
     match reason {

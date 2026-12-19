@@ -10,6 +10,14 @@
 //! for pictures of the window (drawn again off screen: no screen recording
 //! permission needed). Run it against a throwaway data directory
 //! (`SOCODE_NATIVE_DATA_DIR`).
+//!
+//! With `SOCODE_EMULATOR_SELFTEST_DEVICE=<device id>` instead of the fake
+//! devices (P6), it runs the same tab against a real simulator or AVD (an
+//! iOS UDID, or `avd:<name>` for an Android virtual device that is not
+//! running): connect, Settings, a click, a scroll, typing and a paste into
+//! a search field, Rotate with the device's own orientation, Home, the
+//! separate window, then Shut down. What reached the device is read back
+//! from its accessibility tree and the frames.
 use super::*;
 use crate::emulator::EmulatorView;
 use gpui::{
@@ -17,7 +25,7 @@ use gpui::{
     MouseUpEvent, PlatformInput, ScrollDelta, ScrollWheelEvent, TouchPhase, WeakEntity, point,
 };
 use serde_json::{Value, json};
-use socode_emulator::contract::{DeviceId, InputEvent, Phase};
+use socode_emulator::contract::{AxNode, Button, DeviceId, InputEvent, Phase, Platform};
 use socode_emulator::hub_api::EmulatorHubApi;
 use socode_emulator::hub_api::fake::FAKE_IPHONE_UDID;
 use std::path::PathBuf;
@@ -222,6 +230,10 @@ impl Driver {
     }
 
     async fn run(&mut self, cx: &mut Cx) {
+        if let Some(device) = std::env::var_os("SOCODE_EMULATOR_SELFTEST_DEVICE") {
+            let device = device.to_string_lossy().into_owned();
+            return self.run_real(cx, &device).await;
+        }
         self.pause(cx, 1500).await;
         let _ = cx.update(|window, cx| {
             cx.activate(true);
@@ -503,6 +515,44 @@ impl Driver {
             }
         }
 
+        // F1, C10, D20: Device Hub holds the input; the tab says so and its
+        // Repair Input asks first, then repairs.
+        if let Some(fake) = super::emulator_agent::FAKES.get().map(|f| f[0].clone()) {
+            fake.set_input_blocked(Some(
+                "Xcode's Device Hub has taken over input for this simulator.",
+            ));
+            if let Some((_, view)) = self.pane(cx) {
+                let _ = cx.update(|_, cx| view.update(cx, |view, cx| view.recheck_device_hub(cx)));
+            }
+            let shown = self.until(cx, 3000, |p| p["device_hub"].is_string()).await;
+            self.shot(cx, "07-device-hub", None).await;
+            if let Some((_, view)) = self.pane(cx) {
+                let _ = cx.update(|_, cx| view.update(cx, |view, cx| view.press_repair(false, cx)));
+            }
+            let asking = self.probe(cx);
+            self.shot(cx, "08-repair-confirm", None).await;
+            if let Some((_, view)) = self.pane(cx) {
+                let _ = cx.update(|_, cx| view.update(cx, |view, cx| view.press_repair(true, cx)));
+            }
+            let repaired = self
+                .until(cx, 3000, |p| {
+                    p["device_hub"].is_null() && p["repair"] == "Idle"
+                })
+                .await;
+            let called = fake
+                .calls()
+                .iter()
+                .any(|c| c.starts_with("action:repair_input"));
+            self.record(
+                "Device Hub's hold shows a notice; Repair Input confirms, then repairs",
+                shown["device_hub"].is_string()
+                    && asking["repair"] == "Confirming"
+                    && repaired["device_hub"].is_null()
+                    && called,
+                json!({ "shown": shown["device_hub"], "asking": asking["repair"], "after": repaired["device_hub"], "called": called }),
+            );
+        }
+
         // B15: the same view moves to a window of its own and back.
         let pane = self.pane(cx);
         if let Some((pane, view)) = pane.clone() {
@@ -603,5 +653,523 @@ impl Driver {
         });
         self.pause(cx, 2500).await;
         self.shot(cx, "06-settings", None).await;
+
+        // F3: the emulator open again, then the feature turned off.
+        self.shell(cx, |shell, window, cx| shell.new_emulator_pane(window, cx));
+        self.pause(cx, 1000).await;
+        if self.probe(cx)["session"].is_null() {
+            self.view_do(cx, |view, cx| view.pick_device(FAKE_IPHONE_UDID, cx));
+        }
+        let live = self
+            .until(cx, 15000, |p| p["session"]["state"] == "live")
+            .await;
+        self.record(
+            "the emulator opens again for the feature switch",
+            live["session"]["state"] == "live",
+            live.clone(),
+        );
+        self.feature_off(cx, live["session"]["state"] == "live")
+            .await;
     }
+
+    /// F3: turning the feature off closes every emulator tab, stops the
+    /// device's session and makes every tool answer `emulator_disabled`.
+    async fn feature_off(&mut self, cx: &mut Cx, had_tab: bool) {
+        let hub = cx.update(|_, cx| Shell::emulator_hub(cx)).ok().flatten();
+        let worktree = self.worktree(cx);
+        self.shell(cx, |shell, _, cx| {
+            shell.workspace.preferences.mobile_emulator_enabled = false;
+            shell.apply_emulator_preferences(cx);
+        });
+        self.pause(cx, 1500).await;
+        let panes = self
+            .shell(cx, |shell, _, _| {
+                shell.workspace.emulator_panes.len() + shell.emulator_windows.len()
+            })
+            .unwrap_or(usize::MAX);
+        let mut answers = Vec::new();
+        if let (Some(hub), Some(worktree)) = (hub.clone(), worktree.clone()) {
+            // Give quit time to stop the session (it shuts down what SOCode booted).
+            for _ in 0..100 {
+                if hub.session_for(&worktree).is_none() {
+                    break;
+                }
+                self.pause(cx, 100).await;
+            }
+            let scope = socode_core::emulator_bridge::Scope {
+                session: 1,
+                worktree: worktree.clone(),
+            };
+            for tool in socode_emulator::tools::ALL_TOOLS {
+                let output =
+                    socode_core::emulator_bridge::tools::run(&*hub, &scope, tool, &json!({}));
+                let text = match output.content.first() {
+                    Some(socode_core::browser::Content::Text(text)) => text.clone(),
+                    _ => String::new(),
+                };
+                answers.push((
+                    tool,
+                    output.is_error && text.starts_with("emulator_disabled"),
+                ));
+            }
+        }
+        let session_gone = match (&hub, &worktree) {
+            (Some(hub), Some(worktree)) => hub.session_for(worktree).is_none(),
+            _ => false,
+        };
+        let all_disabled = !answers.is_empty() && answers.iter().all(|(_, off)| *off);
+        self.record(
+            "turning the feature off closes the emulator and every tool answers emulator_disabled",
+            had_tab && panes == 0 && session_gone && all_disabled,
+            json!({
+                "had_tab": had_tab,
+                "emulator_panes_and_windows": panes,
+                "session_gone": session_gone,
+                "tools": answers.iter().map(|(t, off)| json!({"tool": t, "disabled": off})).collect::<Vec<_>>(),
+            }),
+        );
+    }
+
+    // ---- Real devices (P6) -------------------------------------------------
+
+    /// The hub and this tab's worktree.
+    fn hub_and_worktree(
+        &self,
+        cx: &mut Cx,
+    ) -> Option<(Arc<socode_emulator::hub::EmulatorHub>, PathBuf)> {
+        let hub = cx.update(|_, cx| Shell::emulator_hub(cx)).ok().flatten()?;
+        Some((hub, self.worktree(cx)?))
+    }
+
+    /// Runs `f` against the worktree's device off the main thread.
+    async fn on_device<R: Send + 'static>(
+        &self,
+        cx: &mut Cx,
+        f: impl FnOnce(&socode_emulator::hub_api::Target) -> R + Send + 'static,
+    ) -> Option<R> {
+        let (hub, worktree) = self.hub_and_worktree(cx)?;
+        cx.background_executor()
+            .spawn(async move {
+                let target = hub.target(&worktree, None, false).ok()?;
+                Some(f(&target))
+            })
+            .await
+    }
+
+    /// The accessibility tree as `(role, text, centre x, centre y)` rows.
+    async fn ax(&self, cx: &mut Cx) -> Vec<(String, String, f64, f64)> {
+        fn walk(nodes: &[AxNode], out: &mut Vec<(String, String, f64, f64)>) {
+            for node in nodes {
+                let text = format!("{} {}", node.label, node.value).trim().to_string();
+                out.push((
+                    node.role.clone(),
+                    text,
+                    node.frame.x + node.frame.width / 2.,
+                    node.frame.y + node.frame.height / 2.,
+                ));
+                walk(&node.children, out);
+            }
+        }
+        let nodes = self
+            .on_device(cx, |t| t.backend.accessibility(&t.device, 500))
+            .await
+            .and_then(Result::ok)
+            .unwrap_or_default();
+        let mut rows = Vec::new();
+        walk(&nodes, &mut rows);
+        rows
+    }
+
+    /// The window point of a normalized screen point (portrait only).
+    fn at(probe: &Value, x: f64, y: f64) -> Option<Point<Pixels>> {
+        let s = probe["screen"].as_array()?;
+        let f = |i: usize| s[i].as_f64().unwrap_or(0.);
+        Some(point(
+            px((f(0) + f(2) * x) as f32),
+            px((f(1) + f(3) * y) as f32),
+        ))
+    }
+
+    fn view_do(&self, cx: &mut Cx, f: impl FnOnce(&mut EmulatorView, &mut Context<EmulatorView>)) {
+        if let Some((_, view)) = self.pane(cx) {
+            let _ = cx.update(|_, cx| view.update(cx, f));
+        }
+    }
+
+    /// Settings in front, from its top: stopped, then launched.
+    async fn fresh_settings(&self, cx: &mut Cx, app: &'static str) {
+        let _ = self
+            .on_device(cx, move |t| {
+                let _ = t.backend.action(
+                    &t.device,
+                    &socode_emulator::contract::DeviceAction::Terminate { app: app.into() },
+                );
+                t.backend.launch(&t.device, app, None, &[])
+            })
+            .await;
+        self.pause(cx, 3500).await;
+    }
+
+    async fn run_real(&mut self, cx: &mut Cx, device: &str) {
+        self.pause(cx, 1500).await;
+        let _ = cx.update(|window, cx| {
+            cx.activate(true);
+            window.activate_window();
+        });
+        self.shell(cx, |shell, _, cx| {
+            if shell.onboarding.take().is_some() {
+                shell.workspace.preferences.onboarded = true;
+            }
+            if shell.terminal_owner().is_none() && shell.project_session_for_terminal().is_none() {
+                shell.new_chat(cx);
+            }
+            cx.notify();
+        });
+        self.pause(cx, 1500).await;
+        self.keys(cx, "cmd-alt-shift-e").await;
+        let probe = self
+            .until(cx, 30000, |p| p["devices"].as_u64() > Some(0))
+            .await;
+        self.record(
+            "the picker lists this Mac's devices",
+            probe["devices"].as_u64() > Some(0),
+            probe,
+        );
+        let started = std::time::Instant::now();
+        let id = device.to_string();
+        self.view_do(cx, move |view, cx| view.pick_device(&id, cx));
+        let probe = self
+            .until(cx, 240_000, |p| {
+                p["session"]["state"] == "live" && p["interactive"] == true
+            })
+            .await;
+        self.record(
+            "connect boots the device and shows its live screen in the tab",
+            probe["session"]["state"] == "live" && probe["interactive"] == true,
+            json!({ "seconds": started.elapsed().as_secs_f32(), "probe": probe }),
+        );
+        self.shot(cx, "real-01-live", None).await;
+        let Some((hub, worktree)) = self.hub_and_worktree(cx) else {
+            return;
+        };
+        let Some(session) = hub.session_for(&worktree) else {
+            return;
+        };
+        let ios = session.platform == Platform::Ios;
+        let settings = if ios {
+            "com.apple.Preferences"
+        } else {
+            "com.android.settings"
+        };
+
+        // C1: a click on a Settings row opens it.
+        self.fresh_settings(cx, settings).await;
+        self.shot(cx, "real-02-settings", None).await;
+        let before = self.ax(cx).await;
+        let names: &[&str] = if ios {
+            &["General", "Accessibility", "Privacy & Security"]
+        } else {
+            &["Display", "Battery", "Sound & vibration", "Storage", "Apps"]
+        };
+        let row = names.iter().find_map(|name| {
+            before
+                .iter()
+                .find(|r| r.1 == *name && (0.15..0.9).contains(&r.3))
+                .cloned()
+        });
+        let probe = self.probe(cx);
+        if let Some(target) = row.as_ref().and_then(|r| Self::at(&probe, r.2, r.3)) {
+            self.click(cx, target, None).await;
+        }
+        self.pause(cx, 3000).await;
+        let after = self.ax(cx).await;
+        let changed = row.is_some() && texts(&before) != texts(&after);
+        self.record(
+            "a click on a Settings row reaches the device and opens it",
+            changed,
+            json!({ "row": row.map(|r| r.1), "before": texts(&before).len(), "after": sample(&after) }),
+        );
+        self.shot(cx, "real-03-clicked", None).await;
+
+        // C3: the wheel scrolls the list (Android: wheel events over scrcpy;
+        // iOS: a slow drag).
+        self.fresh_settings(cx, settings).await;
+        let before = self.ax(cx).await;
+        let probe = self.probe(cx);
+        let wheel_before = probe["android_wheel"].as_u64().unwrap_or(0);
+        if let Some(center) = Self::at(&probe, 0.5, 0.6) {
+            let phases: Vec<TouchPhase> = if ios {
+                vec![
+                    TouchPhase::Started,
+                    TouchPhase::Moved,
+                    TouchPhase::Moved,
+                    TouchPhase::Moved,
+                ]
+            } else {
+                vec![TouchPhase::Moved; 4]
+            };
+            for phase in phases {
+                self.event(
+                    cx,
+                    PlatformInput::ScrollWheel(ScrollWheelEvent {
+                        position: center,
+                        delta: ScrollDelta::Pixels(point(px(0.), px(-120.))),
+                        modifiers: Modifiers::default(),
+                        touch_phase: phase,
+                    }),
+                );
+                self.pause(cx, 30).await;
+            }
+            if ios {
+                self.event(
+                    cx,
+                    PlatformInput::ScrollWheel(ScrollWheelEvent {
+                        position: center,
+                        delta: ScrollDelta::Pixels(point(px(0.), px(0.))),
+                        modifiers: Modifiers::default(),
+                        touch_phase: TouchPhase::Ended,
+                    }),
+                );
+            }
+        }
+        self.pause(cx, 3000).await;
+        let after = self.ax(cx).await;
+        let moved = moved_up(&before, &after);
+        let wheel_after = self.probe(cx)["android_wheel"].as_u64().unwrap_or(0);
+        self.record(
+            if ios {
+                "a scroll is a slow drag that scrolls the Settings list"
+            } else {
+                "a scroll goes to Android as wheel events and scrolls the Settings list"
+            },
+            moved.is_some() && (ios || wheel_after > wheel_before),
+            json!({ "moved": moved, "android_wheel": [wheel_before, wheel_after] }),
+        );
+        self.shot(cx, "real-04-scrolled", None).await;
+
+        // C4, C5: typing and a paste reach a search field.
+        self.fresh_settings(cx, settings).await;
+        let rows = self.ax(cx).await;
+        let field = rows
+            .iter()
+            .find(|r| {
+                let role = r.0.to_ascii_lowercase();
+                role.contains("textfield")
+                    || role.contains("searchfield")
+                    || role.contains("edittext")
+            })
+            .or_else(|| {
+                rows.iter()
+                    .find(|r| r.1.to_ascii_lowercase().contains("search"))
+            })
+            .cloned();
+        let probe = self.probe(cx);
+        if let Some(at) = field.as_ref().and_then(|f| Self::at(&probe, f.2, f.3)) {
+            self.click(cx, at, None).await;
+        }
+        self.pause(cx, 2500).await;
+        // The click captured the keyboard.
+        self.keys(cx, "w i").await;
+        self.pause(cx, 1500).await;
+        let typed = self.ax(cx).await;
+        let typed_ok = typed
+            .iter()
+            .any(|r| r.1.to_ascii_lowercase().contains("wi"));
+        let _ = cx.update(|_, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string("fi".into()));
+        });
+        self.keys(cx, "cmd-v").await;
+        self.pause(cx, 2500).await;
+        let pasted = self.ax(cx).await;
+        let pasted_ok = pasted
+            .iter()
+            .any(|r| r.1.to_ascii_lowercase().replace(' ', "").contains("wifi"));
+        self.keys(cx, "escape").await;
+        self.record(
+            "typing in the tab reaches the device's search field",
+            typed_ok,
+            json!({ "field": field.as_ref().map(|f| (&f.0, &f.1)), "rows": sample(&typed) }),
+        );
+        self.record(
+            "Cmd-V pastes the Mac's clipboard into the device",
+            pasted_ok,
+            json!({ "rows": sample(&pasted) }),
+        );
+        self.shot(cx, "real-05-typed", None).await;
+
+        // B3: Rotate; the device reports its own orientation.
+        if ios {
+            let _ = self
+                .on_device(cx, |t| t.backend.open_url(&t.device, "https://example.com"))
+                .await;
+        } else {
+            self.fresh_settings(cx, settings).await;
+        }
+        self.pause(cx, 3000).await;
+        let portrait = self.probe(cx)["frame"].clone();
+        self.view_do(cx, |view, cx| view.press_rotate(cx));
+        let probe = self
+            .until(cx, 8000, |p| {
+                p["session"]["orientation"] == "landscape_left"
+            })
+            .await;
+        self.pause(cx, 2500).await;
+        let probe = if probe.is_null() {
+            probe
+        } else {
+            self.probe(cx)
+        };
+        let reported = self.reported_orientation(cx, ios).await;
+        let frame = probe["frame"].clone();
+        let flipped = frame[0].as_u64() > frame[1].as_u64();
+        self.record(
+            "Rotate turns the device; the device reports landscape and the tab follows",
+            probe["session"]["orientation"] == "landscape_left"
+                && probe["turn"] == if ios { "R90" } else { "R0" }
+                && if ios { reported == Some(3) } else { flipped },
+            json!({
+                "turn": probe["turn"],
+                "frame_before": portrait,
+                "frame_after": frame,
+                "ios_ui_orientation": reported,
+            }),
+        );
+        self.shot(cx, "real-06-landscape", None).await;
+        self.view_do(cx, |view, cx| view.press_rotate(cx));
+        self.until(cx, 8000, |p| p["session"]["orientation"] == "portrait")
+            .await;
+        self.pause(cx, 2000).await;
+
+        // C6: Home leaves the app.
+        self.fresh_settings(cx, settings).await;
+        self.view_do(cx, |view, cx| view.press_button(Button::Home, cx));
+        self.pause(cx, 3000).await;
+        let front = self
+            .on_device(cx, |t| {
+                t.backend.action(
+                    &t.device,
+                    &socode_emulator::contract::DeviceAction::FrontmostApp,
+                )
+            })
+            .await
+            .and_then(Result::ok)
+            .unwrap_or(Value::Null);
+        let app = front["app"].as_str().unwrap_or("").to_string();
+        self.record(
+            "Home leaves Settings for the home screen",
+            !app.is_empty() && app != settings,
+            front,
+        );
+        self.shot(cx, "real-07-home", None).await;
+
+        // B15: the live device in a window of its own and back.
+        if let Some((pane, view)) = self.pane(cx) {
+            self.shell(cx, |shell, window, cx| {
+                shell.move_emulator_to_window(pane, true, window, cx)
+            });
+            self.pause(cx, 1500).await;
+            let moved = self.shell(cx, |shell, _, cx| {
+                json!({
+                    "window": shell.emulator_windows.contains_key(&pane),
+                    "probe": view.read(cx).probe(),
+                })
+            });
+            let moved = moved.unwrap_or(Value::Null);
+            let handle = self
+                .shell(cx, |shell, _, _| shell.emulator_windows.get(&pane).copied())
+                .flatten();
+            if let Some(handle) = handle {
+                self.shot(cx, "real-08-window", Some(handle.into())).await;
+            }
+            self.shell(cx, |shell, window, cx| {
+                shell.move_emulator_to_pane(pane, window, cx)
+            });
+            self.pause(cx, 1000).await;
+            let back = self.probe(cx);
+            self.record(
+                "the live device moves to its own window and back without restarting",
+                moved["window"] == true
+                    && moved["probe"]["session"]["state"] == "live"
+                    && back["session"]["state"] == "live"
+                    && back["interactive"] == true,
+                json!({ "window": moved, "back": back }),
+            );
+        }
+
+        // A6: Shut down powers the device off.
+        let device_id = session.device.clone();
+        let booted_by_socode = session.booted_by_socode;
+        self.view_do(cx, |view, cx| view.press_shut_down(cx));
+        for _ in 0..600 {
+            if hub.session_for(&worktree).is_none() {
+                break;
+            }
+            self.pause(cx, 100).await;
+        }
+        let list_hub = hub.clone();
+        let list_worktree = worktree.clone();
+        let state = cx
+            .background_executor()
+            .spawn(async move {
+                let list = list_hub.list_devices(&list_worktree, None).ok()?;
+                list.devices
+                    .iter()
+                    .find(|d| {
+                        d.device.id == device_id
+                            || d.device
+                                .id
+                                .avd_name()
+                                .is_some_and(|avd| device_id.as_str().contains(avd))
+                    })
+                    .map(|d| d.device.state)
+            })
+            .await;
+        self.record(
+            "Shut down stops the session and powers the device off",
+            hub.session_for(&worktree).is_none()
+                && state.is_none_or(|s| s == socode_emulator::contract::DeviceState::Shutdown),
+            json!({ "booted_by_socode": booted_by_socode, "state": state }),
+        );
+    }
+
+    /// The simulator's own interface orientation (iOS; `uiOrientation`, 3
+    /// for landscape left).
+    async fn reported_orientation(&self, cx: &mut Cx, ios: bool) -> Option<u32> {
+        if !ios {
+            return None;
+        }
+        let backend = super::emulator_agent::ios()?;
+        let device = self.probe(cx)["session"]["device"].as_str()?.to_string();
+        backend.ui_orientation(&DeviceId::new(device))
+    }
+}
+
+/// The texts of AX rows, in order.
+fn texts(rows: &[(String, String, f64, f64)]) -> Vec<String> {
+    rows.iter()
+        .filter(|r| !r.1.is_empty())
+        .map(|r| r.1.clone())
+        .collect()
+}
+
+/// Up to 30 texts, for the report.
+fn sample(rows: &[(String, String, f64, f64)]) -> Vec<String> {
+    texts(rows).into_iter().take(30).collect()
+}
+
+/// A text seen before and after, and how far up it moved (a scroll down
+/// moves content up).
+fn moved_up(
+    before: &[(String, String, f64, f64)],
+    after: &[(String, String, f64, f64)],
+) -> Option<(String, f64)> {
+    let gone = texts(before)
+        .into_iter()
+        .filter(|t| !texts(after).contains(t))
+        .count();
+    let shift = before.iter().filter(|r| !r.1.is_empty()).find_map(|b| {
+        let a = after.iter().find(|a| a.1 == b.1 && a.0 == b.0)?;
+        (b.3 - a.3 > 0.02).then(|| (b.1.clone(), b.3 - a.3))
+    });
+    shift.or_else(|| (gone > 2).then(|| ("rows scrolled away".to_string(), gone as f64)))
 }

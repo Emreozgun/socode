@@ -13,6 +13,7 @@
 use super::accessibility::{Accessibility, AxError};
 use super::capture::{Capture, CaptureError, CaptureEvent};
 use super::chrome::{self, ChromeInput};
+use super::device_hub_keyboard::{self as hub_keys, DeviceHubKeyboard, MacSystem};
 use super::frameworks::{self, Loaded};
 use super::helper_ipc::{
     codes, exit, fourcc, read_frame, write_json, CaptureInfo, Command, DeviceInfo, Event, Hello,
@@ -160,6 +161,9 @@ struct Session {
     touching: Option<(f64, f64, u32)>,
     chrome: Option<Vec<ChromeInput>>,
     ax: mpsc::Sender<(u64, Command)>,
+    /// The Device Hub keyboard route (F1), made at the first key; `None`
+    /// inside when this Xcode has no Device Hub or the route is off.
+    keyboard_route: Option<Option<DeviceHubKeyboard<MacSystem>>>,
 }
 
 // SAFETY: the session lives on the command thread only.
@@ -231,6 +235,7 @@ fn serve(args: ServeArgs) -> ExitCode {
         touching: None,
         chrome: None,
         ax,
+        keyboard_route: None,
     };
     // Commands run on their own thread; the main thread keeps a run loop
     // for anything CoreSimulator schedules on the main queue.
@@ -589,13 +594,18 @@ fn handle(session: &mut Session, command: Command) -> Result<Value, WireError> {
         } => {
             need(session, frameworks::FEATURE_KEYBOARD, "Typing")?;
             let interval = Duration::from_millis(interval_ms.clamp(1, 1_000));
+            let mut routed = 0usize;
             for (index, frame) in frames.iter().enumerate() {
                 if index > 0 {
                     std::thread::sleep(interval);
                 }
-                hid(session)?
-                    .key(u32::from(frame.usage), frame.down)
-                    .map_err(failed)?;
+                if key_through_device_hub(session, frame.down, frame.usage) {
+                    routed += 1;
+                } else {
+                    hid(session)?
+                        .key(u32::from(frame.usage), frame.down)
+                        .map_err(failed)?;
+                }
                 if frame.down {
                     if !session.pressed.contains(&frame.usage) {
                         session.pressed.push(frame.usage);
@@ -604,7 +614,11 @@ fn handle(session: &mut Session, command: Command) -> Result<Value, WireError> {
                     session.pressed.retain(|u| *u != frame.usage);
                 }
             }
-            Ok(json!({"sent": frames.len()}))
+            let mut answer = json!({"sent": frames.len()});
+            if routed > 0 {
+                answer["device_hub"] = json!(routed);
+            }
+            Ok(answer)
         }
         Command::CancelInput => cancel_input(session),
         Command::Button { name } => button(session, &name),
@@ -780,14 +794,56 @@ fn cancel_input(session: &mut Session) -> Result<Value, WireError> {
     if pressed.is_empty() && touching.is_none() {
         return Ok(json!({"released": 0}));
     }
-    let hid = hid(session)?;
     for frame in crate::keyboard::release_frames(&pressed) {
-        let _ = hid.key(u32::from(frame.usage), false);
+        if !key_through_device_hub(session, false, frame.usage) {
+            let _ = hid(session)?.key(u32::from(frame.usage), false);
+        }
     }
+    let hid = hid(session)?;
     if let Some((x, y, edge)) = touching {
         let _ = hid.touch(TouchPhase::End, x, y, edge);
     }
     Ok(json!({"released": pressed.len() + usize::from(touching.is_some())}))
+}
+
+/// The Device Hub keyboard route of Xcode 27 and later (F1): made once,
+/// when `DeviceHub.app` exists and the runtime's name is known.
+fn make_keyboard_route(session: &Session) -> Option<DeviceHubKeyboard<MacSystem>> {
+    if hub_keys::disabled_by(std::env::var(hub_keys::ENV_DISABLE).ok().as_deref()) {
+        return None;
+    }
+    let developer_dir = &session.loaded.developer_dir;
+    let (version, _) = frameworks::xcode_version(developer_dir);
+    if hub_keys::xcode_major(version.as_deref(), None) < hub_keys::MIN_XCODE_MAJOR {
+        return None;
+    }
+    let app = hub_keys::device_hub_app(developer_dir).filter(|app| app.exists())?;
+    let name = frameworks::device_string(&session.device.0, c"name")?;
+    let runtime = frameworks::runtime_name(&session.device.0).filter(|r| !r.is_empty())?;
+    Some(DeviceHubKeyboard::new(
+        MacSystem::new(&app),
+        &name,
+        &runtime,
+    ))
+}
+
+/// Sends a key through Device Hub when its route takes it; false means
+/// Indigo sends it.
+fn key_through_device_hub(session: &mut Session, down: bool, usage: u16) -> bool {
+    if session.keyboard_route.is_none() {
+        session.keyboard_route = Some(make_keyboard_route(session));
+    }
+    let Some(Some(route)) = session.keyboard_route.as_mut() else {
+        return false;
+    };
+    let before = route.unavailable().map(str::to_string);
+    let sent = route.send(down, u32::from(usage));
+    if !sent && route.unavailable().map(str::to_string) != before {
+        if let Some(reason) = route.unavailable() {
+            eprintln!("socode-sim-helper: Device Hub keyboard unavailable: {reason}; using Indigo");
+        }
+    }
+    sent
 }
 
 fn press(hid: &Hid, source: i32, hold: Duration) -> Result<(), WireError> {

@@ -24,9 +24,8 @@ pub(crate) struct EmulatorHubHandle(pub(crate) Arc<EmulatorHub>);
 
 impl Global for EmulatorHubHandle {}
 
-/// The backends of this build: the iOS Simulator (P3) on macOS; the
-/// Android backend joins here once wired (P6). `SOCODE_EMULATOR_FAKE=1`
-/// replaces them with fake devices.
+/// The backends of this build: the iOS Simulator (P3) and Android (P4) on
+/// macOS. `SOCODE_EMULATOR_FAKE=1` replaces them with fake devices.
 fn backends() -> Vec<Arc<dyn EmulatorBackend>> {
     let mut backends: Vec<Arc<dyn EmulatorBackend>> = Vec::new();
     if std::env::var(ENV_FAKE).as_deref() == Ok("1") {
@@ -41,10 +40,10 @@ fn backends() -> Vec<Arc<dyn EmulatorBackend>> {
         return backends;
     }
     #[cfg(target_os = "macos")]
-    {
-        use socode_emulator::ios::backend::IosBackend;
-        backends.push(Arc::new(IosBackend::default()));
-    }
+    backends.push(
+        IOS.get_or_init(|| Arc::new(socode_emulator::ios::backend::IosBackend::default()))
+            .clone(),
+    );
     #[cfg(target_os = "macos")]
     backends.push(android_backend());
     backends
@@ -55,6 +54,18 @@ fn backends() -> Vec<Arc<dyn EmulatorBackend>> {
 pub(crate) static FAKES: std::sync::OnceLock<
     Vec<Arc<socode_emulator::hub_api::fake::FakeBackend>>,
 > = std::sync::OnceLock::new();
+
+/// The iOS backend (P3), kept for what only it answers (the simulator's
+/// own orientation, for the self-test).
+#[cfg(target_os = "macos")]
+static IOS: std::sync::OnceLock<Arc<socode_emulator::ios::backend::IosBackend>> =
+    std::sync::OnceLock::new();
+
+/// The iOS backend, when this build runs it (not with fake devices).
+#[cfg(all(target_os = "macos", feature = "selftest"))]
+pub(crate) fn ios() -> Option<Arc<socode_emulator::ios::backend::IosBackend>> {
+    IOS.get().cloned()
+}
 
 /// The Android backend (P4), kept to follow the SDK folder chosen in
 /// Settings (A13).

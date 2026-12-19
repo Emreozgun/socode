@@ -74,6 +74,8 @@ struct FakeState {
     boot_delay: Duration,
     animate_fps: Option<u32>,
     orientation: HashMap<DeviceId, Orientation>,
+    /// F1: why input is blocked (a fake Device Hub), until `repair_input`.
+    blocked: Option<String>,
 }
 
 /// An in-memory backend for one platform.
@@ -157,6 +159,7 @@ impl FakeBackend {
                 boot_delay: Duration::ZERO,
                 animate_fps: None,
                 orientation: HashMap::new(),
+                blocked: None,
             }),
         }
     }
@@ -196,6 +199,11 @@ impl FakeBackend {
         if let Some(d) = state.devices.iter_mut().find(|d| &d.id == device) {
             d.state = DeviceState::Shutdown;
         }
+    }
+
+    /// Makes input look blocked (Device Hub, F1) until a `repair_input`.
+    pub fn set_input_blocked(&self, reason: Option<&str>) {
+        self.state().blocked = reason.map(str::to_string);
     }
 
     /// Every call so far, as `"method device"` lines.
@@ -459,7 +467,7 @@ impl EmulatorBackend for FakeBackend {
     }
 
     fn input_blocked(&self, _device: &DeviceId) -> Option<String> {
-        None
+        self.state().blocked.clone()
     }
 
     fn tap(&self, device: &DeviceId, _x: f64, _y: f64) -> Result<(), EmulatorError> {
@@ -630,6 +638,9 @@ impl EmulatorBackend for FakeBackend {
             return Err(action.unsupported(platform));
         }
         self.input(&format!("action:{}", action.name()), device)?;
+        if *action == DeviceAction::RepairInput {
+            self.state().blocked = None;
+        }
         Ok(match action {
             DeviceAction::FrontmostApp => serde_json::json!({"app": "dev.socode.fake", "pid": 1}),
             DeviceAction::ListApps => serde_json::json!({"apps": [{"app": "dev.socode.fake"}]}),

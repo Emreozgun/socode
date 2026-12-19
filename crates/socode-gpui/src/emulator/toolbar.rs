@@ -7,7 +7,7 @@
 use super::{EmulatorView, EmulatorViewEvent, copy};
 use crate::popover::{Anchor, Menu, MenuAction, MenuEvent, MenuItem, MenuStyle, Side};
 use crate::theme::{self, content};
-use gpui::{AnyElement, Context, FontWeight, Window, div, prelude::*, px};
+use gpui::{AnyElement, App, Context, FontWeight, Window, div, prelude::*, px};
 use socode_emulator::contract::{Button, Platform};
 
 /// The toolbar row's height in points.
@@ -131,8 +131,8 @@ impl EmulatorView {
             .into_any_element()
     }
 
-    /// The line under the toolbar: user control (C7), the selection message
-    /// (A24), an error, or the Device Hub problem (F1, C10).
+    /// The line under the toolbar: the Device Hub problem (F1, C10), user
+    /// control (C7), the selection message (A24) or an error.
     pub(super) fn notice(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let line = |text: String, red: bool| {
             div()
@@ -152,6 +152,44 @@ impl EmulatorView {
                 })
                 .child(div().flex_1().min_w_0().child(text))
         };
+        // Device Hub first: while it holds the input nothing else works.
+        if let Some(blocked) = self.device_hub.clone() {
+            let button = |id: &'static str, label: &'static str, disabled: bool| {
+                crate::settings::widgets::secondary_button(id, label, false, disabled)
+                    .py(px(1.))
+                    .child(label)
+            };
+            let row = match self.repair {
+                super::Repair::Idle => line(blocked, true)
+                    .when(self.platform() == Some(Platform::Ios), |d| {
+                        d.child(
+                            button("emulator-repair-input", "Repair Input\u{2026}", false)
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.repair_input(false, cx)),
+                                ),
+                        )
+                    })
+                    .when(!device_hub_typing(), |d| {
+                        d.child(
+                            button("emulator-allow-typing", "Allow Typing\u{2026}", false)
+                                .on_click(
+                                    cx.listener(|_, _, _, cx| allow_typing_through_device_hub(cx)),
+                                ),
+                        )
+                    }),
+                super::Repair::Confirming => line(copy::REPAIR_CONFIRMATION.into(), false)
+                    .child(
+                        button("emulator-repair-cancel", "Cancel", false)
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel_repair(cx))),
+                    )
+                    .child(
+                        button("emulator-repair-confirm", "Repair", false)
+                            .on_click(cx.listener(|this, _, _, cx| this.repair_input(true, cx))),
+                    ),
+                super::Repair::Running => line(copy::REPAIRING.into(), false),
+            };
+            return Some(row.into_any_element());
+        }
         if let Some(session) = &self.session
             && let Some(text) = copy::control_line(session)
         {
@@ -190,9 +228,6 @@ impl EmulatorView {
                     )
                     .into_any_element(),
             );
-        }
-        if let Some(blocked) = self.session.as_ref().and_then(|s| s.input_blocked.clone()) {
-            return Some(line(blocked, true).into_any_element());
         }
         if self.keys.is_capturing() {
             return Some(line(copy::CAPTURE_HINT.into(), false).into_any_element());
@@ -264,6 +299,31 @@ impl EmulatorView {
                 .into_any_element(),
         )
     }
+}
+
+/// Whether typing reaches a simulator while Device Hub holds it (F1).
+fn device_hub_typing() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        socode_emulator::ios::backend::device_hub_typing()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+/// "Allow Typing…": asks macOS for the Accessibility permission (its prompt
+/// lists SOCode, which the simulator helper shares; open question 10) and
+/// opens the Accessibility list in System Settings.
+fn allow_typing_through_device_hub(cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    {
+        socode_emulator::ios::device_hub_keyboard::request_post_event_access();
+        cx.open_url(copy::ACCESSIBILITY_SETTINGS_URL);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = cx;
 }
 
 #[cfg(test)]

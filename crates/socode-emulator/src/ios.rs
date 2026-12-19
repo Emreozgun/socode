@@ -13,6 +13,8 @@
 //!   the Mach receiver feeding a [`FrameSource`](crate::contract::FrameSource).
 //! - `accessibility`, `chrome`: the AX tree through `AXPTranslator` (helper)
 //!   and the hardware buttons from DeviceKit's chrome (P3).
+//! - [`device_hub_keyboard`]: typing through Xcode 27's Device Hub while it
+//!   holds a simulator's input (helper; routing pure and tested anywhere).
 //! - [`simctl`], [`logs`]: `xcrun simctl` and its answers (pure parts
 //!   tested on any host).
 //! - `backend`: [`IosBackend`](backend::IosBackend), the
@@ -22,6 +24,7 @@ pub mod helper_ipc;
 pub mod selector;
 
 pub mod chrome;
+pub mod device_hub_keyboard;
 pub mod logs;
 pub mod simctl;
 

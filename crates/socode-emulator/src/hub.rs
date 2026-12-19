@@ -37,8 +37,8 @@ pub use control::{ControlFactory, ControlTracker};
 pub use prefs::{OpeningMode, RecentDevice, RecentKind};
 
 use crate::contract::{
-    Callbacks, Device, DeviceId, EmulatorBackend, FrameSource, InputSink, Orientation, Platform,
-    SessionInfo, StopScope, StreamKind, Subscription,
+    Callbacks, Device, DeviceAction, DeviceId, EmulatorBackend, FrameSource, InputSink,
+    Orientation, Platform, SessionInfo, StopScope, StreamKind, Subscription,
 };
 use crate::error::{EmulatorError, ErrorCode};
 use crate::hub_api::{
@@ -1586,6 +1586,29 @@ impl EmulatorHubApi for EmulatorHub {
     fn input_sink(&self, device: &DeviceId) -> Option<Arc<dyn InputSink>> {
         let backend = self.inner.lock().devices.get(device).map(|r| r.backend)?;
         self.inner.backends[backend].input_sink(device)
+    }
+
+    fn input_blocked(&self, device: &DeviceId) -> Option<String> {
+        let backend = self.inner.lock().devices.get(device).map(|r| r.backend)?;
+        self.inner.backends[backend].input_blocked(device)
+    }
+
+    fn device_action(
+        &self,
+        device: &DeviceId,
+        action: &DeviceAction,
+    ) -> Result<serde_json::Value, EmulatorError> {
+        if !self.enabled() {
+            return Err(EmulatorError::disabled());
+        }
+        let backend = self
+            .inner
+            .lock()
+            .devices
+            .get(device)
+            .map(|r| r.backend)
+            .ok_or_else(EmulatorError::no_active)?;
+        self.inner.backends[backend].action(device, action)
     }
 
     fn subscribe(&self, callback: Box<dyn Fn(&HubEvent) + Send + Sync>) -> Subscription {
