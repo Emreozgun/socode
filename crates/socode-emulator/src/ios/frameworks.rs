@@ -183,7 +183,8 @@ pub enum Requirement {
     Symbol(&'static CStr),
 }
 
-/// Everything P1 calls. P3 appends what it adds.
+/// What the helper cannot work without: device lookup, capture and touch.
+/// `serve` refuses to start when one is missing.
 pub const REQUIREMENTS: &[Requirement] = &[
     Requirement::ClassMethod(
         c"SimServiceContext",
@@ -223,6 +224,129 @@ pub const REQUIREMENTS: &[Requirement] = &[
     ),
     Requirement::Symbol(c"IndigoHIDMessageForMouseNSEvent"),
     Requirement::Symbol(c"IndigoHIDMessageForButton"),
+];
+
+/// A part of the helper that needs more private APIs; when one is missing
+/// only that part answers `private_api_unavailable`.
+pub struct Feature {
+    pub name: &'static str,
+    pub requirements: &'static [Requirement],
+}
+
+pub const FEATURE_KEYBOARD: &str = "keyboard";
+pub const FEATURE_HARDWARE_BUTTONS: &str = "hardware_buttons";
+pub const FEATURE_ACCESSIBILITY: &str = "accessibility";
+pub const FEATURE_DEVICE_STATE: &str = "device_state";
+pub const FEATURE_DEVICE_HUB_STATE: &str = "device_hub_state";
+pub const FEATURE_MEMORY_WARNING: &str = "memory_warning";
+
+/// Everything P3 added, by feature (F6: `probe` names each one that is
+/// missing or changed).
+pub const FEATURES: &[Feature] = &[
+    Feature {
+        name: FEATURE_KEYBOARD,
+        requirements: &[Requirement::Symbol(c"IndigoHIDMessageForKeyboardArbitrary")],
+    },
+    Feature {
+        name: FEATURE_HARDWARE_BUTTONS,
+        requirements: &[Requirement::Symbol(c"IndigoHIDMessageForHIDArbitrary")],
+    },
+    Feature {
+        name: FEATURE_DEVICE_STATE,
+        requirements: &[
+            Requirement::InstanceMethod(
+                c"SimDevice",
+                c"registerNotificationHandlerOnQueue:handler:",
+                "Q@:@@?",
+            ),
+            Requirement::InstanceMethod(
+                c"SimDevice",
+                c"unregisterNotificationHandler:error:",
+                "B@:Q^@",
+            ),
+        ],
+    },
+    Feature {
+        name: FEATURE_DEVICE_HUB_STATE,
+        requirements: &[
+            Requirement::InstanceMethod(
+                c"SimDevice",
+                c"darwinNotificationGetState:name:error:",
+                "B@:^Q@^@",
+            ),
+            Requirement::InstanceMethod(
+                c"SimDevice",
+                c"darwinNotificationSetState:name:error:",
+                "B@:Q@^@",
+            ),
+        ],
+    },
+    Feature {
+        name: FEATURE_MEMORY_WARNING,
+        requirements: &[Requirement::InstanceMethod(
+            c"SimDevice",
+            c"simulateMemoryWarning",
+            "v@:",
+        )],
+    },
+    Feature {
+        name: FEATURE_ACCESSIBILITY,
+        requirements: &[
+            Requirement::ClassMethod(c"AXPTranslator", c"sharedInstance", "@@:"),
+            Requirement::InstanceMethod(c"AXPTranslator", c"setBridgeTokenDelegate:", "v@:@"),
+            Requirement::InstanceMethod(c"AXPTranslator", c"setSupportsDelegateTokens:", "v@:B"),
+            Requirement::InstanceMethod(c"AXPTranslator", c"setAccessibilityEnabled:", "v@:B"),
+            Requirement::InstanceMethod(
+                c"AXPTranslator",
+                c"frontmostApplicationWithDisplayId:bridgeDelegateToken:",
+                "@@:I@",
+            ),
+            Requirement::InstanceMethod(
+                c"AXPTranslator",
+                c"macPlatformElementFromTranslation:",
+                "@@:@",
+            ),
+            Requirement::InstanceMethod(
+                c"AXPTranslator",
+                c"objectAtPoint:displayId:bridgeDelegateToken:",
+                "@@:{CGPoint}I@",
+            ),
+            Requirement::ClassMethod(c"AXPTranslatorResponse", c"emptyResponse", "@@:"),
+            Requirement::InstanceMethod(
+                c"AXPTranslationObject",
+                c"setBridgeDelegateToken:",
+                "v@:@",
+            ),
+            Requirement::InstanceMethod(c"AXPTranslationObject", c"pid", "i@:"),
+            Requirement::InstanceMethod(c"AXPMacPlatformElement", c"translation", "@@:"),
+            Requirement::InstanceMethod(
+                c"AXPMacPlatformElement",
+                c"accessibilityFrame",
+                "{CGRect}@:",
+            ),
+            Requirement::InstanceMethod(c"AXPMacPlatformElement", c"accessibilityRole", "@@:"),
+            Requirement::InstanceMethod(c"AXPMacPlatformElement", c"accessibilityLabel", "@@:"),
+            Requirement::InstanceMethod(c"AXPMacPlatformElement", c"accessibilityValue", "@@:"),
+            Requirement::InstanceMethod(
+                c"AXPMacPlatformElement",
+                c"accessibilityIdentifier",
+                "@@:",
+            ),
+            Requirement::InstanceMethod(
+                c"AXPMacPlatformElement",
+                c"accessibilityRoleDescription",
+                "@@:",
+            ),
+            Requirement::InstanceMethod(c"AXPMacPlatformElement", c"isAccessibilityEnabled", "B@:"),
+            Requirement::InstanceMethod(c"AXPMacPlatformElement", c"isAccessibilityFocused", "B@:"),
+            Requirement::InstanceMethod(c"AXPMacPlatformElement", c"accessibilityChildren", "@@:"),
+            Requirement::InstanceMethod(
+                c"SimDevice",
+                c"sendAccessibilityRequestAsync:completionQueue:completionHandler:",
+                "v@:@@@?",
+            ),
+        ],
+    },
 ];
 
 fn check_method(
@@ -268,10 +392,33 @@ fn check_method(
     }
 }
 
-/// Checks every requirement; answers the ones that fail.
+/// Checks the core requirements; answers the ones that fail.
 pub fn check(loaded: &Loaded) -> Vec<ApiError> {
-    REQUIREMENTS
+    check_list(loaded, REQUIREMENTS)
+}
+
+/// Checks one feature's requirements (the accessibility frameworks are
+/// loaded first).
+pub fn check_feature(loaded: &Loaded, feature: &Feature) -> Vec<ApiError> {
+    if feature.name == FEATURE_ACCESSIBILITY {
+        if let Err(error) = super::accessibility::load_frameworks() {
+            return vec![error];
+        }
+    }
+    check_list(loaded, feature.requirements)
+}
+
+/// Every feature with what it misses; features that work are left out.
+pub fn check_features(loaded: &Loaded) -> Vec<(&'static str, Vec<ApiError>)> {
+    FEATURES
         .iter()
+        .map(|feature| (feature.name, check_feature(loaded, feature)))
+        .filter(|(_, missing)| !missing.is_empty())
+        .collect()
+}
+
+fn check_list(loaded: &Loaded, list: &[Requirement]) -> Vec<ApiError> {
+    list.iter()
         .filter_map(|requirement| {
             let result = match requirement {
                 Requirement::Class(name) => objc::class(name).map(|_| ()),
@@ -317,6 +464,10 @@ pub struct ProbeReport {
     /// Why each one failed, in the same order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub details: Vec<String>,
+    /// Features that do not work on this Xcode, with the private APIs each
+    /// one misses (the rest of the helper works without them).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub unavailable_features: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 pub fn probe() -> ProbeReport {
@@ -330,6 +481,7 @@ pub fn probe() -> ProbeReport {
         simulator_kit_path: None,
         missing: Vec::new(),
         details: Vec::new(),
+        unavailable_features: Default::default(),
     };
     match load() {
         Ok(loaded) => {
@@ -338,6 +490,15 @@ pub fn probe() -> ProbeReport {
             for error in check(loaded) {
                 report.missing.push(error.name.clone());
                 report.details.push(error.to_string());
+            }
+            for (feature, missing) in check_features(loaded) {
+                report
+                    .details
+                    .extend(missing.iter().map(ToString::to_string));
+                report.unavailable_features.insert(
+                    feature.to_string(),
+                    missing.into_iter().map(|e| e.name).collect(),
+                );
             }
         }
         Err(error) => {

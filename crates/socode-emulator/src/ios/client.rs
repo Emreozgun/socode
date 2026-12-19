@@ -26,9 +26,12 @@ pub const HELPER_NAME: &str = "socode-sim-helper";
 pub const STDERR_LINES: usize = 200;
 
 /// Where the helper is: `SOCODE_SIM_HELPER`, else beside the running
-/// executable (the app bundle's `Contents/MacOS`, or Cargo's target
-/// directory), else one directory up (Cargo puts examples in
-/// `target/<profile>/examples`).
+/// executable (the app bundle's `Contents/MacOS`, where
+/// `scripts/bundle-macos.sh` puts it, or Cargo's target directory, where
+/// `scripts/build.sh` and `cargo build --bin socode-sim-helper` put it),
+/// else up to five directories up (Cargo puts examples in
+/// `target/<profile>/examples` and test binaries in `target/<profile>/deps`
+/// or `target/<profile>/build/<crate>/<hash>/out`).
 pub fn find_helper() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("SOCODE_SIM_HELPER") {
         let path = PathBuf::from(path);
@@ -37,9 +40,10 @@ pub fn find_helper() -> Option<PathBuf> {
         }
     }
     let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?;
-    [dir.join(HELPER_NAME), dir.parent()?.join(HELPER_NAME)]
-        .into_iter()
+    exe.ancestors()
+        .skip(1)
+        .take(6)
+        .map(|dir| dir.join(HELPER_NAME))
         .find(|p| p.is_file())
 }
 
@@ -70,6 +74,7 @@ pub fn wire_error(error: WireError) -> EmulatorError {
         codes::DEVICE_NOT_FOUND => ErrorCode::DeviceNotFound,
         codes::DEVICE_NOT_BOOTED => ErrorCode::NotReady,
         codes::UNSUPPORTED => ErrorCode::Unsupported,
+        codes::AX_UNAVAILABLE => ErrorCode::NotReady,
         codes::BAD_REQUEST => ErrorCode::InvalidArgument,
         _ => ErrorCode::HelperFailed,
     };
@@ -80,6 +85,16 @@ impl HelperProcess {
     /// Checks in a rendezvous name, starts `helper serve` for `udid`, and
     /// starts receiving its frames.
     pub fn spawn(helper: &Path, udid: &str) -> Result<Self, EmulatorError> {
+        Self::spawn_with_frames(helper, udid, FrameSource::new())
+    }
+
+    /// [`spawn`](Self::spawn) into an existing frame source: a restarted
+    /// helper (F5) keeps feeding the tab that already shows the session.
+    pub fn spawn_with_frames(
+        helper: &Path,
+        udid: &str,
+        frames: FrameSource,
+    ) -> Result<Self, EmulatorError> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let name = rendezvous_name(std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
         let rendezvous = Rendezvous::check_in(&name).map_err(helper_failed)?;
@@ -99,7 +114,6 @@ impl HelperProcess {
             .spawn()
             .map_err(|e| helper_failed(format!("{} could not start: {e}", helper.display())))?;
         let pid = child.id();
-        let frames = FrameSource::new();
         let receiver = rendezvous.start(pid as i32, frames.clone());
 
         let stderr: Arc<Mutex<VecDeque<String>>> = Arc::default();

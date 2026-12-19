@@ -94,6 +94,18 @@ fn default_hold_ms() -> u64 {
     40
 }
 
+fn default_gesture_interval_ms() -> u64 {
+    16
+}
+
+fn default_key_interval_ms() -> u64 {
+    crate::keyboard::FRAME_INTERVAL_MS
+}
+
+fn default_max_nodes() -> usize {
+    crate::ax::MAX_NODES
+}
+
 /// What the app asks. Coordinates are 0..1 from the top-left of the
 /// framebuffer; the helper scales them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -115,8 +127,33 @@ pub enum Command {
         #[serde(default = "default_hold_ms")]
         hold_ms: u64,
     },
-    /// P1 knows `home` (simctl), `app_switcher`, `lock`, `side_button` and
-    /// `siri`; P3 adds the rest.
+    /// Two fingers in one message (a pinch, C8).
+    MultiTouch {
+        phase: TouchPhase,
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+    },
+    /// One finger along `points` (begin, moves, end), `interval_ms` apart;
+    /// the end follows the last move after at least 50 ms. Answers after
+    /// the last point.
+    Gesture {
+        points: Vec<crate::contract::TouchPoint>,
+        #[serde(default = "default_gesture_interval_ms")]
+        interval_ms: u64,
+    },
+    /// Keyboard frames on the HID page 0x07, `interval_ms` apart (C4).
+    Keys {
+        frames: Vec<crate::contract::KeyFrame>,
+        #[serde(default = "default_key_interval_ms")]
+        interval_ms: u64,
+    },
+    /// Releases pressed keys (newest first) and ends a live touch (C9).
+    CancelInput,
+    /// `home`, `swipe_home`, `app_switcher`, `lock`, `side_button`, `siri`,
+    /// `software_keyboard`, and the chrome's buttons (`power`,
+    /// `volume_up`, `volume_down`, `action`, `mute`).
     Button {
         name: String,
     },
@@ -124,6 +161,26 @@ pub enum Command {
     /// `landscape_right`.
     Rotate {
         orientation: String,
+    },
+    /// The frontmost app's accessibility tree as raw nodes in points
+    /// (`crate::ax::RawAxNode`), with the screen frame. Error
+    /// `ax_unavailable` while the device is still starting.
+    AxTree {
+        #[serde(default = "default_max_nodes")]
+        max_nodes: usize,
+    },
+    /// D22: `{bundle_id, pid}` of the frontmost app.
+    AxFrontmost,
+    /// D21: Debug > Simulate Memory Warning.
+    MemoryWarning,
+    /// C11: show or hide the software keyboard (Cmd-K in Simulator.app).
+    ToggleSoftwareKeyboard,
+    /// F1, open question 11: Device Hub's input flag read in process
+    /// (`{active}`).
+    DeviceHubState,
+    /// D20: the first step of the Device Hub repair.
+    SetDeviceHubState {
+        active: bool,
     },
     Ping,
     ShutdownHelper,
@@ -146,6 +203,8 @@ pub mod codes {
     pub const PRIVATE_API_UNAVAILABLE: &str = "private_api_unavailable";
     pub const NOT_CAPTURING: &str = "not_capturing";
     pub const UNSUPPORTED: &str = "unsupported";
+    /// The accessibility tree is not there yet (the device is starting).
+    pub const AX_UNAVAILABLE: &str = "ax_unavailable";
     pub const FAILED: &str = "failed";
 }
 

@@ -11,10 +11,24 @@
 //! - `serve`: the helper's `serve` and `probe` commands.
 //! - `client`: the app's side: spawning the helper, its control channel and
 //!   the Mach receiver feeding a [`FrameSource`](crate::contract::FrameSource).
+//! - `accessibility`, `chrome`: the AX tree through `AXPTranslator` (helper)
+//!   and the hardware buttons from DeviceKit's chrome (P3).
+//! - [`simctl`], [`logs`]: `xcrun simctl` and its answers (pure parts
+//!   tested on any host).
+//! - `backend`: [`IosBackend`](backend::IosBackend), the
+//!   [`EmulatorBackend`](crate::contract::EmulatorBackend) for iOS (P3).
 
 pub mod helper_ipc;
 pub mod selector;
 
+pub mod chrome;
+pub mod logs;
+pub mod simctl;
+
+#[cfg(target_os = "macos")]
+pub mod accessibility;
+#[cfg(target_os = "macos")]
+pub mod backend;
 #[cfg(target_os = "macos")]
 pub mod capture;
 #[cfg(target_os = "macos")]
@@ -29,3 +43,6 @@ pub mod objc;
 pub mod plist;
 #[cfg(target_os = "macos")]
 pub mod serve;
+
+#[cfg(all(test, target_os = "macos"))]
+mod device_tests;
