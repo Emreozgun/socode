@@ -374,6 +374,13 @@ fn main() {
         }
         return;
     }
+    if cli_args.first().is_some_and(|a| a == "sprint-mcp") {
+        if let Err(error) = socode_core::sprint_bridge::mcp_stdio() {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if cli_args.first().is_some_and(|a| a == "db-mcp") {
         if let Err(error) = socode_core::db_bridge::mcp_stdio() {
             eprintln!("{error}");
@@ -624,6 +631,8 @@ fn main() {
     }
     // Agents reach the Database view's data sources through this directory.
     socode_core::db_bridge::configure(data_dir().join("db"));
+    // And the project's sprint through the Sprint board's caches.
+    socode_core::sprint_bridge::configure(data_dir());
     socode_core::checkpoint::init(
         database
             .parent()

@@ -160,6 +160,12 @@ impl Protocol {
         ) {
             list.push(databases);
         }
+        if let (Some(list), Some(sprint)) = (
+            servers.as_array_mut(),
+            crate::sprint_bridge::acp_server(&settings.environment),
+        ) {
+            list.push(sprint);
+        }
         if let (Some(list), Some(code)) = (
             servers.as_array_mut(),
             crate::code::bridge::acp_server(&settings.environment),

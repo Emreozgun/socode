@@ -28,7 +28,7 @@ use gpui::{
 use socode_core::{
     agent::Settings,
     integrations::{
-        self, Provider,
+        self,
         writeback::{self, Outcome, PrEvent},
     },
     provider::{self, Kind, Request},
@@ -427,9 +427,10 @@ impl Changes {
         let cwd = PathBuf::from(&self.cwd);
         let url = pr.url.clone();
         let work = cx.background_executor().spawn(async move {
-            let outcome = writeback::on_pr(&crate::data_dir(), &cwd, &branch, &url, event, || {
-                integrations::connect(Provider::Monday).map_err(|e| e.to_string())
-            });
+            let outcome =
+                writeback::on_pr(&crate::data_dir(), &cwd, &branch, &url, event, |provider| {
+                    integrations::connect(provider).map_err(|e| e.to_string())
+                });
             let project = writeback::find_config(&cwd).map(|(root, _)| root);
             (outcome, project, branch)
         });

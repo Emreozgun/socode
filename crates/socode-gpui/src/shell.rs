@@ -40,6 +40,7 @@ mod code_shell;
 mod code_shell_tests;
 mod command_bar;
 mod connect_session;
+mod database_ask;
 mod database_footer;
 mod database_send;
 mod empty_workspace;
@@ -828,6 +829,9 @@ pub(crate) struct Shell {
     keep_awake_anchor: AnchorSlot,
     harness_updates_anchor: AnchorSlot,
     db_footer: database_footer::DbFooter,
+    /// Agents' database calls waiting on the user, the first one shown.
+    db_asks: Vec<database_ask::PendingAsk>,
+    db_ask_focus: Option<FocusHandle>,
     git_anchor: AnchorSlot,
     deleting: HashSet<i64>,
     group_writes: Option<gpui::Task<()>>,
@@ -851,6 +855,9 @@ pub(crate) struct Shell {
     inbox: Option<Entity<crate::inbox::Inbox>>,
     /// Sprint mode's board (`crate::sprint_board`), made when first shown.
     sprint_board: Option<sprint_mode::SprintMode>,
+    /// Project path → whether its settings file binds a tracker board, read
+    /// once per project ([`Shell::project_has_sprint_board`]).
+    sprint_bindings: std::cell::RefCell<HashMap<String, bool>>,
     /// The My sprint panel (`crate::sprint_board::my_sprint`), a right
     /// panel tab, made when first shown.
     my_sprint: Option<sprint_mode::MySprintPanel>,
@@ -1262,6 +1269,8 @@ impl Shell {
             keep_awake_anchor: AnchorSlot::default(),
             harness_updates_anchor: AnchorSlot::default(),
             db_footer: Default::default(),
+            db_asks: Vec::new(),
+            db_ask_focus: None,
             git_anchor: AnchorSlot::default(),
             deleting: HashSet::new(),
             group_writes: None,
@@ -1283,6 +1292,7 @@ impl Shell {
             note_count: None,
             inbox: None,
             sprint_board: None,
+            sprint_bindings: Default::default(),
             my_sprint: None,
             start_card: None,
             send_kanban: None,
@@ -8095,6 +8105,7 @@ impl Render for Shell {
         self.sync_ui_scale(window, cx);
         crate::code_shell::frame(self, window, cx);
         self.sync_my_sprint(window, cx);
+        self.sync_sprint_mode(window, cx);
         if !self.pending_database_sends.is_empty() {
             let this = cx.entity();
             window.defer(cx, move |window, cx| {
@@ -9103,6 +9114,8 @@ impl Render for Shell {
             .children(self.pr_conflict_overlay(window))
             .children(self.search_modal(window, cx))
             .children(self.close_session_modal(window, cx))
+            // An agent's call waits on it: over every other dialog.
+            .children(self.database_ask_modal(window, cx))
             .children(self.worktree_modals(window, cx))
             .children(self.clone_modal(window, cx))
             .children(self.start_card_modal(window, cx))
