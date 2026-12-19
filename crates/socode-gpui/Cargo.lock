@@ -6791,6 +6791,7 @@ dependencies = [
  "sha2 0.10.9",
  "shlex",
  "similar",
+ "socode-emulator",
  "socode-plugins",
  "tempfile",
  "tokio",
