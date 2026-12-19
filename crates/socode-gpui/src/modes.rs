@@ -171,7 +171,10 @@ impl ModeBar {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum BrowseTint {
+    /// The workspace theme's accent, whatever theme is painted: the colour
+    /// follows the theme as the rest of the app does.
     #[default]
+    Theme,
     Violet,
     Blue,
     Teal,
@@ -183,7 +186,8 @@ pub(crate) enum BrowseTint {
 }
 
 impl BrowseTint {
-    pub(crate) const ALL: [BrowseTint; 7] = [
+    pub(crate) const ALL: [BrowseTint; 8] = [
+        BrowseTint::Theme,
         BrowseTint::Violet,
         BrowseTint::Blue,
         BrowseTint::Teal,
@@ -195,6 +199,7 @@ impl BrowseTint {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
+            BrowseTint::Theme => "Theme",
             BrowseTint::Violet => "Violet",
             BrowseTint::Blue => "Blue",
             BrowseTint::Teal => "Teal",
@@ -207,6 +212,7 @@ impl BrowseTint {
 
     pub(crate) fn id(self) -> &'static str {
         match self {
+            BrowseTint::Theme => "theme",
             BrowseTint::Violet => "violet",
             BrowseTint::Blue => "blue",
             BrowseTint::Teal => "teal",
@@ -221,8 +227,21 @@ impl BrowseTint {
         Self::ALL.into_iter().find(|tint| tint.id() == id)
     }
 
-    /// Hue (0–1) and saturation; `None` for Graphite.
+    /// Hue (0–1) and saturation; `None` for Graphite. Theme's are the
+    /// painted accent's.
     fn hue(self) -> Option<(f32, f32)> {
+        match self {
+            BrowseTint::Theme => {
+                let accent = crate::theme::accent_color();
+                Some((accent.h, accent.s))
+            }
+            fixed => fixed.fixed_hue(),
+        }
+    }
+
+    /// The hue and saturation of a colour that is its own; `None` for
+    /// Graphite, and for Theme, whose colour is the theme's.
+    fn fixed_hue(self) -> Option<(f32, f32)> {
         Some(match self {
             BrowseTint::Violet => (262. / 360., 0.62),
             BrowseTint::Blue => (215. / 360., 0.7),
@@ -230,12 +249,15 @@ impl BrowseTint {
             BrowseTint::Green => (145. / 360., 0.45),
             BrowseTint::Amber => (36. / 360., 0.75),
             BrowseTint::Rose => (343. / 360., 0.62),
-            BrowseTint::Graphite => return None,
+            BrowseTint::Theme | BrowseTint::Graphite => return None,
         })
     }
 
     /// The swatch shown in menus: the hue at full strength.
     pub(crate) fn swatch(self) -> Hsla {
+        if self == BrowseTint::Theme {
+            return crate::theme::accent_color();
+        }
         match self.hue() {
             Some((h, s)) => hsla(h, s, 0.6, 1.),
             None => hsla(0., 0., 0.55, 1.),
@@ -269,9 +291,9 @@ impl BrowseTint {
 }
 
 /// A colour as a Space's hue in degrees, which the model keeps; Graphite
-/// has none.
+/// has none, and neither has Theme, whose hue changes with the theme.
 fn tint_hue(tint: BrowseTint) -> f32 {
-    tint.hue().map_or(0., |(hue, _)| hue * 360.)
+    tint.fixed_hue().map_or(0., |(hue, _)| hue * 360.)
 }
 
 /// Where a tab of the user's own sits in the sidebar.
@@ -2444,5 +2466,25 @@ mod tests {
         let (top, _) = BrowseTint::Violet.wash(0.5, false);
         assert!(top.a > 0. && top.a < 0.2);
         assert!(BrowseTint::Graphite.highlight(true).is_none());
+    }
+
+    #[test]
+    fn theme_takes_the_accent_and_a_saved_color_stays() {
+        let accent = crate::theme::accent_color();
+        assert_eq!(BrowseTint::Theme.swatch(), accent);
+        let (top, _) = BrowseTint::Theme.wash(1., false);
+        assert_eq!((top.h, top.s), (accent.h, accent.s));
+        assert!(top.a > 0.);
+        assert_eq!(tint_hue(BrowseTint::Theme), 0.);
+        assert_eq!(BrowseTint::from_id("theme"), Some(BrowseTint::Theme));
+
+        assert_eq!(BrowseState::default().active_tint(), BrowseTint::Theme);
+        // A colour saved before Theme stays as it was.
+        let mut old: BrowseState = serde_json::from_str(r#"{"tint":"violet"}"#).unwrap();
+        old.normalize(|_| true, |_| None);
+        assert_eq!(old.active_tint(), BrowseTint::Violet);
+        let mut teal: BrowseState = serde_json::from_str(r#"{"tint":"teal"}"#).unwrap();
+        teal.normalize(|_| true, |_| None);
+        assert_eq!(teal.active_tint(), BrowseTint::Teal);
     }
 }
