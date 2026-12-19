@@ -14,7 +14,7 @@ use mach2::message::{
     mach_msg, mach_msg_destroy, mach_msg_header_t, MACH_MSG_SUCCESS, MACH_MSG_TYPE_MAKE_SEND,
     MACH_MSG_TYPE_MAKE_SEND_ONCE, MACH_RCV_MSG, MACH_SEND_MSG, MACH_SEND_TIMEOUT,
 };
-use mach2::port::{mach_port_t, MACH_PORT_NULL};
+use mach2::port::{mach_port_t, MACH_PORT_DEAD, MACH_PORT_NULL};
 use objc2_core_foundation::CFRetained;
 use objc2_core_video::{kCVReturnSuccess, CVPixelBuffer, CVPixelBufferCreateWithIOSurface};
 use objc2_io_surface::IOSurfaceRef;
@@ -239,17 +239,22 @@ fn receive_loop(port: mach_port_t, shared: &Shared, frames: &FrameSource) {
             (MACH_NOTIFY_DEAD_NAME, Some(0)) => {
                 if let Some(msg) = buf.read::<DeadNameMsg>() {
                     let name = msg.name;
+                    let current = name == watched;
                     // SAFETY: the dead name's reference the notification
                     // carried, plus the one we held.
                     unsafe {
                         mach2::mach_port::mach_port_deallocate(mach_task_self(), name);
-                        if name == watched {
+                        if current {
                             mach2::mach_port::mach_port_deallocate(mach_task_self(), name);
                             watched = MACH_PORT_NULL;
                         }
                     }
-                    stats.dead.fetch_add(1, Ordering::AcqRel);
-                    frames.set_disconnected(true);
+                    // A helper that was already replaced (a restart, a
+                    // repair) dying says nothing about the stream.
+                    if current {
+                        stats.dead.fetch_add(1, Ordering::AcqRel);
+                        frames.set_disconnected(true);
+                    }
                     consumed = true;
                 }
             }
@@ -264,7 +269,7 @@ fn receive_loop(port: mach_port_t, shared: &Shared, frames: &FrameSource) {
                         unsafe {
                             mach2::mach_port::mach_port_deallocate(mach_task_self(), surface_port)
                         };
-                        watch_helper(header.msgh_remote_port, port, &mut watched);
+                        let alive = watch_helper(header.msgh_remote_port, port, &mut watched);
                         let msg_generation = msg.generation;
                         match surface.as_deref().and_then(pixel_buffer) {
                             Some(buffer) if msg_generation >= surface_generation => {
@@ -272,6 +277,10 @@ fn receive_loop(port: mach_port_t, shared: &Shared, frames: &FrameSource) {
                                 generation = generation.max(msg_generation);
                                 stats.surfaces.fetch_add(1, Ordering::AcqRel);
                                 frames.publish(buffer);
+                                if !alive {
+                                    stats.dead.fetch_add(1, Ordering::AcqRel);
+                                    frames.set_disconnected(true);
+                                }
                             }
                             Some(_) => {}
                             None => {
@@ -309,21 +318,44 @@ fn receive_loop(port: mach_port_t, shared: &Shared, frames: &FrameSource) {
 /// Asks for a dead-name notification on the helper's port `reply` (a
 /// send right the message carried), delivered to `notify`. A message from
 /// the same helper only adds a reference, which is dropped; a new helper
-/// port replaces the watched one.
-fn watch_helper(reply: mach_port_t, notify: mach_port_t, watched: &mut mach_port_t) {
+/// port replaces the watched one. False when the helper's port died
+/// before the message was read (`MACH_PORT_DEAD`, or a dead name).
+/// `MACH_PORT_TYPE(MACH_PORT_RIGHT_DEAD_NAME)`.
+const MACH_PORT_TYPE_DEAD_NAME: u32 = 1 << 20;
+
+unsafe extern "C" {
+    fn mach_port_type(task: mach_port_t, name: mach_port_t, kind: *mut u32) -> i32;
+}
+
+fn watch_helper(reply: mach_port_t, notify: mach_port_t, watched: &mut mach_port_t) -> bool {
+    if reply == MACH_PORT_DEAD {
+        return false;
+    }
     if reply == MACH_PORT_NULL {
-        return;
+        return true;
     }
     let task = mach_task_self();
     if reply == *watched {
         // SAFETY: the extra reference this message added.
         unsafe { mach2::mach_port::mach_port_deallocate(task, reply) };
-        return;
+        return true;
     }
     if *watched != MACH_PORT_NULL {
         // SAFETY: the reference we held on the old helper's port.
         unsafe { mach2::mach_port::mach_port_deallocate(task, *watched) };
         *watched = MACH_PORT_NULL;
+    }
+    // The helper died between sending and our receive (a killed helper's
+    // last message): the right is a dead name already, on which XNU
+    // refuses a notification with KERN_INVALID_ARGUMENT (0x4), the log P3
+    // saw around helper restarts. That is the death itself.
+    let mut kind: u32 = 0;
+    // SAFETY: a name in our own space and an out pointer to a local.
+    let typed = unsafe { mach_port_type(task, reply, &mut kind) };
+    if typed == KERN_SUCCESS && kind & MACH_PORT_TYPE_DEAD_NAME != 0 {
+        // SAFETY: the dead name's reference the message carried.
+        unsafe { mach2::mach_port::mach_port_deallocate(task, reply) };
+        return false;
     }
     let mut previous: mach_port_t = MACH_PORT_NULL;
     // SAFETY: a send right we hold; the notification goes to our own
@@ -341,11 +373,13 @@ fn watch_helper(reply: mach_port_t, notify: mach_port_t, watched: &mut mach_port
     };
     if kr == KERN_SUCCESS {
         *watched = reply;
+        true
     } else {
         eprintln!(
             "socode-emulator: the dead-name request for the simulator helper failed with {kr:#x}"
         );
         // SAFETY: our right from the message.
         unsafe { mach2::mach_port::mach_port_deallocate(task, reply) };
+        true
     }
 }
