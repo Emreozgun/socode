@@ -25,6 +25,7 @@ pub mod ax;
 pub mod command;
 pub mod hub;
 pub mod ios;
+pub mod ios_device;
 pub mod keyboard;
 pub mod mach;
 pub mod video;
