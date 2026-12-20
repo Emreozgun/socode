@@ -28,6 +28,7 @@ pub(crate) mod devin;
 mod discovery;
 mod follow_up;
 mod kind;
+mod launch_hook;
 mod lifecycle;
 mod limits;
 mod live_options;
@@ -52,12 +53,14 @@ pub fn configure_idle_timeout(minutes: u64) {
 /// [`crate::process::owned_by`] with the request the turn will send, prompt
 /// aside. Only Claude Code, and only while idle agents are kept; it does
 /// nothing when that process is already waiting or starting. Blocks only for
-/// the spawn.
+/// the spawn. Skipped while a plugin watches `agent.launch.before`: the
+/// turn's own launch runs the hook.
 pub fn prewarm(request: Request) {
     if request.kind != Kind::Claude
         || request.settings.text_only
         || request.settings.remote_turn != crate::agent::RemoteTurn::None
         || request.settings.remote_control.is_some()
+        || crate::plugin_hooks::subscribed(socode_plugins::hooks::LAUNCH_BEFORE)
     {
         return;
     }
@@ -440,6 +443,10 @@ struct Protocol {
     /// The process's Remote Control session; it outlives the turn.
     remote: Option<RemoteSession>,
     remote_pending: Option<&'static str>,
+    /// What plugins' `agent.launch.before` added to the agent's
+    /// instructions when the process started (Codex and ACP agents, which
+    /// take them per thread or prompt; Claude has them in its command).
+    plugin_instructions: Option<String>,
 }
 impl Protocol {
     fn new(request: Request) -> Self {
@@ -483,6 +490,7 @@ impl Protocol {
             async_answers: HashMap::new(),
             remote: None,
             remote_pending: None,
+            plugin_instructions: None,
         }
     }
     fn text(&mut self, key: &str, text: &str, snapshot: bool, events: &mut Vec<Event>) {
@@ -709,13 +717,10 @@ impl Protocol {
                             )
                             .into();
                         }
-                        if let Some(extra) = self
-                            .request
-                            .settings
-                            .extra_instructions
-                            .as_deref()
-                            .filter(|text| !text.trim().is_empty())
-                        {
+                        if let Some(extra) = launch_hook::join(
+                            self.request.settings.extra_instructions.as_deref(),
+                            self.plugin_instructions.as_deref(),
+                        ) {
                             params["developerInstructions"] = format!(
                                 "{}\n\n{extra}",
                                 params["developerInstructions"].as_str().unwrap_or_default()
@@ -1235,7 +1240,7 @@ impl Protocol {
         &mut self,
         wire: Value,
         kind: &str,
-        request: Value,
+        mut request: Value,
         detail: String,
         stdin: &mut impl Write,
         events: &mut Vec<Event>,
@@ -1271,9 +1276,41 @@ impl Protocol {
                 .and_then(|p| serde_json::to_string_pretty(p).ok())
                 .unwrap_or_else(|| "The agent is requesting permission to continue.".into());
         }
+        let held_back =
+            self.request.settings.plan || self.request.settings.access == AccessMode::ReadOnly;
+        let blocked = if held_back {
+            None
+        } else if kind == "claude" {
+            let tool = request["tool_name"].as_str().unwrap_or("tool").to_owned();
+            match self.tool_hook(&tool, &request["input"]) {
+                Err(denied) => Some(denied),
+                // Claude's answer carries the changed input.
+                Ok(Some(input)) if input.is_object() => {
+                    request["input"] = input;
+                    None
+                }
+                Ok(_) => None,
+            }
+        } else {
+            // Other providers cannot take a changed input: they run the
+            // original one.
+            self.tool_hook(kind, &request).err()
+        };
         self.approvals
             .insert(id.clone(), (wire, kind.into(), request));
-        if self.request.settings.plan || self.request.settings.access == AccessMode::ReadOnly {
+        if let Some((by, reason)) = blocked {
+            events.push(Event::Status(format!(
+                "The plugin {by} blocked this tool call: {reason}"
+            )));
+            return self.respond(
+                Control {
+                    id,
+                    decision: Decision::Deny,
+                },
+                stdin,
+            );
+        }
+        if held_back {
             return self.respond(
                 Control {
                     id,
@@ -1310,6 +1347,35 @@ impl Protocol {
             can_remember: self.request.kind != Kind::Codex && !file_change,
         }));
         Ok(())
+    }
+    /// Runs plugins' `agent.tool.before` on a tool call that asks for
+    /// approval (this is the provider's reader thread, so the chain may
+    /// block it for its deadlines). `Err((plugin, reason))` when a plugin
+    /// denied it, `Ok(Some(input))` when plugins changed its input. Claude
+    /// runs the hook as its own `PreToolUse` command for every call
+    /// instead, unless its hooks are turned off.
+    pub(crate) fn tool_hook(
+        &self,
+        tool: &str,
+        input: &Value,
+    ) -> Result<Option<Value>, (String, String)> {
+        use socode_plugins::hooks::{Decision as Hook, TOOL_BEFORE};
+        if !crate::plugin_hooks::subscribed(TOOL_BEFORE)
+            || (self.request.kind == Kind::Claude && !self.request.settings.disable_claude_hooks)
+        {
+            return Ok(None);
+        }
+        let payload = json!({
+            "session": self.request.provider_id.clone().unwrap_or_default(),
+            "provider": self.request.kind.id(),
+            "cwd": self.request.cwd,
+            "tool": tool,
+            "input": input,
+        });
+        match crate::plugin_hooks::run(TOOL_BEFORE, payload) {
+            Hook::Deny { by, reason } => Err((by, reason)),
+            Hook::Continue { payload, changed } => Ok(changed.then(|| payload["input"].clone())),
+        }
     }
     fn respond(&mut self, control: Control, stdin: &mut impl Write) -> Result<(), String> {
         if matches!(control.decision, Decision::KeepOpen) {
@@ -1531,7 +1597,27 @@ pub fn run_with_controls(
 
 /// A bounded, separate conversation for titles and other background text work.
 /// Never resume the user's conversation or inherit its app capabilities/tools.
-pub fn run_text(mut request: Request, cancel: Arc<AtomicBool>) -> Result<String, String> {
+pub fn run_text(request: Request, cancel: Arc<AtomicBool>) -> Result<String, String> {
+    text_run(request, cancel, 64 * 1024, false)
+}
+
+/// [`run_text`] for a caller that takes a long answer (a plugin's
+/// `agents.ask`): text past `max` bytes is left out at a character boundary
+/// and the answer ends saying how much, instead of failing.
+pub fn run_text_cut(
+    request: Request,
+    cancel: Arc<AtomicBool>,
+    max: usize,
+) -> Result<String, String> {
+    text_run(request, cancel, max, true)
+}
+
+fn text_run(
+    mut request: Request,
+    cancel: Arc<AtomicBool>,
+    max: usize,
+    cut: bool,
+) -> Result<String, String> {
     request.provider_id = None;
     request.settings = Settings {
         account: request.settings.account.clone(),
@@ -1541,11 +1627,22 @@ pub fn run_text(mut request: Request, cancel: Arc<AtomicBool>) -> Result<String,
         ..Default::default()
     };
     let mut output = String::new();
+    let mut left_out = 0usize;
     run(request, cancel, |events| {
         for event in events {
             match event {
-                Event::Text(text) if output.len() + text.len() <= 64 * 1024 => {
+                Event::Text(text) if left_out == 0 && output.len() + text.len() <= max => {
                     output.push_str(&text)
+                }
+                Event::Text(text) if cut => {
+                    // Once text was left out, the rest is too.
+                    let room = if left_out > 0 { 0 } else { max - output.len() };
+                    let mut end = room.min(text.len());
+                    while !text.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    output.push_str(&text[..end]);
+                    left_out += text.len() - end;
                 }
                 Event::Text(_) => return Err("Background text response exceeded its limit".into()),
                 Event::Tool(tool) if tool.is_compaction() => {}
@@ -1559,6 +1656,9 @@ pub fn run_text(mut request: Request, cancel: Arc<AtomicBool>) -> Result<String,
         }
         Ok(())
     })?;
+    if left_out > 0 {
+        output.push_str(&format!("\n[cut: {left_out} more bytes]"));
+    }
     Ok(output)
 }
 
@@ -1740,9 +1840,10 @@ fn launch_command(
                 for (name, server) in crate::plugins::claude_mcp_servers() {
                     servers.insert(name, server);
                 }
-                // SOCode's plugin authoring tools: the reading ones up front.
+                // SOCode's plugin authoring tools and plugins' agent tools:
+                // the reading ones up front, the others ask on each call.
                 if servers.contains_key(crate::plugin_mcp::SERVER_NAME) {
-                    allowed.push(crate::plugin_mcp::CLAUDE_ALLOWED_TOOLS);
+                    allowed.push(crate::plugin_mcp::claude_allowed_tools());
                 }
                 if let Some(dir) = plugins.claude_plugin_dir {
                     command.arg("--plugin-dir").arg(dir);
@@ -1775,6 +1876,11 @@ fn launch_command(
             let mut config = json!({});
             if settings.disable_claude_hooks || settings.text_only {
                 config["disableAllHooks"] = true.into();
+            } else if let Some(hooks) = crate::plugins::agent_contributions().claude_hooks {
+                // Plugins' `agent.tool.before` runs as a PreToolUse command
+                // hook; with Claude's hooks turned off, it runs on approval
+                // requests instead (`approval`).
+                config["hooks"] = hooks;
             }
             if settings.fast {
                 config["fastMode"] = true.into();
@@ -1900,12 +2006,37 @@ fn run_operation(
             // any cancelled process still draining for this provider binding.
             parked::discard_session(&request);
         }
-        (
-            parked::Wire::spawn(&mut command, &request)?,
-            Protocol::new(request),
-            false,
-        )
+        let launch = if launch_hook::wanted(&request, probe || command_probe) {
+            let launch = launch_hook::run(&request)?;
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Stopped".into());
+            }
+            if request.kind == Kind::Claude && launch.instructions.is_some() {
+                // Claude takes instructions on its command line, with the
+                // session's own (`--append-system-prompt`).
+                let mut with = request.clone();
+                with.settings.extra_instructions = launch_hook::join(
+                    request.settings.extra_instructions.as_deref(),
+                    launch.instructions.as_deref(),
+                );
+                command =
+                    launch_command(&with, claude_new_session.as_deref(), probe, command_probe)?;
+            }
+            launch_hook::apply_env(&mut command, &launch.env);
+            Some(launch)
+        } else {
+            None
+        };
+        let mut wire = parked::Wire::spawn(&mut command, &request)?;
+        if let Some(launch) = launch {
+            wire.launch_hooked = true;
+            if request.kind != Kind::Claude {
+                wire.plugin_instructions = launch.instructions;
+            }
+        }
+        (wire, Protocol::new(request), false)
     };
+    protocol.plugin_instructions = wire.plugin_instructions.clone();
     let rx = &wire.rx;
     let tail = &wire.tail;
     let mut stdin = &mut wire.stdin;

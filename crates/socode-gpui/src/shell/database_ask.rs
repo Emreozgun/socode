@@ -115,9 +115,10 @@ impl Shell {
         if !focus.contains_focused(window, cx) {
             window.focus(&focus, cx);
         }
-        let who = match self.database_ask_session(ask.session) {
-            Some(title) => format!("An agent in “{title}”"),
-            None => "An agent".to_owned(),
+        let who = match (&ask.asker, self.database_ask_session(ask.session)) {
+            (Some(plugin), _) => format!("The plugin “{plugin}”"),
+            (None, Some(title)) => format!("An agent in “{title}”"),
+            (None, None) => "An agent".to_owned(),
         };
         let write = ask.kind == AskKind::Write;
         let title = if write {

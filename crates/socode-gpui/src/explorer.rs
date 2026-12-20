@@ -1506,6 +1506,14 @@ impl Explorer {
                     .into(),
             ]);
         }
+        items.extend(crate::plugin_buttons::menu_items(
+            &crate::plugin_buttons::buttons(
+                crate::plugin_buttons::Place::FilesContext,
+                Some(&target.path),
+                target.is_dir,
+                cx,
+            ),
+        ));
         if let Some(extra) = &self.extra_items {
             let more = extra(&target.path, target.is_dir, cx);
             if !more.is_empty() {
@@ -1566,6 +1574,17 @@ impl Explorer {
                 path: target.path,
                 source: id["send-db:".len()..].to_owned(),
             }),
+            id if crate::plugin_buttons::is_pick(id) => {
+                let mut args = serde_json::json!({
+                    "place": crate::plugin_buttons::Place::FilesContext.as_str(),
+                    "path": target.path,
+                    "isDir": target.is_dir,
+                });
+                if !self.cwd.is_empty() {
+                    args["project"] = serde_json::Value::from(self.cwd.clone());
+                }
+                crate::plugin_buttons::run_pick(id, args, cx);
+            }
             id if id.starts_with("extra:") => cx.emit(ExtraAction {
                 id: id.to_owned(),
                 path: target.path,

@@ -52,6 +52,11 @@ pub(super) struct Wire {
     writer: Option<thread::JoinHandle<()>>,
     /// [`TOOLS_GENERATION`] when the process started.
     tools_generation: u64,
+    /// Whether plugins' `agent.launch.before` ran for this process.
+    pub launch_hooked: bool,
+    /// What that hook added to the instructions, for agents that take them
+    /// per thread or prompt (`Protocol::plugin_instructions`).
+    pub plugin_instructions: Option<String>,
     // Held until the child is gone, which may be after `Wire` is dropped.
     _registration: Option<process::Registration>,
     _account: Option<crate::accounts::Tracked>,
@@ -150,6 +155,8 @@ impl Wire {
             stderr_reader: Some(stderr_reader),
             writer: Some(writer),
             tools_generation: TOOLS_GENERATION.load(Ordering::SeqCst),
+            launch_hooked: false,
+            plugin_instructions: None,
             _registration: Some(registration),
             _account: Some(account),
         })
@@ -458,6 +465,14 @@ pub(super) fn take(request: &Request) -> Option<Parked> {
     drop(pool);
     if (!parked.remote() && expired(parked.at))
         || parked.wire.child.try_wait().ok().flatten().is_some()
+    {
+        return None;
+    }
+    // Started before a plugin watched launches: the turn starts a fresh
+    // process that goes through the hook.
+    if !parked.remote()
+        && !parked.wire.launch_hooked
+        && crate::plugin_hooks::subscribed(socode_plugins::hooks::LAUNCH_BEFORE)
     {
         return None;
     }

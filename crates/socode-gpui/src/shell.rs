@@ -71,6 +71,8 @@ mod picker_preferences;
 mod pinned_tabs;
 mod plugin_agents;
 mod plugin_terminals;
+mod plugin_usage;
+mod plugin_worktrees;
 mod pr_conflicts;
 mod project_rail;
 mod project_rail_subagents;
