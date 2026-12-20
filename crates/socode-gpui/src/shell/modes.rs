@@ -2301,6 +2301,7 @@ impl Shell {
                 self.select_project(arg.to_string(), window, cx);
             }
             // The first emulator pane opens its device picker.
+            #[cfg(feature = "selftest")]
             "emulator-picker" => {
                 let pane = *self
                     .workspace
