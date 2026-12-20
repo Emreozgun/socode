@@ -316,7 +316,8 @@ Defined in the T1 findings below; listed here so the IDs stay unique.
 - L8. (iOS) A ring of helper-owned surfaces instead of drawing the
   simulator's own surface in place, only if a person sees tearing (open
   question 3, P6 findings).
-- L9. Pausing a device's stream while no tab draws it (B9 parks only the
+- L9 (built in round 2 by R1, see "R1 findings"). Pausing a device's
+  stream while no tab draws it (B9 parks only the
   repaints). Android could skip decoding, but an agent's screenshot then
   waits for the next key frame; iOS draws in place and costs almost nothing
   while still (P6 findings).
@@ -1693,7 +1694,9 @@ Other Xcode 26 → 27 differences: Device Hub
 (`<Xcode>.app/Contents/Applications/DeviceHub.app`, bundle id
 `com.apple.dt.Devices`); an extra 7680×4320 "presentation" framebuffer while
 Device Hub resizes; the iOS 27 guest ignores Indigo keyboard messages while
-Device Hub routes keys; the Indigo home press is dropped since Xcode 26.
+Device Hub routes keys. (The Indigo home press looked dropped since Xcode 26;
+round 2 found it works whenever Device Hub does not hold the simulator, see
+"R1 findings".)
 
 #### Device lookup
 
@@ -1838,7 +1841,7 @@ client = [[cls alloc] initWithDevice:(SimDevice*) error:(NSError**)]
 
   | Name | How |
   |---|---|
-  | home | `xcrun simctl launch <udid> com.apple.springboard` (the Indigo home press is dropped since Xcode 26) |
+  | home | round 2: `ForButton(0x0, …)` on devices whose chrome has a home button, the swipe home on Face ID devices; `simctl launch <udid> com.apple.springboard` only without a HID client (it does not close the app switcher; "R1 findings") |
   | app_switcher | `ForButton(0x0, down/up)` twice, 150 ms apart (may also be dropped; verify) |
   | lock | `ForButton(0x1, …)` down, up |
   | side_button | `ForButton(0xbb8, …)` down, up |
@@ -1982,6 +1985,39 @@ falls back to Indigo. HID usage → macOS key code table
 
 Decision: port it, but only after the touch path works (phase order); until
 then typing under Device Hub answers `emulator_input_blocked`.
+
+Round 2 (R1), checked on simulators SOCode's agent booted, without
+launching or quitting Device Hub:
+
+- While Device Hub runs, it takes over every simulator that boots: the
+  guest's `com.apple.coredevice.dtuhidd.active` read 1 within about 10 s
+  of `simctl boot` (an iPhone 17e and an iPhone SE, both created for the
+  test). Under that real takeover Indigo buttons (home, app switcher), the
+  home gesture and typing did not reach the device. A simulator booted
+  while the user keeps Device Hub open therefore starts blocked; the tab's
+  first check on attach can come before the flag is set, and the check on
+  the next interaction (at most every 5 s) shows the notice.
+- Simulation: `IosBackend::set_device_hub_flag(device, true)` sets the
+  flag through the helper (`darwinNotificationSetState`); with only the
+  flag set real input may still reach the device, so what is checked is
+  SOCode's detection, answers and repair. Ignored device test
+  `ios::device_tests::simulated_device_hub_takeover_is_blocked_and_repaired`
+  and the real-device self-test's steps "a Device Hub takeover (the guest's
+  flag) shows the tab's notice", "agents' input tools answer
+  emulator_input_blocked" (`emulator_tap`, `emulator_button` through the
+  bridge), "the confirmed Repair Input clears the takeover and the notice"
+  and "after the repair a click reaches the device again" (pictures
+  `real-09-device-hub`, `real-10-repair-confirm`, `real-11-repaired`).
+- Repair now also runs `launchctl kickstart -k
+  system/com.apple.CoreSimulator.bridge`: CoreSimulatorBridge caches
+  backboardd's accessibility server port, and after backboardd's restart the
+  AX tree stayed empty, even for a new helper ("AX Lookup problem -
+  errorCode:1102 Unknown service name" in the guest's log).
+- After the repair the tab stayed "Disconnected" and dropped clicks: a
+  dead-name notice for the fresh helper's port arrived while that helper
+  kept running and ticking (cause not found). The replaced helper's
+  receiver is retired before it stops, and a frame tick from the live
+  helper clears a stale disconnected mark.
 
 #### F2. Simulator.app
 
@@ -3384,6 +3420,76 @@ Test suite (P5 reported 9 failures; this run 8, then 7 with a race fixed):
   full suite's load: launchd drops a dead rendezvous name asynchronously;
   the test now waits up to 2 s (P1's test, fixed).
 
+#### R1 findings: fixes, form factor, Home, L9, Device Hub
+
+Checked on two simulators R1 created and booted ("SOCode R1 Phone", an
+iPhone 17e, and "SOCode R1 SE", an iPhone SE 3rd generation, both iOS
+27.0) with the ignored device tests named below, and with the tab's
+self-test (`SOCODE_EMULATOR_SELFTEST_DEVICE=<udid>`, 25 of 25 steps;
+fake devices 27 of 27). Both simulators were shut down and deleted
+afterwards.
+
+- Helper restart after a switch (iPhone to Android): the hub stops the old
+  session, then the tab releases its stream and sends a last `ReleaseAll`
+  through the old input sink. The input worker held the session strongly,
+  so it ran the event, found the helper gone and restarted it once
+  (`device_not_booted` after the shutdown). Now a stopped session never
+  restarts its helper and the worker holds the session weakly and drops
+  late events. `a_stopped_session_never_restarts_its_helper` fails on the
+  old code (the restart is logged) and passes now.
+- Form factor (contract, additive): `Device.form_factor: FormFactor`
+  (`phone | tablet | unknown`, serde default `unknown`). iOS reads the
+  device type's `productFamily` from `simctl list -j` (`iPhone`/`iPod`
+  phone, `iPad` tablet, others unknown), falling back to the device type
+  identifier when the list has no device types (`list -j devices`). The
+  picker's groups and the tab's frame use it and fall back to the name
+  rules (B2) when it is unknown; the hub keeps it per attached device
+  (`EmulatorHub::form_factor`). The fake iOS devices set it from the name.
+- Home and the app switcher: the Indigo home press (`ForButton(0x0)`)
+  is not dropped on Xcode 27.2; it only looked so while Device Hub held the
+  simulator (see F1). From an app, the Indigo press, the consumer Menu
+  usage (page 0x0C, usage 0x40) and the swipe home all go home. In an open
+  app switcher, the swipe home goes to the home screen, the Indigo press
+  and the consumer Menu go back to the app (as a home button does), and
+  SpringBoard's relaunch leaves the switcher open. Decision: `home` is the
+  Indigo press on devices whose chrome lists a home button
+  (`phone`/`tablet` chromes) and the swipe home on Face ID devices; the
+  relaunch stays only for a helper without HID. On the SE, the double press
+  (`app_switcher`) opened the switcher only some of the time.
+  `home_closes_the_app_switcher` passes on both.
+- L9: `EmulatorBackend::pause_stream(device, paused)` (additive, default
+  no-op, must not block). The hub counts what draws each device
+  (`EmulatorHub::stream_viewed(worktree, Option<&DeviceId>)`, from the
+  tab) and what holds it (`EmulatorHub::hold_stream(device) ->
+  StreamHold`, for screenshots) and pauses a device when the last one goes
+  (`hub/pause.rs`, unit-tested); a new session starts unpaused, a device
+  nobody drew is not paused until a hold ends. The tab reports Some when it
+  follows frames and None when it parks (B9), switches or goes. iOS: the
+  helper's `pause_frames` command stops frame-ready messages but keeps
+  sending surfaces and `config`; the app's surface is the simulator's own,
+  drawn in place, so `emulator_screenshot` reads the live picture while
+  paused; a resume sends one tick at once (about 0.2 ms after the call).
+  `a_paused_stream_keeps_its_surface_live` checks no ticks while paused,
+  a changed picture in the paused surface, and the tick on resume. B9 never
+  parked a view under a stream that ticks faster than 500 ms (Android, the
+  fake device): it moved its reference time on every tick; fixed, and the
+  fake self-test checks that a closed tab pauses the stream and reopening
+  resumes it.
+- Device Hub: see F1 ("Round 2 (R1)").
+- Seen, not fixed: in the self-test picture with the Device Hub notice the
+  long notice pushes the device frame past the pane's bottom edge (the
+  frame is laid out from the body's size of the previous frame).
+
+For R5: the bridge's `emulator_screenshot` should hold the stream while it
+reads (`let _hold = hub.hold_stream(&target.device);`, then wait for a
+frame newer than the generation it saw when the stream was paused:
+`hub.stream_paused(&device)` before the hold). iOS needs neither (its
+paused surface is live), Android will once it pauses. `DeviceRow` in
+`tools.rs` could show `form_factor`. Android's `pause_stream` (R2's
+files): stop decoding (or put the scrcpy session on standby) while paused,
+and on resume ask for a key frame (scrcpy's `RESET_VIDEO` control message)
+so the first picture comes at once.
+
 #### R2 findings: Android audio, displays, form factor
 
 Code: `src/audio.rs` and `src/audio/` (`jitter`, `coreaudio`),
@@ -3995,3 +4101,15 @@ Questions 24 to 26 are answered in "P5 findings" (UI section).
   simulator SOCode's agent booted and removed afterwards; L5 built and
   unit-tested but not run on an iPhone Duo (needs an iOS 27.1 runtime).
   Details in "R3 findings: in-simulator programs".
+- 2026-12-20: R1 done (fixes, form factor, Home, L9, Device Hub
+  simulation). Contract additions (additive): `Device.form_factor`
+  (`FormFactor`, serde default `unknown`; iOS from `productFamily`) and
+  `EmulatorBackend::pause_stream` (default no-op). Hub: `stream_viewed`,
+  `hold_stream`/`StreamHold`, `stream_paused`, `form_factor`. iOS:
+  `set_device_hub_flag`, the helper's `pause_frames`, `home` by device
+  (Indigo press or swipe home), the repair restarts CoreSimulatorBridge,
+  a stopped session never restarts its helper, a stale disconnected mark
+  clears on the next tick. Tab: form factor in the picker and the frame,
+  the stream pauses when the tab parks, B9 parks under a steady stream.
+  Details and what R5 wires in "R1 findings"; F1 updated with the real
+  takeover seen at boot while Device Hub runs.
