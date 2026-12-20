@@ -39,6 +39,9 @@ pub(crate) struct FeatureTourView {
     images: HashMap<String, PathBuf>,
     step: usize,
     opened: Instant,
+    /// A moment the stage stays at, for pictures of the tour (the
+    /// development hook's `tour-at`).
+    frozen: Option<f32>,
     focus: FocusHandle,
 }
 
@@ -67,6 +70,7 @@ impl FeatureTourView {
             images,
             step: 0,
             opened: Instant::now(),
+            frozen: None,
             focus: cx.focus_handle(),
         }
     }
@@ -79,7 +83,14 @@ impl FeatureTourView {
     fn go(&mut self, step: usize, cx: &mut Context<Self>) {
         self.step = step.min(self.steps.len() - 1);
         self.opened = Instant::now();
+        self.frozen = None;
         cx.notify();
+    }
+
+    /// Shows `step` stopped at `time` seconds, for pictures of the tour.
+    pub(crate) fn hold(&mut self, step: usize, time: f32, cx: &mut Context<Self>) {
+        self.go(step, cx);
+        self.frozen = Some(time);
     }
 
     pub(crate) fn next(&mut self, cx: &mut Context<Self>) {
@@ -112,6 +123,9 @@ impl FeatureTourView {
 
     fn moment(&self, reduce_motion: bool) -> f32 {
         let duration = self.steps[self.step].duration_ms as f32 / 1000.;
+        if let Some(time) = self.frozen {
+            return time.min(duration);
+        }
         step_time(self.opened.elapsed().as_secs_f32(), duration, reduce_motion)
     }
 

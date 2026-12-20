@@ -1956,6 +1956,78 @@ impl Shell {
     }
 }
 
+/// Input the dev hook sends to the window itself, outside the shell's
+/// update (a keystroke may update the shell): `None` for other verbs.
+fn dev_window_input(
+    verb: &str,
+    arg: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Result<(), String>> {
+    let run = |window: &mut Window, cx: &mut App| -> Result<(), String> {
+        match verb {
+            // Keystrokes separated by spaces, as in a keymap: `keys cmd-p`.
+            "keys" => {
+                for key in arg.split_whitespace() {
+                    let keystroke = gpui::Keystroke::parse(key).map_err(|e| e.to_string())?;
+                    window.dispatch_keystroke(keystroke, cx);
+                }
+            }
+            // Text typed into what has focus, a character at a time.
+            "type" => {
+                for ch in arg.chars() {
+                    let key = if ch == ' ' {
+                        "space".to_string()
+                    } else {
+                        ch.to_string()
+                    };
+                    let mut keystroke = gpui::Keystroke::parse(&key).map_err(|e| e.to_string())?;
+                    keystroke.key_char = Some(ch.to_string());
+                    window.dispatch_keystroke(keystroke, cx);
+                }
+            }
+            // A left click at window coordinates: `click <x> <y>`.
+            "click" => {
+                let (x, y) = arg.split_once(' ').ok_or("click <x> <y>")?;
+                let x: f32 = x.trim().parse().map_err(|_| "not a number")?;
+                let y: f32 = y.trim().parse().map_err(|_| "not a number")?;
+                let position = gpui::point(px(x), px(y));
+                let modifiers = gpui::Modifiers::default();
+                window.dispatch_event(
+                    gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                        position,
+                        modifiers,
+                        pressed_button: None,
+                    }),
+                    cx,
+                );
+                window.dispatch_event(
+                    gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                        position,
+                        modifiers,
+                        button: MouseButton::Left,
+                        click_count: 1,
+                        first_mouse: false,
+                    }),
+                    cx,
+                );
+                window.dispatch_event(
+                    gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                        position,
+                        modifiers,
+                        button: MouseButton::Left,
+                        click_count: 1,
+                    }),
+                    cx,
+                );
+            }
+            _ => {}
+        }
+        Ok(())
+    };
+    matches!(verb, "keys" | "type" | "click").then(|| run(window, cx))
+}
+
 /// `[title](url)`, with the brackets in the title escaped.
 pub(super) fn markdown_link(title: &str, url: &str) -> String {
     let title = if title.is_empty() { url } else { title };
@@ -1972,9 +2044,13 @@ impl Shell {
     /// `mode dev|browser`, `tab <url>`, `favorite`, `tint <name>`,
     /// `hold <position>` (holds the rail mid-swipe, as fingers would),
     /// `release`, `compact on|off`, `onboarded` (closes a fresh data
-    /// folder's onboarding), `tour` and `tour-next` (Help > Feature Tour and
-    /// its Next button) and `shot <png>`, a picture of the window
-    /// drawn off screen (Chromium's pages are not in it).
+    /// folder's onboarding), `tour`, `tour-next` (Help > Feature Tour and
+    /// its Next button) and `tour-at <step> <seconds>` (a step held at a
+    /// moment), `shot <png>`, a picture of the window drawn off
+    /// screen (Chromium's pages are not in it), and for setting up such
+    /// pictures `project <folder>`, `keys <keystrokes>`, `type <text>`,
+    /// `click <x> <y>`, `size <width> <height>`, `emulator-picker` and
+    /// `emulator-pick <device id>`.
     pub(super) fn start_modes_dev_hook(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Some(file) = std::env::var_os("SOCODE_MODES_DEV").filter(|f| !f.is_empty()) else {
             return;
@@ -2009,6 +2085,15 @@ impl Shell {
                         let result: Result<(), String> =
                             Err("build with --features selftest for pictures".into());
                         append(&log, &format!("shot {arg}: {result:?}"));
+                        continue;
+                    }
+                    if let Ok(Some(done)) =
+                        cx.update(|window, cx| dev_window_input(verb, &arg, window, cx))
+                    {
+                        append(&log, &format!("{line}: {done:?}"));
+                        cx.background_executor()
+                            .timer(Duration::from_millis(250))
+                            .await;
                         continue;
                     }
                     let done = this.update_in(cx, |this, window, cx| {
@@ -2054,6 +2139,14 @@ impl Shell {
                 }
             }
             "tour" => self.open_feature_tour(window, cx),
+            // The open tour stopped at a step and second: `tour-at 2 4.5`.
+            "tour-at" => {
+                let (step, time) = arg.split_once(' ').ok_or("tour-at <step> <seconds>")?;
+                let step: usize = step.trim().parse().map_err(|_| "not a step")?;
+                let time: f32 = time.trim().parse().map_err(|_| "not a number")?;
+                let tour = self.feature_tour.as_ref().ok_or("no tour is open")?;
+                tour.view.update(cx, |tour, cx| tour.hold(step, time, cx));
+            }
             "tour-next" => {
                 let tour = self.feature_tour.as_ref().ok_or("no tour is open")?;
                 tour.view.update(cx, |tour, cx| tour.next(cx));
@@ -2194,6 +2287,42 @@ impl Shell {
             "user-remove" => {
                 let index = arg.parse().map_err(|_| "not an index")?;
                 (self.browse_remove_user(index, window, cx)).map_err(user_error)?;
+            }
+            // The window's content size in points: `size <width> <height>`.
+            "size" => {
+                let (w, h) = arg.split_once(' ').ok_or("size <width> <height>")?;
+                let w: f32 = w.trim().parse().map_err(|_| "not a number")?;
+                let h: f32 = h.trim().parse().map_err(|_| "not a number")?;
+                window.resize(gpui::size(px(w), px(h)));
+            }
+            // Opens a folder as a project, as File > Open Project does.
+            "project" => {
+                self.workspace.add_project(arg);
+                self.select_project(arg.to_string(), window, cx);
+            }
+            // The first emulator pane opens its device picker.
+            "emulator-picker" => {
+                let pane = *self
+                    .workspace
+                    .emulator_panes
+                    .keys()
+                    .next()
+                    .ok_or("no emulator pane")?;
+                let view = self.emulator_view(pane, cx).ok_or("no emulator view")?;
+                view.update(cx, |view, cx| view.open_device_picker(window, cx));
+            }
+            // The first emulator pane connects to a device id.
+            #[cfg(feature = "selftest")]
+            "emulator-pick" => {
+                let pane = *self
+                    .workspace
+                    .emulator_panes
+                    .keys()
+                    .next()
+                    .ok_or("no emulator pane")?;
+                let view = self.emulator_view(pane, cx).ok_or("no emulator view")?;
+                let id = arg.to_string();
+                view.update(cx, |view, cx| view.pick_device(&id, cx));
             }
             _ => return Err(format!("unknown command {verb}")),
         }
