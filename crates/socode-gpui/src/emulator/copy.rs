@@ -255,6 +255,7 @@ mod tests {
             platform: Platform::Ios,
             state: SessionState::Live,
             orientation: Orientation::Portrait,
+            kind: DeviceKind::Simulator,
             screen: None,
             booted_by_socode: false,
             shared_with: 0,

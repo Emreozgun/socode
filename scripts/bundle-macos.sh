@@ -164,7 +164,7 @@ $native_icon_plist
 <key>NSHighResolutionCapable</key><true/>
 <key>NSBluetoothAlwaysUsageDescription</key><string>Websites in the browser can use Bluetooth, for example to sign in with a passkey on your phone.</string>
 <key>NSBluetoothPeripheralUsageDescription</key><string>Websites in the browser can use Bluetooth, for example to sign in with a passkey on your phone.</string>
-<key>NSCameraUsageDescription</key><string>Websites in the browser can ask to use your camera.</string>
+<key>NSCameraUsageDescription</key><string>Websites in the browser can ask to use your camera, and the Mobile Emulator shows the screen of an iPhone or iPad connected with a cable.</string>
 <key>NSMicrophoneUsageDescription</key><string>Websites in the browser can ask to use your microphone.</string>
 <key>NSLocationUsageDescription</key><string>Websites in the browser can ask for your location.</string>
 <key>NSLocationWhenInUseUsageDescription</key><string>Websites in the browser can ask for your location.</string>

@@ -26,8 +26,11 @@ pub(crate) struct EmulatorHubHandle(pub(crate) Arc<EmulatorHub>);
 
 impl Global for EmulatorHubHandle {}
 
-/// The backends of this build: the iOS Simulator (P3) and Android (P4) on
-/// macOS. `SOCODE_EMULATOR_FAKE=1` replaces them with fake devices.
+/// The backends of this build: the iOS Simulator (P3), physical iPhones and
+/// iPads (R4) and Android (P4) on macOS. `SOCODE_EMULATOR_FAKE=1` replaces
+/// them with fake devices. The hub routes a device to the backend that owns
+/// its id (a physical iPhone's hardware UDID), so the two iOS backends
+/// share the platform.
 fn backends() -> Vec<Arc<dyn EmulatorBackend>> {
     let mut backends: Vec<Arc<dyn EmulatorBackend>> = Vec::new();
     let fake = std::env::var(ENV_FAKE).unwrap_or_default();
@@ -49,6 +52,10 @@ fn backends() -> Vec<Arc<dyn EmulatorBackend>> {
         IOS.get_or_init(|| Arc::new(socode_emulator::ios::backend::IosBackend::default()))
             .clone(),
     );
+    #[cfg(target_os = "macos")]
+    backends.push(Arc::new(
+        socode_emulator::ios_device::IosDeviceBackend::default(),
+    ));
     #[cfg(target_os = "macos")]
     backends.push(android_backend());
     backends
@@ -225,7 +232,12 @@ pub(crate) fn start(cx: &mut App) {
     let quitting = hub;
     cx.on_app_quit(move |cx| {
         let hub = quitting.clone();
-        cx.background_executor().spawn(async move { hub.quit() })
+        cx.background_executor().spawn(async move {
+            hub.quit();
+            // L1: no camera feed outlives the app.
+            #[cfg(target_os = "macos")]
+            socode_emulator::ios::guest::camera::camera_stop_all();
+        })
     })
     .detach();
 }

@@ -10,6 +10,9 @@ use crate::theme::{self, content};
 use gpui::{AnyElement, App, Context, FontWeight, Window, div, prelude::*, px};
 use socode_emulator::contract::{Button, Platform};
 
+/// The recording state's red.
+const RED: u32 = 0xef4444;
+
 /// The toolbar row's height in points.
 pub(super) const HEIGHT: f32 = 36.;
 /// The device name's widest (Orca's 224 px picker).
@@ -74,17 +77,91 @@ impl EmulatorView {
             )
             .child(theme::icon("chevron-down-2", 12.))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_picker(window, cx)));
-        let rotate =
+        // L4: a physical iPhone takes no input, rotation or buttons.
+        let physical = self.physical_ios();
+        let rotate = (!physical).then(|| {
             theme::icon_button_enabled("emulator-rotate", "Rotate", "rotate-clockwise", live)
                 .when(live, |d| {
                     d.on_click(cx.listener(|this, _, _, cx| this.rotate(cx)))
-                });
-        let home = theme::icon_button_enabled("emulator-home", "Home", "home-01", interactive)
-            .when(interactive, |d| {
-                d.on_click(cx.listener(|this, _, _, cx| this.press(Button::Home, cx)))
+                })
+        });
+        let home = (!physical).then(|| {
+            theme::icon_button_enabled("emulator-home", "Home", "home-01", interactive)
+                .when(interactive, |d| {
+                    d.on_click(cx.listener(|this, _, _, cx| this.press(Button::Home, cx)))
+                })
+        });
+        let recording = self.extras.recording.clone();
+        // L2: record, or stop the recording that runs.
+        let record = (live && !physical).then(|| {
+            let (label, icon) = if recording.is_some() {
+                ("Stop Recording", "square")
+            } else {
+                ("Record Screen", "circle-dot")
+            };
+            theme::icon_button_enabled("emulator-record", label, icon, !self.extras.record_busy)
+                .when(recording.is_some(), |d| d.text_color(gpui::rgb(RED)))
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_recording(cx)))
+        });
+        let recording_label = recording.map(|state| {
+            div()
+                .id("emulator-recording")
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap_1()
+                .text_size(px(12.))
+                .text_color(gpui::rgb(RED))
+                .child(div().size(px(7.)).rounded_full().bg(gpui::rgb(RED)))
+                .child(super::extras::recording_label(state.elapsed))
+                .tooltip(theme::tip(state.path.to_string_lossy().into_owned()))
+        });
+        // L7: Android audio on the Mac and its mute.
+        let audio = self
+            .extras
+            .audio
+            .clone()
+            .filter(|_| live && self.platform() == Some(Platform::Android));
+        let audio_buttons = audio.map(|audio| {
+            let toggle = theme::icon_button(
+                "emulator-audio",
+                if audio.enabled {
+                    "Stop Device Audio"
+                } else {
+                    "Play Device Audio"
+                },
+                "emulator-audio",
+            )
+            .when(audio.enabled, |d| {
+                d.bg(content(0.1)).text_color(content(0.9))
+            })
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_audio(cx)));
+            let mute = audio.enabled.then(|| {
+                theme::icon_button(
+                    "emulator-mute",
+                    if audio.muted { "Unmute" } else { "Mute" },
+                    if audio.muted {
+                        "volume-off"
+                    } else {
+                        "volume-high"
+                    },
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_mute(cx)))
             });
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(toggle)
+                .children(mute)
+        });
         let power: AnyElement = if self.session.is_some() && !busy {
-            theme::icon_button("emulator-shut-down", "Shut down emulator", "power-service")
+            let label = if physical {
+                "Disconnect device"
+            } else {
+                "Shut down emulator"
+            };
+            theme::icon_button("emulator-shut-down", label, "power-service")
                 .on_click(cx.listener(|this, _, _, cx| this.shut_down(cx)))
                 .into_any_element()
         } else {
@@ -123,9 +200,12 @@ impl EmulatorView {
                     .text_color(content(if status == copy::CONNECTED { 0.55 } else { 0.4 }))
                     .child(status),
             )
+            .children(recording_label)
             .child(div().flex_1())
-            .child(rotate)
-            .child(home)
+            .children(audio_buttons)
+            .children(record)
+            .children(rotate)
+            .children(home)
             .child(power)
             .child(more)
             .into_any_element()
@@ -232,13 +312,38 @@ impl EmulatorView {
         if self.keys.is_capturing() {
             return Some(line(copy::CAPTURE_HINT.into(), false).into_any_element());
         }
+        // L7: why device audio does not play.
+        if let Some(reason) = self
+            .extras
+            .audio
+            .as_ref()
+            .filter(|a| a.enabled && a.status == "unavailable")
+            .and_then(|a| a.reason.clone())
+        {
+            return Some(line(format!("Device audio: {reason}"), false).into_any_element());
+        }
+        // L2: where the last recording went.
+        if let Some(path) = &self.last_recording {
+            return Some(
+                line(format!("Saved {}", path.display()), false)
+                    .child(
+                        theme::icon_button("emulator-dismiss-saved", "Dismiss", "x").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.last_recording = None;
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .into_any_element(),
+            );
+        }
         None
     }
 
-    fn open_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let interactive = self.interactive();
         let mut items: Vec<MenuItem> = Vec::new();
-        if let Some(platform) = self.platform() {
+        if let Some(platform) = self.platform().filter(|_| !self.physical_ios()) {
             for (button, label) in platform_buttons(platform) {
                 items.push(
                     MenuAction::new(format!("button:{}", button.as_str()), *label)
@@ -248,6 +353,7 @@ impl EmulatorView {
             }
             items.push(MenuItem::Separator);
         }
+        items.extend(self.extras_menu_items());
         items.push(
             MenuAction::new("devices", "Choose Device\u{2026}")
                 .icon("smart-phone")
@@ -283,6 +389,7 @@ impl EmulatorView {
             "devices" => self.toggle_picker(window, cx),
             "to-window" => cx.emit(EmulatorViewEvent::MoveToWindow),
             "to-pane" => cx.emit(EmulatorViewEvent::MoveToPane),
+            _ if self.extras_menu_choice(id, cx) => {}
             _ => {
                 if let Some(button) = id.strip_prefix("button:").and_then(Button::parse) {
                     self.press(button, cx);

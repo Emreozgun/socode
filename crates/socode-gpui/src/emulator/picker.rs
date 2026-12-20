@@ -124,9 +124,10 @@ pub(super) fn form_factor(device: &Device) -> FormFactor {
 
 pub(super) fn group_of(device: &Device) -> Group {
     match (device.platform, form_factor(device)) {
+        // R4: real iPhones and iPads, beside the simulators.
+        (_, _) if device.kind == DeviceKind::Physical => Group::Physical,
         (Platform::Ios, FormFactor::Phone) => Group::IPhone,
         (Platform::Ios, FormFactor::Tablet) => Group::IPad,
-        (Platform::Android, _) if device.kind == DeviceKind::Physical => Group::Physical,
         (Platform::Android, FormFactor::Phone) => Group::Phones,
         (Platform::Android, FormFactor::Tablet) => Group::Tablets,
     }
@@ -957,6 +958,11 @@ mod tests {
         let physical_tablet = android("s", "Galaxy Tab S9 Tablet", DeviceKind::Physical);
         assert_eq!(group_of(&physical_tablet.device), Group::Physical);
         assert_eq!(form_factor(&physical_tablet.device), FormFactor::Tablet);
+        // R4: a real iPhone is listed under iOS, as a physical device.
+        let iphone = with(ios("00008140-001A2B3C4D5E6F70", "Test iPhone"), |d| {
+            d.kind = DeviceKind::Physical
+        });
+        assert_eq!(group_of(&iphone.device), Group::Physical);
         assert_eq!(
             group_of(&android("e", "Pixel_9", DeviceKind::Emulator).device),
             Group::Phones

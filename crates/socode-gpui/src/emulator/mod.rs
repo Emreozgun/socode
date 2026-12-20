@@ -15,6 +15,7 @@
 
 pub(crate) mod availability;
 pub(crate) mod copy;
+mod extras;
 pub(crate) mod frame;
 pub(crate) mod gesture;
 pub(crate) mod keys;
@@ -95,6 +96,13 @@ pub(crate) enum EmulatorViewEvent {
     MoveToWindow,
     /// "Move Back to Pane" (B15).
     MoveToPane,
+    /// L3: open a terminal tab in `cwd` running `command` (the device's
+    /// log stream).
+    OpenTerminal {
+        cwd: PathBuf,
+        command: String,
+        title: String,
+    },
 }
 
 impl EventEmitter<EmulatorViewEvent> for EmulatorView {}
@@ -194,6 +202,12 @@ pub(crate) struct EmulatorView {
     repair_task: Option<Task<()>>,
     /// Wheel events sent to Android as wheel scrolls (the self-test reads it).
     android_wheel: u32,
+    /// Round 2: recording, audio, displays, settings, camera, poses.
+    extras: extras::Extras,
+    /// The last recording the tab stopped (the self-test reads it).
+    last_recording: Option<PathBuf>,
+    /// Log stream terminals asked for (the self-test reads it).
+    log_streams: u32,
     _hub_events: (socode_emulator::contract::Subscription, Task<()>),
     _blur: Option<Subscription>,
 }
@@ -281,6 +295,9 @@ impl EmulatorView {
             repair: Repair::Idle,
             repair_task: None,
             android_wheel: 0,
+            extras: extras::Extras::default(),
+            last_recording: None,
+            log_streams: 0,
             _hub_events: (subscription, pump),
             _blur: None,
         };
@@ -383,6 +400,14 @@ impl EmulatorView {
             "interactive": self.interactive(),
             "disconnected": self.stream.as_ref().map(|s| s.frames.is_disconnected()),
             "generation": self.stream.as_ref().map(|s| s.frames.generation()),
+            "extras": self.extras_probe(),
+            "body": self.body.get().map(|b| [
+                f32::from(b.origin.x),
+                f32::from(b.origin.y),
+                f32::from(b.size.width),
+                f32::from(b.size.height),
+            ]),
+            "notice": self.device_hub.is_some() || self.error.is_some(),
         })
     }
 
@@ -422,6 +447,19 @@ impl EmulatorView {
     #[cfg(feature = "selftest")]
     pub(crate) fn pick_device(&mut self, id: &str, cx: &mut Context<Self>) {
         self.attach(Some(id.to_string()), cx);
+    }
+
+    /// For the self-test: the overflow menu as the toolbar opens it.
+    #[cfg(feature = "selftest")]
+    pub(crate) fn open_overflow_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_menu(window, cx);
+    }
+
+    /// For the self-test: close the overflow menu.
+    #[cfg(feature = "selftest")]
+    pub(crate) fn close_overflow_menu(&mut self, cx: &mut Context<Self>) {
+        self.menu = None;
+        cx.notify();
     }
 
     /// For the self-test: the toolbar's Rotate.
@@ -493,6 +531,16 @@ impl EmulatorView {
         }
         self.session = session;
         self.bind_stream(cx);
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.state != SessionState::Starting)
+        {
+            self.load_extras(cx);
+            self.refresh_recording(cx);
+        } else if self.session.is_none() {
+            self.extras = extras::Extras::default();
+        }
         self.schedule_control_tick(cx);
         cx.emit(EmulatorViewEvent::Changed);
         cx.notify();
@@ -803,6 +851,7 @@ impl EmulatorView {
     /// stream error.
     fn interactive(&self) -> bool {
         self.live()
+            && !self.physical_ios()
             && self.stream_error.is_none()
             && self.stream.as_ref().is_some_and(|s| {
                 s.input.is_some() && !s.frames.is_disconnected() && s.frames.latest().is_some()
@@ -1363,9 +1412,35 @@ impl EmulatorView {
             .overflow_hidden()
             .bg(content(0.04))
             .child(probe);
-        if let Some((_, layout, geometry)) = self.layout() {
-            body = body.child(self.device_frame(&layout, geometry, window, cx));
-        }
+        // The device frame is laid out from the body's bounds of this very
+        // frame, in prepaint: a notice that appears above it (Device Hub's,
+        // two lines long) can no longer push the frame past the pane's
+        // bottom for a frame (R1's finding).
+        let _ = window;
+        let entity = cx.entity();
+        let frame = canvas(
+            move |bounds, window, cx| {
+                let mut element = entity.update(cx, |this, cx| {
+                    this.body.set(Some(bounds));
+                    let (_, layout, geometry) = this.layout()?;
+                    Some(this.device_frame(&layout, geometry, window, cx))
+                });
+                if let Some(element) = &mut element {
+                    element.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+                }
+                element
+            },
+            |_, element, window, cx| {
+                if let Some(mut element) = element {
+                    element.paint(window, cx);
+                }
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+        body = body.child(frame);
         body.into_any_element()
     }
 
@@ -1467,6 +1542,13 @@ impl EmulatorView {
                 .is_some_and(|s| s.state == SessionState::Starting)
         {
             Some(copy::CONNECTING.into())
+        } else if let Some(note) = self.extras.screen_note.clone().filter(|_| {
+            self.stream
+                .as_ref()
+                .is_none_or(|s| s.frames.latest().is_none())
+        }) {
+            // L4: a physical iPhone on the network has no screen.
+            Some(note.into())
         } else if disconnected && self.session.is_some() {
             Some(copy::DISCONNECTED.into())
         } else if self.session.is_none() {

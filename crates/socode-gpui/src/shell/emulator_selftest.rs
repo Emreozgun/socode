@@ -19,6 +19,8 @@
 //! separate window, on iOS a simulated Device Hub takeover (the guest's
 //! flag, then Repair Input), then Shut down. What reached the device is
 //! read back from its accessibility tree and the frames.
+mod r5;
+
 use super::*;
 use crate::emulator::EmulatorView;
 use gpui::{
@@ -231,6 +233,9 @@ impl Driver {
     }
 
     async fn run(&mut self, cx: &mut Cx) {
+        if std::env::var_os("SOCODE_EMULATOR_SELFTEST_R5").is_some() {
+            return self.run_r5(cx).await;
+        }
         if let Some(device) = std::env::var_os("SOCODE_EMULATOR_SELFTEST_DEVICE") {
             let device = device.to_string_lossy().into_owned();
             return self.run_real(cx, &device).await;

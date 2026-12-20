@@ -104,6 +104,19 @@ impl Shell {
                     this.invalidate_chrome(cx);
                     cx.notify();
                 }
+                EmulatorViewEvent::OpenTerminal {
+                    cwd,
+                    command,
+                    title,
+                } => {
+                    let (cwd, command, title) = (cwd.clone(), command.clone(), title.clone());
+                    cx.spawn(async move |this, cx| {
+                        let _ = this.update_in(cx, |this, window, cx| {
+                            this.open_emulator_terminal(pane, &cwd, command, title, window, cx);
+                        });
+                    })
+                    .detach();
+                }
                 EmulatorViewEvent::MoveToWindow | EmulatorViewEvent::MoveToPane => {
                     let to_window = *event == EmulatorViewEvent::MoveToWindow;
                     // With the window at hand, once this event is over.
@@ -128,6 +141,47 @@ impl Shell {
             },
         );
         Some(view)
+    }
+
+    /// L3: a terminal tab in the device's worktree running its log stream,
+    /// in the dock of the pane owner's project (it ends with the app, like
+    /// a plugin's terminal).
+    fn open_emulator_terminal(
+        &mut self,
+        pane: i64,
+        cwd: &Path,
+        command: String,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let owner = self.workspace.emulator_panes.get(&pane).map(|p| p.owner);
+        let owner_project = owner
+            .filter(|owner| self.session_summaries.contains_key(owner))
+            .map(|owner| self.session_metadata(owner, cx).summary.cwd.clone());
+        let key = |path: &str| socode_core::files::path_key(path);
+        let project = owner_project
+            .and_then(|cwd| {
+                self.workspace
+                    .projects
+                    .iter()
+                    .find(|p| key(p) == key(&cwd))
+                    .cloned()
+            })
+            .unwrap_or_else(|| self.workspace.project.clone());
+        let opened = self.plugin_open_terminal(
+            &project,
+            cwd.to_string_lossy().into_owned(),
+            Vec::new(),
+            Some(command),
+            Some(title),
+            true,
+            window,
+            cx,
+        );
+        if let Err(error) = opened {
+            log::warn!("emulator: the log stream terminal did not open: {error}");
+        }
     }
 
     /// The tab's label (B11): "Starting…", the device's name, or "Mobile

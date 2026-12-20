@@ -70,6 +70,26 @@ pub(crate) fn summary(availability: &Availability, enabled: bool) -> (&'static s
     ("Needs setup", first)
 }
 
+/// One row per platform: iOS has two backends (simulators, physical
+/// devices). Their devices add up; the platform needs setup only when both
+/// say so, and then shows the first one's problem.
+pub(crate) fn merge_platforms(checks: Vec<PlatformCheck>) -> Vec<PlatformCheck> {
+    let mut merged: Vec<PlatformCheck> = Vec::new();
+    for check in checks {
+        match merged.iter_mut().find(|m| m.platform == check.platform) {
+            None => merged.push(check),
+            Some(first) => {
+                if check.problem.is_none() {
+                    first.problem = None;
+                }
+                first.sdk_path = first.sdk_path.take().or(check.sdk_path);
+                first.devices.extend(check.devices);
+            }
+        }
+    }
+    merged
+}
+
 /// The last check, or nothing yet.
 pub(crate) fn current(cx: &App) -> Availability {
     cx.try_global::<Availability>().cloned().unwrap_or_default()
@@ -109,7 +129,7 @@ pub(crate) fn refresh(cx: &mut App) {
             .collect::<Vec<_>>()
     });
     cx.spawn(async move |cx| {
-        let platforms = work.await;
+        let platforms = merge_platforms(work.await);
         cx.update(|cx| {
             cx.set_global(Availability {
                 checking: false,
@@ -136,6 +156,26 @@ mod tests {
                 .map(|i| (format!("id{i}"), format!("Device {i}")))
                 .collect(),
         }
+    }
+
+    #[test]
+    fn two_ios_backends_make_one_row() {
+        let merged = merge_platforms(vec![
+            check(Platform::Ios, 2, None),
+            check(Platform::Ios, 1, Some("devicectl failed")),
+            check(Platform::Android, 0, Some("No SDK")),
+        ]);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].devices.len(), 3);
+        assert!(merged[0].problem.is_none());
+        let merged = merge_platforms(vec![
+            check(Platform::Ios, 0, Some("Install Xcode")),
+            check(Platform::Ios, 0, Some("devicectl failed")),
+        ]);
+        assert_eq!(
+            merged[0].problem.as_ref().map(|p| p.message.as_str()),
+            Some("Install Xcode")
+        );
     }
 
     #[test]
