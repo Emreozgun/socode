@@ -1949,8 +1949,8 @@ impl Terminal {
         self.startup.clone().unwrap_or_default()
     }
 
-    /// What the grid shows, for tests to read.
-    #[cfg(test)]
+    /// What the grid shows, for tests (and the emulator self-test) to read.
+    #[cfg(any(test, feature = "selftest"))]
     pub(crate) fn text(&self) -> String {
         use alacritty_terminal::index::Line;
         let term = self.term.lock();

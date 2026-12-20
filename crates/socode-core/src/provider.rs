@@ -1719,6 +1719,7 @@ fn launch_command(
             crate::sprint_bridge::configure_codex(&mut command, &request.settings.environment);
             crate::code::bridge::configure_codex(&mut command, &request.settings.environment);
             crate::browser::bridge::configure_codex(&mut command, &request.settings.environment);
+            crate::emulator_bridge::configure_codex(&mut command, &request.settings.environment);
             crate::plugins::configure_codex(&mut command);
             crate::mono::bridge::configure_codex(
                 &mut command,
@@ -1832,6 +1833,16 @@ fn launch_command(
                 if !tools.is_empty() {
                     allowed.push(tools);
                 }
+            }
+            // The mobile emulator. Everything is allowed up front but
+            // emulator_exec and emulator_repair_input, which Claude asks the
+            // user about every time.
+            if let Some(server) = (!settings.text_only)
+                .then(|| crate::emulator_bridge::mcp_server(&settings.environment))
+                .flatten()
+            {
+                servers.insert(crate::emulator_bridge::SERVER_NAME.into(), server);
+                allowed.push(crate::emulator_bridge::claude_allowed_tools());
             }
             // MCP servers and skills of active plugins. Their tools are not
             // allowed up front: Claude asks the user before each call.

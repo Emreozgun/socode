@@ -66,6 +66,11 @@ pub use update::{
 pub fn terminal_search_path() -> String {
     shell::gui_search_path()
 }
+/// The login shell's values of `keys` (PATH and the Android SDK variables
+/// are kept), for a Finder-launched app. Blocking on the first call.
+pub fn login_shell_vars(keys: &[&str]) -> std::collections::HashMap<String, String> {
+    shell::login_shell_vars_named(keys)
+}
 /// Resolve a CLI using the login-shell PATH available to Finder-launched apps.
 pub fn resolve_gui_binary(name: &str) -> Option<std::path::PathBuf> {
     shell::resolve_gui_binary(name)

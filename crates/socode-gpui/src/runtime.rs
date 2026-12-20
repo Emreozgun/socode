@@ -207,6 +207,18 @@ fn tool_environment(
             settings.environment.extend(environment);
         }
     }
+    // The mobile emulator, for a local session: the capability holds the
+    // folder it runs in, whose device its tools drive.
+    if cwd != "~"
+        && socode_core::emulator_bridge::enabled()
+        && let Ok(environment) = socode_core::emulator_bridge::environment(
+            session,
+            std::path::Path::new(cwd),
+            &executable,
+        )
+    {
+        settings.environment.extend(environment);
+    }
     // The app's browser, for a local session: the capability holds its
     // project, whose pages it sees with those it opens. With the
     // external CDP endpoint on, its address goes in the environment too,

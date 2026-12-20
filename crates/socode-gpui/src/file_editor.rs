@@ -440,7 +440,7 @@ impl FileEditor {
     /// (⌘⌥← and ⌘⌥→) return to the places the user has been.
     /// The find bar as a test sees it: open, the query, the number of
     /// matches, and whether the find field and the editor have the keyboard.
-    #[cfg(any(test, feature = "selftest"))]
+    #[cfg(test)]
     pub(crate) fn find_state(
         &self,
         window: &Window,

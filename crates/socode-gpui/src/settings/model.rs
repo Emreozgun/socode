@@ -14,6 +14,7 @@ pub(crate) enum Section {
     Terminal,
     Keybindings,
     Browser,
+    MobileEmulator,
     Chat,
     Providers,
     Performance,
@@ -35,6 +36,7 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
             Section::Terminal,
             Section::Keybindings,
             Section::Browser,
+            Section::MobileEmulator,
             Section::Plugins,
         ],
     ),
@@ -53,13 +55,14 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
 ];
 
 impl Section {
-    pub(crate) const ALL: [Section; 15] = [
+    pub(crate) const ALL: [Section; 16] = [
         Section::General,
         Section::Integrations,
         Section::Appearance,
         Section::Terminal,
         Section::Keybindings,
         Section::Browser,
+        Section::MobileEmulator,
         Section::Chat,
         Section::Providers,
         Section::Performance,
@@ -78,6 +81,7 @@ impl Section {
             Section::Terminal => "terminal",
             Section::Keybindings => "keybindings",
             Section::Browser => "browser",
+            Section::MobileEmulator => "mobileemulator",
             Section::Chat => "chat",
             Section::Providers => "providers",
             Section::Performance => "performance",
@@ -97,6 +101,7 @@ impl Section {
             Section::Terminal => "Terminal",
             Section::Keybindings => "Keybindings",
             Section::Browser => "Browser",
+            Section::MobileEmulator => "Mobile Emulator",
             Section::Chat => "Chat",
             Section::Providers => "Providers",
             Section::Performance => "Performance",
@@ -127,6 +132,9 @@ impl Section {
             }
             Section::Browser => {
                 "Links, power and memory, users, site permissions, importing, saved passwords, and Chrome Web Store extensions."
+            }
+            Section::MobileEmulator => {
+                "iOS Simulators and Android emulators in a tab beside the conversation, for you and for coding agents."
             }
             Section::Chat => {
                 "How transcripts read, what the composer does with a follow-up, how files save, and how diffs open."
@@ -161,6 +169,9 @@ impl Section {
             Section::Browser => {
                 "web chromium links cdp battery memory users profiles site permissions import password login sign in credentials vault keychain touch id autofill saved never extension add-on plugin chrome web store proton pass install update"
             }
+            Section::MobileEmulator => {
+                "mobile emulator ios simulator simulator emulator iphone ipad xcode default device udid availability simctl runtime agent android avd adb sdk"
+            }
             Section::Chat => {
                 "transcript composer prompt message diff review layout format save editor"
             }
@@ -191,6 +202,7 @@ impl Section {
             Section::Terminal => "terminal",
             Section::Keybindings => "keyboard",
             Section::Browser => "app-window",
+            Section::MobileEmulator => "smart-phone",
             Section::Chat => "message-square",
             Section::Providers => "bot",
             Section::Performance => "gauge",
@@ -652,6 +664,36 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "entrypoint sdk-cli label usage limit 5-hour window rate experimental",
     ),
     (
+        "mobile-emulator-enabled",
+        Section::MobileEmulator,
+        "Enable mobile emulator",
+        "ios simulator android emulator iphone ipad avd agent tools turn on off",
+    ),
+    (
+        "mobile-emulator-availability",
+        Section::MobileEmulator,
+        "Emulator availability",
+        "xcode simctl adb sdk setup devices detected refresh ready",
+    ),
+    (
+        "android-sdk",
+        Section::MobileEmulator,
+        "Android SDK",
+        "android studio sdk folder adb emulator avd locate path",
+    ),
+    (
+        "mobile-emulator-opening",
+        Section::MobileEmulator,
+        "When opening an emulator",
+        "last used ask every time specific default device udid simulator",
+    ),
+    (
+        "mobile-emulator-placement",
+        Section::MobileEmulator,
+        "Open emulator in",
+        "pane split right window separate placement",
+    ),
+    (
         "idle-agents",
         Section::Performance,
         "Keep idle agents ready",
@@ -787,6 +829,21 @@ pub(crate) fn search(query: &str, compositor: &str) -> Vec<SearchResult> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_mobile_emulator_page_is_found_by_its_platforms() {
+        for query in ["simulator", "android sdk", "avd", "mobile emulator"] {
+            assert!(
+                search(query, "")
+                    .iter()
+                    .any(|r| r.section == Section::MobileEmulator),
+                "{query}"
+            );
+        }
+        let saved = serde_json::to_string(&Section::MobileEmulator).unwrap();
+        assert_eq!(saved, "\"mobileemulator\"");
+        assert_eq!(Section::MobileEmulator.id(), "mobileemulator");
+    }
+
     #[test]
     fn wayland_decorations_are_searchable_only_on_wayland() {
         for query in ["Wayland", "window decorations", "compositor", "title bar"] {

@@ -44,6 +44,11 @@ mod database_ask;
 mod database_footer;
 mod database_send;
 mod empty_workspace;
+// The mobile emulator's hub and tool jobs (P2), and its panes (P5).
+pub(crate) mod emulator_agent;
+mod emulator_panes;
+#[cfg(feature = "selftest")]
+mod emulator_selftest;
 mod everywhere;
 mod file_panes;
 mod group_strip;
@@ -208,6 +213,7 @@ actions!(
         ToggleTerminal,
         NewTerminal,
         NewBrowser,
+        NewMobileEmulator,
         SplitTerminal,
         OpenSettings,
         GoToFile,
@@ -360,6 +366,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new(&format!("{modifier}-shift-j"), SplitTerminal, context),
         KeyBinding::new(&format!("{modifier}-`"), NewTerminal, context),
         KeyBinding::new(&format!("{modifier}-alt-n"), NewBrowser, context),
+        KeyBinding::new(&format!("{modifier}-alt-shift-e"), NewMobileEmulator, context),
         KeyBinding::new(&format!("{modifier}-shift-d"), SplitDown, context),
         KeyBinding::new(&format!("{modifier}-="), ZoomIn, context),
         KeyBinding::new(&format!("{modifier}-+"), ZoomIn, context),
@@ -380,6 +387,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("tab", FocusNext, context),
         KeyBinding::new("shift-tab", FocusPrevious, context),
     ]);
+    // The emulator screen's own keys (open question 24).
+    crate::emulator::bind_keys(cx);
     // Last: Browser mode's keys outrank these at the same depth.
     modes::bind(cx);
     browse_split::bind(cx);
@@ -992,6 +1001,11 @@ pub(crate) struct Shell {
     terminal_pane_views: HashMap<i64, Entity<Terminal>>,
     /// Pages of `workspace.browser_panes`, made when first shown.
     browser_pages: HashMap<i64, (Entity<crate::browser::BrowserPage>, Subscription)>,
+    /// Views of `workspace.emulator_panes`, made when first shown; a view
+    /// moves with its pane, into a window of its own too (B15).
+    emulator_views: HashMap<i64, emulator_panes::EmulatorViewSlot>,
+    /// The emulator panes shown in a window of their own.
+    emulator_windows: HashMap<i64, gpui::WindowHandle<crate::emulator::window::EmulatorWindow>>,
     /// A two-finger swipe over the rail, from touch to lift, and the rail's
     /// width it moves over; when its last event came.
     mode_swipe: Option<crate::modes::Swipe>,
@@ -1392,6 +1406,8 @@ impl Shell {
             terminals: HashMap::new(),
             terminal_pane_views: HashMap::new(),
             browser_pages: HashMap::new(),
+            emulator_views: HashMap::new(),
+            emulator_windows: HashMap::new(),
             mode_swipe: None,
             mode_swipe_width: 220.,
             mode_swipe_at: None,
@@ -3171,6 +3187,9 @@ impl Shell {
         if self.workspace.browser_panes.contains_key(&id) {
             return self.browser_pane_surface(id, cx);
         }
+        if self.workspace.emulator_panes.contains_key(&id) {
+            return self.emulator_pane_surface(id, cx);
+        }
         if self.workspace.review_owners.contains_key(&id) {
             return self.file_pane_surface(id, cx);
         }
@@ -3835,6 +3854,13 @@ impl Shell {
             }
             return;
         }
+        if self.workspace.emulator_panes.contains_key(&id) {
+            // A press on the screen keeps the focus it gave the screen.
+            if self.workspace.active != Some(id) {
+                self.open_emulator_pane(id, window, cx);
+            }
+            return;
+        }
         if self.workspace.active == Some(id) {
             return;
         }
@@ -4350,6 +4376,9 @@ impl Shell {
         for pane in self.workspace.prune_browser_panes() {
             self.browser_pages.remove(&pane);
         }
+        // An emulator pane closed with its tab or pane lets its device go
+        // after the close delay (B8).
+        self.forget_closed_emulator_panes(cx);
         // A closed view pane's view lets go of it; the Monos page follows
         // the focused Mono tab.
         self.forget_closed_view_panes(cx);
@@ -4668,6 +4697,10 @@ impl Shell {
             self.open_browser_pane(id, window, cx);
             return;
         }
+        if self.workspace.emulator_panes.contains_key(&id) {
+            self.open_emulator_pane(id, window, cx);
+            return;
+        }
         if !self.session_summaries.contains_key(&id) || self.deleting.contains(&id) {
             return;
         }
@@ -4732,6 +4765,10 @@ impl Shell {
         }
         if self.workspace.browser_panes.contains_key(&id) {
             self.open_browser_pane(id, window, cx);
+            return;
+        }
+        if self.workspace.emulator_panes.contains_key(&id) {
+            self.open_emulator_pane(id, window, cx);
             return;
         }
         if let Some(monos) = &self.monos {
@@ -8233,6 +8270,8 @@ impl Render for Shell {
             self.start_database_footer(window, cx);
             #[cfg(feature = "selftest")]
             self.start_code_selftest(window, cx);
+            #[cfg(feature = "selftest")]
+            self.start_emulator_selftest(window, cx);
             // For measuring the browser: a page at this address on launch,
             // with its docked DevTools if `SOCODE_BROWSER_OPEN_DEVTOOLS=1`.
             if let Some(url) = std::env::var("SOCODE_BROWSER_OPEN")
@@ -9024,6 +9063,9 @@ impl Render for Shell {
             )
             .on_action(cx.listener(|this, _: &NewBrowser, window, cx| {
                 this.new_browser_pane(None, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NewMobileEmulator, window, cx| {
+                this.new_emulator_pane(window, cx)
             }))
             .on_action(cx.listener(|this, _: &SplitTerminal, window, cx| {
                 // Title bar terminals split beside the focused pane; the dock

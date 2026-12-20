@@ -298,6 +298,7 @@ you want an empty fixture store.
 
 ## More
 
+- [Mobile emulator](mobile-emulator.md): iOS Simulators and Android emulators in a tab beside the conversation, the `socode_emulator` agent tools, settings and troubleshooting (Xcode's Device Hub, the Android SDK).
 - [Project-scoped GitHub authentication](github-auth.md): using multiple GitHub CLI accounts and repository-local commit identities per project and worktree.
 - The [session visuals guide](visuals.md) documents the agent-facing visual API and
   examples.

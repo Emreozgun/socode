@@ -178,6 +178,12 @@ impl Protocol {
         ) {
             list.push(browser);
         }
+        if let (Some(list), Some(emulator)) = (
+            servers.as_array_mut(),
+            crate::emulator_bridge::acp_server(&settings.environment),
+        ) {
+            list.push(emulator);
+        }
         servers
     }
     pub(super) fn acp_cancel(&mut self, stdin: &mut impl Write) -> Result<(), String> {
@@ -2294,6 +2300,31 @@ mod tests {
         // Without a capability there is no server.
         p.request.settings.environment.clear();
         assert!(!p.mcp_servers().to_string().contains("socode_browser"));
+    }
+
+    #[test]
+    fn acp_sessions_are_handed_the_emulator_tools() {
+        let mut p = protocol(Kind::ALL.into_iter().find(|k| k.is_acp()).unwrap());
+        p.request.settings.environment = [
+            ("SOCODE_EMULATOR_ENDPOINT", "127.0.0.1:9"),
+            ("SOCODE_EMULATOR_TOKEN", "secret"),
+            ("SOCODE_EMULATOR_SESSION", "7"),
+            ("SOCODE_EMULATOR_EXECUTABLE", "/Apps/SOCode"),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect();
+        let servers = p.mcp_servers();
+        let emulator = servers
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|server| server["name"] == crate::emulator_bridge::SERVER_NAME)
+            .unwrap();
+        assert_eq!(emulator["command"], "/Apps/SOCode");
+        assert_eq!(emulator["args"], json!(["emulator-mcp"]));
+        p.request.settings.environment.clear();
+        assert!(!p.mcp_servers().to_string().contains("socode_emulator"));
     }
 
     fn drive_to_prompt(kind: Kind) -> (Protocol, Value) {
