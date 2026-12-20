@@ -618,9 +618,18 @@ impl Driver {
                 shell.open_emulator_pane(pane, window, cx);
                 shell.finish_close_pane(pane, window, cx);
             });
-            self.pause(cx, 500).await;
+            // L9: nothing draws the device now, so its stream pauses.
+            self.pause(cx, 1000).await;
+            let device = DeviceId::new(FAKE_IPHONE_UDID);
+            let paused_closed = hub.stream_paused(&device);
             self.keys(cx, "cmd-shift-t").await;
             self.pause(cx, 2500).await;
+            let paused_shown = hub.stream_paused(&device);
+            self.record(
+                "a closed tab pauses its device's stream and reopening resumes it",
+                paused_closed && !paused_shown,
+                json!({ "closed": paused_closed, "reopened": paused_shown }),
+            );
             let kept = hub.session_for(&worktree).is_some();
             let reopened = self
                 .shell(cx, |shell, _, _| shell.workspace.emulator_panes.len())

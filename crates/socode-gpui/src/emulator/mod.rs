@@ -621,7 +621,15 @@ impl EmulatorView {
             stream.first_frame = None;
             self.stream_error = None;
         }
-        stream.last_notify = Some(now);
+        // The first notify nothing painted after is kept: a steady stream
+        // (Android repeats frames every 100 ms) would otherwise move it on
+        // every tick and the view would never park.
+        let painted = stream
+            .last_notify
+            .is_none_or(|notified| self.last_paint.get() >= notified);
+        if painted {
+            stream.last_notify = Some(now);
+        }
         cx.notify();
         true
     }
