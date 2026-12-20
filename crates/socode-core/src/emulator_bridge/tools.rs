@@ -7,7 +7,9 @@ use crate::browser::{Content, ToolOutput};
 use base64::Engine as _;
 use serde::Serialize;
 use serde_json::{json, Value};
-use socode_emulator::contract::{AxNode, DeviceAction, InputEvent, Phase, Platform, TouchPoint};
+use socode_emulator::contract::{
+    AxNode, DeviceAction, DeviceKind, InputEvent, Phase, Platform, TouchPoint,
+};
 use socode_emulator::error::{EmulatorError, ErrorCode};
 use socode_emulator::hub::screenshot::{encode_frame, ImageFormat};
 use socode_emulator::hub_api::{
@@ -23,6 +25,9 @@ pub const UNTRUSTED: &str =
 
 /// How long a screenshot waits for a first frame.
 const FIRST_FRAME_WAIT: Duration = Duration::from_secs(3);
+/// How long a screenshot of a paused stream waits for a fresh frame (a
+/// resume asks for one at once; the paused one is used after this).
+const PAUSED_FRAME_WAIT: Duration = Duration::from_millis(1500);
 
 struct Tool {
     name: &'static str,
@@ -234,6 +239,51 @@ const TOOLS: &[Tool] = &[
         read_only: true,
     },
     Tool {
+        name: EMULATOR_RECORD,
+        description: "Record the device's screen into the project: action start begins an H.264 .mp4 in .socode/recordings/ (its path in the answer), stop finishes it and answers every file written, status says whether one runs. Android writes a new file every 3 minutes (its screenrecord limit; a moment between files is lost). A recording stops by itself when the device is let go or shut down. Physical iPhones cannot be recorded.",
+        properties: || {
+            with_device(json!({
+                "action": {"type":"string","enum":["start","stop","status"]},
+            }))
+        },
+        required: &["action"],
+        read_only: false,
+    },
+    Tool {
+        name: EMULATOR_SETTINGS,
+        description: "Read or change a device setting; without a change it only reads. action audio (Android 11+): play the device's sound on the Mac (enabled), mute it (muted), capture source auto, output or playback (Android 13+). action display (Android): list the displays, or show and drive display_id. action accessibility (iOS Simulator): every setting, or set key to value: reduce-motion, button-shapes, reduce-transparency, voiceover, grayscale (on or off), color-filter (none, grayscale, red-green, green-red, blue-yellow), liquid-glass (clear, tinted). action pose (iPhone Duo simulator, iOS 27.1 runtime): the hinge, set by pose (closed, tent, tabletop, book, open) or hinge_degrees (0-180). A setting the device lacks answers emulator_unsupported.",
+        properties: || {
+            with_device(json!({
+                "action": {"type":"string","enum":["audio","display","accessibility","pose"]},
+                "enabled": {"type":"boolean","description":"audio: play device audio on the Mac."},
+                "muted": {"type":"boolean","description":"audio: mute the Mac's playback."},
+                "source": {"type":"string","enum":["auto","output","playback"],"description":"audio: what is captured."},
+                "display_id": {"type":"integer","minimum":0,"description":"display: the display to show."},
+                "key": {"type":"string","description":"accessibility: the setting to change."},
+                "value": {"type":"string","description":"accessibility: its new value."},
+                "pose": {"type":"string","enum":["closed","tent","tabletop","book","open"]},
+                "hinge_degrees": {"type":"number","minimum":0,"maximum":180,"description":"pose: the hinge angle instead of a named pose."},
+            }))
+        },
+        required: &["action"],
+        read_only: false,
+    },
+    Tool {
+        name: EMULATOR_CAMERA,
+        description: "iOS Simulator: give an app a camera. action inject relaunches app (a bundle id) with a simulated back camera showing source: image or video (an absolute path inside the project; a movie loops) or test_pattern (colour bars with a frame number). action source swaps what it shows without a relaunch, stop ends it (relaunch starts the app again without it), status tells what runs.",
+        properties: || {
+            with_device(json!({
+                "action": {"type":"string","enum":["status","inject","source","stop"]},
+                "app": {"type":"string","description":"inject: the app's bundle id."},
+                "source": {"type":"string","enum":["image","video","test_pattern"]},
+                "path": {"type":"string","description":"image or video: an absolute path inside the project."},
+                "relaunch": {"type":"boolean","description":"stop: start the app again without the simulated camera."},
+            }))
+        },
+        required: &["action"],
+        read_only: false,
+    },
+    Tool {
         name: EMULATOR_EXEC,
         description: "Run what the other tools do not cover: an adb shell command on Android, or xcrun simctl arguments on iOS with {device} for the device's UDID. The user approves each call.",
         properties: || with_device(json!({"command": {"type":"string"}})),
@@ -388,11 +438,26 @@ fn dispatch(
             };
             let target = hub.target(worktree, args.device.as_deref(), false)?;
             let input_blocked = target.backend.input_blocked(&target.device);
+            let recording = hub
+                .recording(&target.device)
+                .map(|state| RecordingAnswer::from_state(Some(&state)));
+            let physical = (view.kind == DeviceKind::Physical && view.platform == Platform::Ios)
+                .then(|| {
+                    target
+                        .backend
+                        .action(&target.device, &DeviceAction::DeviceInfo)
+                        .ok()
+                })
+                .flatten();
             Ok(answer(&StatusAnswer {
                 session: Some(StatusSession {
                     device: view.device,
                     name: view.name,
                     platform: view.platform,
+                    kind: view.kind,
+                    recording,
+                    screen_note: hub.screen_note(&target.device),
+                    physical,
                     state: view.state,
                     orientation: view.orientation,
                     screen: view
@@ -431,9 +496,16 @@ fn dispatch(
                 .map_or(socode_emulator::contract::Orientation::Portrait, |v| {
                     v.orientation
                 });
+            // L9: a stream no tab draws is paused; hold it live while
+            // reading, and wait for a frame newer than the paused one.
+            let paused = hub.is_stream_paused(&target.device);
+            let seen = target.frames.as_ref().map(|f| f.generation());
+            let _hold = hub.keep_stream_live(&target.device);
             let frame = target.frames.as_ref().and_then(|frames| {
                 if frames.latest().is_none() {
                     frames.wait_newer(frames.generation(), FIRST_FRAME_WAIT);
+                } else if paused {
+                    frames.wait_newer(seen.unwrap_or(0), PAUSED_FRAME_WAIT);
                 }
                 frames.latest()
             });
@@ -652,6 +724,71 @@ fn dispatch(
             let entries = target.backend.logs(&target.device, &query)?;
             let truncated = entries.len() >= query.lines as usize;
             Ok(untrusted(&LogsAnswer { entries, truncated }))
+        }
+        EMULATOR_RECORD => {
+            let args: RecordArgs = parse_args(tool, arguments)?;
+            let target = hub.target(worktree, args.device.as_deref(), false)?;
+            match args.action {
+                RecordAction::Status => Ok(answer(&RecordingAnswer::from_state(
+                    hub.recording(&target.device).as_ref(),
+                ))),
+                RecordAction::Start => {
+                    let name = hub
+                        .session_for(worktree)
+                        .map_or_else(|| target.device.0.clone(), |v| v.name);
+                    let path = socode_emulator::recording::recording_path(
+                        worktree,
+                        &name,
+                        &socode_emulator::hub::prefs::now_rfc3339(),
+                    );
+                    target.backend.action(
+                        &target.device,
+                        &DeviceAction::StartRecording { path: path.clone() },
+                    )?;
+                    Ok(answer(&json!({
+                        "recording": true,
+                        "path": path.to_string_lossy(),
+                    })))
+                }
+                RecordAction::Stop => {
+                    let mut done = target
+                        .backend
+                        .action(&target.device, &DeviceAction::StopRecording)?;
+                    done["recording"] = json!(false);
+                    Ok(answer(&done))
+                }
+            }
+        }
+        EMULATOR_SETTINGS => {
+            let args: SettingsArgs = parse_args(tool, arguments)?;
+            let action = args.device_action()?;
+            let target = hub.target(worktree, args.device.as_deref(), args.changes())?;
+            let value = target.backend.action(&target.device, &action)?;
+            // Display names come from the device.
+            Ok(match action {
+                DeviceAction::Displays => untrusted(&value),
+                _ => answer(&value),
+            })
+        }
+        EMULATOR_CAMERA => {
+            let args: CameraArgs = parse_args(tool, arguments)?;
+            if let Some(path) = &args.path {
+                if !socode_emulator::recording::is_inside(Path::new(path), worktree) {
+                    return Err(EmulatorError::invalid_argument(format!(
+                        "{path} is not a file inside the project ({}).",
+                        worktree.display()
+                    )));
+                }
+                if !Path::new(path).is_file() {
+                    return Err(EmulatorError::invalid_argument(format!(
+                        "{path} does not exist."
+                    )));
+                }
+            }
+            let action = args.device_action()?;
+            let target = hub.target(worktree, args.device.as_deref(), args.action.drives())?;
+            let value = target.backend.action(&target.device, &action)?;
+            Ok(answer(&value))
         }
         EMULATOR_EXEC => {
             let args: ExecArgs = parse_args(tool, arguments)?;

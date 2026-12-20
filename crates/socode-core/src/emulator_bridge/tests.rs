@@ -67,6 +67,28 @@ fn text_of(output: &ToolOutput) -> String {
     }
 }
 
+/// Argument objects that together hold every property of a schema with a
+/// valid value: one for most tools, one per action where properties belong
+/// to one action only.
+fn samples(tool: &str, properties: &serde_json::Map<String, Value>) -> Vec<Value> {
+    let device = json!(FAKE_IPHONE_UDID);
+    match tool {
+        EMULATOR_SETTINGS => vec![
+            json!({"action": "audio", "enabled": true, "muted": false, "source": "auto", "device": device}),
+            json!({"action": "display", "display_id": 0}),
+            json!({"action": "accessibility", "key": "reduce-motion", "value": "on"}),
+            json!({"action": "pose", "pose": "tent"}),
+            json!({"action": "pose", "hinge_degrees": 90.0}),
+        ],
+        EMULATOR_CAMERA => vec![
+            json!({"action": "inject", "app": "com.example.cam", "source": "image",
+                "path": "/work/app/face.png", "device": device}),
+            json!({"action": "stop", "relaunch": true}),
+        ],
+        _ => vec![sample(tool, properties)],
+    }
+}
+
 /// An argument object holding every property of a schema with a valid value.
 fn sample(tool: &str, properties: &serde_json::Map<String, Value>) -> Value {
     let mut object = serde_json::Map::new();
@@ -125,6 +147,9 @@ fn parses(tool: &str, arguments: &Value) -> Result<(), EmulatorError> {
         EMULATOR_STOP => p::<StopArgs>(tool, arguments),
         EMULATOR_APP => p::<AppArgs>(tool, arguments),
         EMULATOR_REPAIR_INPUT => p::<RepairInputArgs>(tool, arguments),
+        EMULATOR_RECORD => p::<RecordArgs>(tool, arguments),
+        EMULATOR_SETTINGS => p::<SettingsArgs>(tool, arguments),
+        EMULATOR_CAMERA => p::<CameraArgs>(tool, arguments),
         other => panic!("no parser for {other}"),
     }
 }
@@ -181,8 +206,18 @@ fn schemas_match_the_argument_structs() {
         let schema = &definition["inputSchema"];
         let properties = schema["properties"].as_object().unwrap();
         // Every property the schema offers is one the struct takes.
-        let full = sample(name, properties);
-        parses(name, &full).unwrap_or_else(|e| panic!("{name} {full}: {e}"));
+        let all = samples(name, properties);
+        let mut covered = std::collections::BTreeSet::new();
+        for one in &all {
+            parses(name, one).unwrap_or_else(|e| panic!("{name} {one}: {e}"));
+            covered.extend(one.as_object().unwrap().keys().cloned());
+        }
+        assert_eq!(
+            covered,
+            properties.keys().cloned().collect(),
+            "{name}: the samples cover the schema"
+        );
+        let full = all[0].clone();
         // And every required one is required.
         for required in schema["required"].as_array().unwrap() {
             let mut partial = full.clone();
@@ -302,6 +337,112 @@ fn platform_actions_reach_the_backend() {
         fixture.code(EMULATOR_REPAIR_INPUT, json!({})),
         "emulator_unsupported"
     );
+}
+
+/// Round 2: recording, settings and the camera reach the backend through
+/// their tools; files stay inside the project.
+#[test]
+fn recording_settings_and_camera_reach_the_backend() {
+    let fixture = Fixture::new();
+    fixture.ok(EMULATOR_ATTACH, json!({"platform": "ios"}));
+    assert_eq!(
+        fixture.ok(EMULATOR_RECORD, json!({"action": "status"})),
+        json!({"recording": false})
+    );
+    let started = fixture.ok(EMULATOR_RECORD, json!({"action": "start"}));
+    let path = std::path::PathBuf::from(started["path"].as_str().unwrap());
+    assert!(path.starts_with(fixture.scope.worktree.join(".socode/recordings")));
+    assert!(path.to_string_lossy().ends_with(".mp4"));
+    let status = fixture.ok(EMULATOR_STATUS, json!({}));
+    assert_eq!(status["session"]["recording"]["recording"], true);
+    assert_eq!(status["session"]["kind"], "simulator");
+    assert_eq!(
+        fixture.code(EMULATOR_RECORD, json!({"action": "start"})),
+        "emulator_invalid_argument"
+    );
+    let stopped = fixture.ok(EMULATOR_RECORD, json!({"action": "stop"}));
+    assert_eq!(stopped["recording"], false);
+    assert_eq!(stopped["paths"][0], path.to_string_lossy().as_ref());
+    assert_eq!(std::fs::read(&path).unwrap(), b"fake mp4");
+    assert_eq!(
+        fixture.code(EMULATOR_RECORD, json!({"action": "stop"})),
+        "emulator_not_ready"
+    );
+
+    // iOS: accessibility settings and the camera; no audio or pose.
+    let set = fixture.ok(
+        EMULATOR_SETTINGS,
+        json!({"action": "accessibility", "key": "reduce-motion", "value": "on"}),
+    );
+    assert_eq!(set["settings"]["reduce-motion"], "on");
+    assert_eq!(
+        fixture.code(EMULATOR_SETTINGS, json!({"action": "audio"})),
+        "emulator_unsupported"
+    );
+    assert_eq!(
+        fixture.code(EMULATOR_SETTINGS, json!({"action": "pose", "pose": "tent"})),
+        "emulator_unsupported"
+    );
+    let image = fixture.scope.worktree.join("face.png");
+    std::fs::write(&image, b"png").unwrap();
+    let injected = fixture.ok(
+        EMULATOR_CAMERA,
+        json!({"action": "inject", "app": "dev.socode.fake", "source": "image",
+            "path": image.to_string_lossy()}),
+    );
+    assert_eq!(injected["camera"]["bundle_id"], "dev.socode.fake");
+    assert_eq!(
+        fixture.code(
+            EMULATOR_CAMERA,
+            json!({"action": "source", "source": "image", "path": "/etc/hosts"})
+        ),
+        "emulator_invalid_argument"
+    );
+    fixture.ok(
+        EMULATOR_CAMERA,
+        json!({"action": "source", "source": "test_pattern"}),
+    );
+    let stopped = fixture.ok(EMULATOR_CAMERA, json!({"action": "stop"}));
+    assert_eq!(stopped["camera"], Value::Null);
+    // Changes wait while the user holds control; reading does not.
+    let device = socode_emulator::contract::DeviceId::new(FAKE_IPHONE_UDID);
+    fixture.hub.user_input(&device);
+    fixture.ok(EMULATOR_SETTINGS, json!({"action": "accessibility"}));
+    assert_eq!(
+        fixture.code(
+            EMULATOR_SETTINGS,
+            json!({"action": "accessibility", "key": "voiceover", "value": "on"})
+        ),
+        "emulator_user_control"
+    );
+    fixture.hub.give_back_control(&device);
+
+    // Android: audio and displays; display names are device content.
+    fixture.ok(EMULATOR_ATTACH, json!({"platform": "android"}));
+    let audio = fixture.ok(
+        EMULATOR_SETTINGS,
+        json!({"action": "audio", "enabled": true}),
+    );
+    assert_eq!(audio["enabled"], true);
+    let displays = fixture.call(EMULATOR_SETTINGS, json!({"action": "display"}));
+    assert!(text_of(&displays).starts_with(UNTRUSTED_PREFIX));
+    fixture.ok(
+        EMULATOR_SETTINGS,
+        json!({"action": "display", "display_id": 2}),
+    );
+    assert_eq!(
+        fixture.ok(EMULATOR_SETTINGS, json!({"action": "display"}))["display_id"],
+        2
+    );
+    assert_eq!(
+        fixture.code(EMULATOR_CAMERA, json!({"action": "status"})),
+        "emulator_unsupported"
+    );
+    // A recording stops with the session.
+    let started = fixture.ok(EMULATOR_RECORD, json!({"action": "start"}));
+    fixture.ok(EMULATOR_STOP, json!({}));
+    let file = std::path::PathBuf::from(started["path"].as_str().unwrap());
+    assert_eq!(std::fs::read(file).unwrap(), b"fake mp4");
 }
 
 #[test]
