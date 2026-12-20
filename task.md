@@ -3660,6 +3660,98 @@ service) with `SOCODE_SIM_GUEST_UDID`, and
 `camera::tests::a_video_feeds_the_ring_at_its_pace` with
 `SOCODE_CAMERA_TEST_VIDEO`.
 
+### R5 findings: recording, log stream, and wiring R1-R4 (wave B)
+
+Built 2026-12-20. Checked with the tab's self-test in its new R5 mode
+(`SOCODE_EMULATOR_SELFTEST_R5=1`, `shell/emulator_selftest/r5.rs`) on fake
+devices (28 of 28 steps), on an iPhone 17e simulator (iOS 27.0) R5 created,
+booted through the tab and deleted afterwards (13 of 13), on
+`diavo_api36` (16 of 16) and `Pixel_4_XL_API_33` (13 of 14, see displays);
+each AVD was booted by the run and shut down by it. Pictures in
+`/tmp/socode-r5/`.
+
+Contract (additive): `DeviceAction::{StartRecording {path}, StopRecording,
+LogStream {pid}, Audio(AudioChange), Displays, SetDisplay(u32),
+AccessibilitySettings {change}, Camera(CameraAction), Pose {name,
+hinge_degrees}, DeviceInfo}`, `CameraFeed`, `RecordingState`,
+`StreamKind::ScreenCapture {udid}`, `EmulatorBackend::recording` and
+`screen_note` (defaults none), `SessionView.kind`. Hub API (defaults):
+`recording`, `screen_note`, `keep_stream_live`, `is_stream_paused`. The hub
+picks the backend of a platform that `owns` the device id (`backend_index`)
+and merges two setup rows of one platform (`merge_setup`); the settings
+page merges its availability rows the same way.
+
+- L2 recording (`src/recording.rs`): one per device, files in
+  `<worktree>/.socode/recordings/<device>-<YYYYMMDD-HHMMSS>.mp4` (UTC), the
+  folder gets a `.gitignore` of `*`. iOS: `xcrun simctl io <udid>
+  recordVideo --codec=h264 --force <file>`, stopped with SIGINT (a 3 s
+  recording: 1.6 MB, 3.08 s, one video track, read back with AVFoundation).
+  Android: `screenrecord --time-limit 180 /sdcard/socode-recording-<token>-<n>.mp4`
+  segments chained by a thread; a stop sends `pkill -INT -f <remote>`
+  (toybox), then each segment is pulled and removed from the device.
+  `diavo_api36_recording_segments` (ignored, `cargo test`, 3.5 min) wrote
+  `long.mp4` and `long-2.mp4`. Recordings stop in `stop_session` (detach
+  of the last worktree, shut down, quit). Physical iPhones: unsupported
+  (an encoder from the capture frames was not built).
+- L3 log stream: `DeviceAction::LogStream` answers the argv
+  (`xcrun simctl spawn <udid> log stream --style compact [--predicate
+  'processIdentifier == <pid>']`, `adb -s <serial> logcat -v threadtime
+  [--pid=<pid>]`); the tab emits `EmulatorViewEvent::OpenTerminal` and the
+  shell opens it with `plugin_open_terminal` in the pane owner's project
+  dock, cwd the worktree (not saved with the dock). Both printed lines in
+  the self-test.
+- R4 physical iPhones: `IosDeviceBackend::default()` registered after the
+  simulator backend; picker group "Physical devices" for any platform;
+  the tab hides Rotate, Home, the platform buttons, recording and the log
+  stream, never sends input (`interactive` is false), shows `screen_note`
+  in place of the screen and offers "Disconnect device";
+  `emulator_status` adds `kind` and, for a physical iPhone, `physical`
+  (`IosDeviceBackend::info`). `NSCameraUsageDescription` now names the
+  mirroring. Not verified: the user's iPhone was not on USB during this
+  round (`devicectl` listed it without a transport, no USB device in
+  `ioreg`), so the tab showed it as unavailable and asked for another
+  device; mirroring in the tab and the camera prompt for the bundle are
+  unverified.
+- R2 audio and displays: tab toggles (headphones icon, then mute) for
+  Android, the reason of an unavailable status on the notice line, a
+  "Display" submenu when there are two or more displays; the user's audio
+  choice is kept per platform and device name for the app's run and
+  re-applied after a re-attach. Self-test: audio played on API 33 and 36
+  (`status: playing`), mute and off; an overlay display (`settings put
+  global overlay_display_devices 720x480/142`) on API 36 was listed as
+  display 56, showed 720x480 frames and went back to 576x1280. On API 33
+  the display step failed only because the test mistook the real
+  `emulator-5554` for the fake one (fixed before the API 36 run; API 33 not
+  rerun).
+- L9 Android: `ScrcpySession::set_paused` drops non-config packets before
+  decoding while paused; a resume clears the queue, waits for a key frame
+  and sends `RESET_VIDEO`. `AndroidBackend::pause_stream` does it off the
+  calling thread and carries the pause into a transparent restart. On both
+  AVDs: generation stood still while paused, `emulator_screenshot` held
+  the stream (`keep_stream_live`) and returned in about 200 ms with a frame
+  two generations newer, and a redraw brought the next frame in about 100
+  ms.
+- R3: `emulator_settings` and the tab's Accessibility submenu (grayscale on
+  and off verified, the screen turned grey), `emulator_camera` and the
+  Simulated Camera submenu (test pattern into Settings and stop with a
+  relaunch verified as running; an image or movie picked from a file
+  dialog in the tab, inside the project for agents), poses only when
+  `Pose` answers for a Duo device type (unsupported elsewhere: the menu
+  hides it). `duo::stop` and `camera_stop` in the iOS `stop_session`,
+  `camera_stop_all` after the hub's quit. The helper's digitizer follows
+  the captured screen size (`hid::digitizer_target`, Duo panels 0x40000001
+  and 0x40000003): unit-tested only, a Duo needs an iOS 27.1 runtime.
+- R1 leftovers: screenshot hold (above); `DeviceRow.form_factor`
+  (left out when unknown); the device frame is laid out in prepaint from
+  the body's bounds of the same frame (a `canvas` that builds and prepaints
+  it), so a long notice no longer pushes it past the pane (the self-test
+  picture with the Device Hub notice shows it inside).
+- Tools: 22 (`emulator_record`, `emulator_settings`, `emulator_camera`);
+  none needs approval (files stay in the project). Changes in settings and
+  camera wait on the user's control; display lists are `[untrusted]`.
+- Seen: a simulator booted while Xcode's Device Hub runs gets the Device
+  Hub notice at once (as in F1); not touched.
+
 ### Licenses to carry
 
 - serve-sim 0.1.47: Apache-2.0, "Copyright 2026 Evan Bacon" (upstream
@@ -4113,3 +4205,20 @@ Questions 24 to 26 are answered in "P5 findings" (UI section).
   the stream pauses when the tab parks, B9 parks under a steady stream.
   Details and what R5 wires in "R1 findings"; F1 updated with the real
   takeover seen at boot while Device Hub runs.
+- 2026-12-20: R5 done (wave B of round 2). L2 screen recording and L3 log
+  stream terminals; R1-R4 wired into the hub, tools, bridge, tab and docs:
+  physical iPhones (second iOS backend, owner routing, input hidden),
+  Android audio, displays and L9 pause, simulator accessibility settings,
+  camera and Duo poses, the screenshot's stream hold, `form_factor` in
+  `emulator_devices`, the frame layout fix. 22 tools. Details in "R5
+  findings". Draft release notes (for the version that ships it):
+  - New in the Mobile Emulator: record the screen into your project
+    (`.socode/recordings/`), and open a device's live log in a terminal tab.
+  - Android: hear the device on your Mac (Android 11+), mute it, and switch
+    between displays.
+  - iOS Simulator: accessibility settings (Reduce Motion, VoiceOver,
+    Grayscale, colour filters), a simulated camera showing an image, a
+    movie or a test pattern, and iPhone Duo poses (iOS 27.1 runtime).
+  - Physical iPhones and iPads connected with a cable show their screen
+    (view only).
+  - Agents get `emulator_record`, `emulator_settings` and `emulator_camera`.

@@ -18,10 +18,12 @@ used, the others, and those that cannot run (a missing runtime). Picking one
 boots it if needed: a simulator takes a few seconds, an AVD 10 to 45 seconds.
 
 **The toolbar** shows the device, its state (Connected, Working… while an
-agent drives it, Not connected), and buttons for Rotate, Home and Shut down.
-The `…` menu has the platform's other buttons (lock, Siri, app switcher on
-iOS; back, recents, volume, power on Android), **Choose Device…**, and
-**Move to Separate Window** / **Move Back to Pane**.
+agent drives it, Not connected), and buttons for Record, Rotate, Home and
+Shut down; on Android also device audio and mute. The `…` menu has the
+platform's other buttons (lock, Siri, app switcher on iOS; back, recents,
+volume, power on Android), **Start Recording**, **Open Log Stream**, the
+device's settings (below), **Choose Device…**, and **Move to Separate
+Window** / **Move Back to Pane**.
 
 **Input on the screen:**
 
@@ -54,6 +56,69 @@ boot; a simulator SOCode booted is shut down.
 **Sharing.** Two worktrees may use the same device: they see the same
 screen, and it stops only when neither uses it.
 
+## More in the tab
+
+**Screen recording.** The record button (or **Start Recording** in the
+menu) records the screen; the toolbar shows a red **Recording mm:ss** and
+the button stops it. The movie (H.264 `.mp4`) is saved inside the project,
+in `.socode/recordings/<device>-<date>-<time>.mp4` (UTC); that folder gets a
+`.gitignore` so git leaves the movies alone. iOS records with `xcrun simctl
+io recordVideo`. Android records with the device's `screenrecord`, which
+stops after 3 minutes: SOCode starts a new file then (`<name>-2.mp4`, …),
+so a moment between files is lost, and copies each file into the project
+and deletes it on the device when the recording stops. A recording stops
+by itself when the device is let go, shut down, or SOCode quits. Physical
+iPhones cannot be recorded.
+
+**Log stream.** **Open Log Stream** opens a terminal tab in the device's
+worktree running `xcrun simctl spawn <udid> log stream --style compact`
+(iOS) or `adb -s <serial> logcat -v threadtime` (Android). **Open Log
+Stream for Frontmost App** keeps only the lines of the app in front (by its
+process id, so open it again after the app restarts). The tab ends with
+SOCode; close it to stop the stream.
+
+**Android device audio.** The headphones button plays the device's sound
+on the Mac; the speaker button next to it mutes it. Audio needs Android 11
+(API 30) or newer: Android 13 and newer capture what apps play
+(`playback`), Android 11 and 12 the whole output (`output`; on emulators
+this can be silent). The device itself goes quiet while SOCode plays its
+sound. When audio cannot start, the line under the toolbar says why.
+Turning audio on restarts the stream for a second or two without
+disconnecting; SOCode turns it on again when you attach the device later.
+
+**Android displays.** When a device has more than one display (an external
+or overlay display), **Display** in the menu shows and drives another one.
+The accessibility tree, screenshots by `screencap` and rotation still use
+the main display.
+
+**Simulator accessibility settings.** **Accessibility** in the menu turns
+Reduce Motion, Button Shapes, Reduce Transparency, VoiceOver, Grayscale,
+the colour filters and the tinted Liquid Glass look on and off in the
+iOS Simulator; running apps follow at once.
+
+**Simulated camera.** **Simulated Camera** gives the app in front of an iOS
+Simulator a back camera that shows a test pattern, an image or a movie
+(the movie loops). The app is relaunched with SOCode's camera library; a
+second choice changes what it shows without a relaunch, and **Stop
+Simulated Camera** relaunches it without. Apps that use `AVCaptureSession`
+work; photo capture and `UIImagePickerController` were not tried.
+
+**iPhone Duo.** On an iPhone Duo simulator, **Pose** sets the hinge
+(closed, tent, tabletop, book, open). The Duo needs an iOS 27.1 simulator
+runtime (Xcode → Settings → Components); it was not tried on one yet.
+
+**Physical iPhones and iPads.** iPhones and iPads paired with this Mac are
+listed under iOS → **Physical devices**. With a cable, the tab mirrors the
+screen; without one (paired over Wi-Fi), it says to connect a cable. The
+first time, macOS asks to let SOCode use the camera: that permission is
+how macOS lets apps show a connected iPhone's screen. The device must be
+unlocked and trusted, with Developer Mode on for apps and details. A
+physical iPhone takes no taps, typing, buttons or rotation from SOCode
+(that would need a test runner signed with your team), so the tab hides
+them; agents can still install, launch, list, terminate and uninstall
+apps, open links and take screenshots. SOCode never shuts a physical
+device down: **Disconnect device** lets it go.
+
 ## Settings
 
 **Settings → Mobile Emulator**:
@@ -83,7 +148,7 @@ on any tool must name that device or the call fails with
 | Tool | What it does |
 | --- | --- |
 | `emulator_devices` | Every device with its state, whether this or other worktrees use it, and what is missing to set each platform up. |
-| `emulator_status` | This worktree's session: device, live or not, orientation, screen size, user control, Device Hub, sharing. |
+| `emulator_status` | This worktree's session: device and its kind, live or not, orientation, screen size, user control, Device Hub, sharing, a recording in progress; for a physical iPhone, what `devicectl` says (model, connection, Developer Mode, locked). |
 | `emulator_attach` | Boot if needed, start the stream, open the tab in the background (`show` brings it forward). Without `device`: the worktree's live device, the default device, a booted iPhone, any booted device, any device; `platform` limits the choice. |
 | `emulator_screenshot` | A JPEG of the live frame. |
 | `emulator_ax` | The accessibility tree: roles, labels, values, ids, frames. |
@@ -98,6 +163,9 @@ on any tool must name that device or the call fails with
 | `emulator_open_url` | A URL or deep link. |
 | `emulator_permission` | Grant, revoke or reset an iOS privacy service or an Android permission. |
 | `emulator_logs` | Recent log lines (logcat, the iOS unified log), filtered by app and level. |
+| `emulator_record` | `start` a screen recording into `.socode/recordings/`, `stop` it (answers every file), `status`. |
+| `emulator_settings` | Reads or changes a setting: `audio` (Android: `enabled`, `muted`, `source`), `display` (Android: list, or `display_id`), `accessibility` (iOS Simulator: `key`, `value`), `pose` (iPhone Duo: `pose` or `hinge_degrees`). |
+| `emulator_camera` | iOS Simulator: `inject` a simulated camera into `app` showing `image` or `video` (a file inside the project) or `test_pattern`, change its `source`, `stop` it, `status`. |
 | `emulator_exec` | An `adb shell` command, or `xcrun simctl` arguments with `{device}` for the UDID. You approve each call. |
 | `emulator_repair_input` | iOS: frees a simulator from Xcode's Device Hub (closes its running apps). You approve each call. |
 | `emulator_stop` | The worktree lets go; `shutdown` powers the device off unless another worktree uses it. |
@@ -155,6 +223,11 @@ are ready to boot again.
 runtime (Xcode → Settings → Components). SOCode uses the Xcode that
 `xcode-select -p` points to. The simulator runs without Simulator.app.
 
+**A physical iPhone shows no screen.** Connect it with a cable (Wi-Fi
+pairing gives no screen), unlock it and tap Trust if it asks, and allow
+SOCode in **System Settings → Privacy & Security → Camera**. A locked
+device answers "Unlock the device and try again." for apps and details.
+
 **No Android devices.** SOCode looks for the SDK in the folder chosen in
 Settings, then `ANDROID_HOME`, `ANDROID_SDK_ROOT` and
 `~/Library/Android/sdk`, and needs `platform-tools` (adb) and `emulator`.
@@ -192,7 +265,9 @@ repository's `NOTICE`.
   `SOCODE_EMULATOR_SELFTEST=<result.json>` with fake devices, or
   `SOCODE_EMULATOR_SELFTEST_DEVICE=<udid or avd:name>` on a real one, plus
   `SOCODE_EMULATOR_SELFTEST_SHOTS=<folder>` for pictures and
-  `SOCODE_DRAW_HIDDEN=1`.
+  `SOCODE_DRAW_HIDDEN=1`. `SOCODE_EMULATOR_SELFTEST_R5=1` runs round 2's
+  checks instead (recording, log stream, audio, displays, accessibility
+  settings, camera, a physical iPhone read-only).
 - Real-device tests are ignored and run by hand: `ios::device_tests` and
   `android::device_tests` in `socode-emulator`, and
   `emulator_bridge::device_tests` in `socode-core` (agent runs, worktrees
