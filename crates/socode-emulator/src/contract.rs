@@ -266,6 +266,9 @@ pub enum StreamKind {
         local_port: u16,
         socket_name: String,
     },
+    /// L4 (added in round 2): a physical iPhone's screen through an
+    /// AVFoundation screen capture device over USB, in SOCode's process.
+    ScreenCapture { udid: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -579,6 +582,104 @@ pub enum DeviceAction {
     /// D20 (iOS): clear Device Hub's hold on input and restart the
     /// simulator's backboardd (closes running apps). Callers confirm first.
     RepairInput,
+    /// L2 (added in round 2): record the screen into `path`, an `.mp4`
+    /// inside the project. Android writes 3-minute segments beside it
+    /// (`<stem>-2.mp4`, ...). Answers [`RecordingState`] as JSON.
+    StartRecording { path: PathBuf },
+    /// L2: stop and finalize the device's recording: `{paths, duration_s}`.
+    StopRecording,
+    /// L3: the command line of a continuous log stream, `{argv, title}`;
+    /// `pid` keeps one process's lines.
+    LogStream { pid: Option<u32> },
+    /// L7 (Android): change what is given and answer the audio state.
+    Audio(AudioChange),
+    /// L7 (Android): the displays and the one shown, `{displays,
+    /// display_id}`.
+    Displays,
+    /// L7 (Android): show and drive another display.
+    SetDisplay(u32),
+    /// L6 (iOS): the simulator's accessibility settings, after setting
+    /// `change` (key, value) when given.
+    AccessibilitySettings { change: Option<(String, String)> },
+    /// L1 (iOS): camera fixture injection.
+    Camera(CameraAction),
+    /// L5 (iOS, iPhone Duo): the hinge, set to a named pose or an angle
+    /// when given; `{poses, hinge_degrees}`.
+    Pose {
+        name: Option<String>,
+        hinge_degrees: Option<f64>,
+    },
+    /// L4 (physical iPhone): what devicectl says about it.
+    DeviceInfo,
+}
+
+/// L7: an audio change; `None` keeps the current choice.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioChange {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub muted: Option<bool>,
+    /// `auto`, `output` or `playback`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+impl AudioChange {
+    pub fn is_empty(&self) -> bool {
+        self.enabled.is_none() && self.muted.is_none() && self.source.is_none()
+    }
+}
+
+/// L1: what an injected simulator camera shows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "path", rename_all = "snake_case")]
+pub enum CameraFeed {
+    /// A still image (PNG, JPEG, HEIC).
+    Image(PathBuf),
+    /// A movie, looped.
+    Video(PathBuf),
+    /// Colour bars with a moving block and the frame number.
+    TestPattern,
+}
+
+/// L1's operations.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CameraAction {
+    /// The running injection, `{camera: null}` when none.
+    Status,
+    /// Relaunch `app` with the injector, showing `feed`.
+    Inject { app: String, feed: CameraFeed },
+    /// Swap what the running injection shows, without a relaunch.
+    SetFeed(CameraFeed),
+    /// End the injection; `relaunch` starts the app again without it.
+    Stop { relaunch: bool },
+}
+
+/// L2: a recording in progress.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordingState {
+    /// The first file; Android adds `<stem>-2.mp4` and on every 3 minutes.
+    pub path: PathBuf,
+    /// Since the recording started.
+    #[serde(with = "duration_secs")]
+    pub elapsed: Duration,
+    /// Files written or being written so far (Android segments).
+    pub segments: u32,
+}
+
+/// A [`Duration`] as whole seconds in JSON.
+mod duration_secs {
+    use serde::{Deserialize, Deserializer, Serializer};
+    use std::time::Duration;
+
+    pub fn serialize<S: Serializer>(value: &Duration, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_u64(value.as_secs())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
+        u64::deserialize(d).map(Duration::from_secs)
+    }
 }
 
 impl DeviceAction {
@@ -597,6 +698,16 @@ impl DeviceAction {
             DeviceAction::Panel(PanelAction::QuickSettings) => "quick_settings",
             DeviceAction::Panel(PanelAction::Collapse) => "collapse_panels",
             DeviceAction::RepairInput => "repair_input",
+            DeviceAction::StartRecording { .. } => "start_recording",
+            DeviceAction::StopRecording => "stop_recording",
+            DeviceAction::LogStream { .. } => "log_stream",
+            DeviceAction::Audio(_) => "audio",
+            DeviceAction::Displays => "displays",
+            DeviceAction::SetDisplay(_) => "set_display",
+            DeviceAction::AccessibilitySettings { .. } => "accessibility_settings",
+            DeviceAction::Camera(_) => "camera",
+            DeviceAction::Pose { .. } => "pose",
+            DeviceAction::DeviceInfo => "device_info",
         }
     }
 
@@ -662,6 +773,20 @@ pub trait EmulatorBackend: Send + Sync {
     /// default does nothing.
     fn pause_stream(&self, device: &DeviceId, paused: bool) {
         let _ = (device, paused);
+    }
+
+    /// L2 (added in round 2): the device's recording in progress, if any.
+    /// Cheap (no device call): the tab asks every second.
+    fn recording(&self, device: &DeviceId) -> Option<RecordingState> {
+        let _ = device;
+        None
+    }
+
+    /// Why a started session shows no screen, in place of it (a physical
+    /// iPhone on the network; added in round 2). Cheap.
+    fn screen_note(&self, device: &DeviceId) -> Option<String> {
+        let _ = device;
+        None
     }
 
     /// F1: why input cannot reach the device now (Xcode's Device Hub), if so.

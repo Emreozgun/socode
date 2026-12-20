@@ -76,12 +76,37 @@ struct FakeState {
     orientation: HashMap<DeviceId, Orientation>,
     /// F1: why input is blocked (a fake Device Hub), until `repair_input`.
     blocked: Option<String>,
+    /// L7 (Android): audio on, muted, source.
+    audio: (bool, bool, String),
+    /// L7 (Android): the displays and the one shown.
+    displays: Vec<u32>,
+    display: u32,
+    /// L6 (iOS): accessibility settings, key to value.
+    ax: Vec<(String, String)>,
+    /// L1 (iOS): the injected app and its feed.
+    camera: Option<(String, crate::contract::CameraFeed)>,
+    /// L9: whether the stream is paused, per device.
+    paused: HashMap<DeviceId, bool>,
 }
 
 /// An in-memory backend for one platform.
 pub struct FakeBackend {
     platform: Platform,
     state: Mutex<FakeState>,
+    /// L2: stopping a fake recording writes a small file.
+    recordings: crate::recording::Recordings,
+}
+
+/// A recording that writes `fake mp4` into its file when it stops.
+struct FakeRecording(std::path::PathBuf);
+
+impl crate::recording::ActiveRecording for FakeRecording {
+    fn stop(self: Box<Self>) -> Result<Vec<std::path::PathBuf>, EmulatorError> {
+        std::fs::write(&self.0, b"fake mp4").map_err(|e| {
+            EmulatorError::new(ErrorCode::CommandFailed, format!("fake recording: {e}"))
+        })?;
+        Ok(vec![self.0.clone()])
+    }
 }
 
 fn device(
@@ -275,7 +300,93 @@ impl FakeBackend {
                 animate_fps: None,
                 orientation: HashMap::new(),
                 blocked: None,
+                audio: (false, false, "auto".to_string()),
+                displays: vec![0, 2],
+                display: 0,
+                ax: crate::ios::guest::ax::SETTINGS
+                    .iter()
+                    .map(|(key, values)| (key.to_string(), values[values.len() - 1].to_string()))
+                    .collect(),
+                camera: None,
+                paused: HashMap::new(),
             }),
+            recordings: crate::recording::Recordings::default(),
+        }
+    }
+
+    /// L9: whether the hub paused `device`'s stream.
+    pub fn is_paused(&self, device: &DeviceId) -> bool {
+        self.state().paused.get(device).copied().unwrap_or(false)
+    }
+
+    /// Answers the fake platform extras (round 2).
+    fn extra(&self, device: &DeviceId, action: &DeviceAction) -> serde_json::Value {
+        use crate::contract::CameraAction;
+        use serde_json::json;
+        let mut state = self.state();
+        match action {
+            DeviceAction::LogStream { pid } => {
+                let mut argv = vec!["/usr/bin/tail".to_string(), "-f".to_string()];
+                argv.push("/dev/null".to_string());
+                json!({"argv": argv, "title": format!("fake log {}", pid.unwrap_or(0))})
+            }
+            DeviceAction::Audio(change) => {
+                if let Some(enabled) = change.enabled {
+                    state.audio.0 = enabled;
+                }
+                if let Some(muted) = change.muted {
+                    state.audio.1 = muted;
+                }
+                if let Some(source) = &change.source {
+                    state.audio.2 = source.clone();
+                }
+                let (enabled, muted, source) = state.audio.clone();
+                json!({"enabled": enabled, "muted": muted, "source": source,
+                    "status": if enabled { "playing" } else { "off" }})
+            }
+            DeviceAction::Displays => json!({
+                "displays": state.displays.iter().map(|id| json!({"id": id,
+                    "name": if *id == 0 { "Built-in".to_string() } else { format!("Overlay #{id}") }}))
+                    .collect::<Vec<_>>(),
+                "display_id": state.display,
+            }),
+            DeviceAction::SetDisplay(id) => {
+                state.display = *id;
+                json!({"ok": true})
+            }
+            DeviceAction::AccessibilitySettings { change } => {
+                if let Some((key, value)) = change {
+                    if let Some(entry) = state.ax.iter_mut().find(|(k, _)| k == key) {
+                        entry.1 = value.clone();
+                    }
+                }
+                let settings: serde_json::Map<String, serde_json::Value> = state
+                    .ax
+                    .iter()
+                    .map(|(k, v)| (k.clone(), json!(v)))
+                    .collect();
+                json!({"settings": settings})
+            }
+            DeviceAction::Camera(camera) => {
+                match camera {
+                    CameraAction::Status => {}
+                    CameraAction::Inject { app, feed } => {
+                        state.camera = Some((app.clone(), feed.clone()))
+                    }
+                    CameraAction::SetFeed(feed) => {
+                        if let Some(camera) = &mut state.camera {
+                            camera.1 = feed.clone();
+                        }
+                    }
+                    CameraAction::Stop { .. } => state.camera = None,
+                }
+                json!({"camera": state.camera.as_ref().map(|(app, feed)|
+                    json!({"bundle_id": app, "source": feed}))})
+            }
+            _ => {
+                let _ = device;
+                json!({"ok": true})
+            }
         }
     }
 
@@ -550,6 +661,7 @@ impl EmulatorBackend for FakeBackend {
     }
 
     fn stop_session(&self, device: &DeviceId, _scope: StopScope) {
+        self.recordings.stop_quietly(device.as_str());
         let _ = self.enter("stop_session", device.as_str());
         if let Some(session) = self.state().sessions.remove(device) {
             session.frames.set_disconnected(true);
@@ -583,6 +695,14 @@ impl EmulatorBackend for FakeBackend {
 
     fn input_blocked(&self, _device: &DeviceId) -> Option<String> {
         self.state().blocked.clone()
+    }
+
+    fn pause_stream(&self, device: &DeviceId, paused: bool) {
+        self.state().paused.insert(device.clone(), paused);
+    }
+
+    fn recording(&self, device: &DeviceId) -> Option<crate::contract::RecordingState> {
+        self.recordings.state(device.as_str())
     }
 
     fn tap(&self, device: &DeviceId, _x: f64, _y: f64) -> Result<(), EmulatorError> {
@@ -747,12 +867,41 @@ impl EmulatorBackend for FakeBackend {
             DeviceAction::Push { .. }
             | DeviceAction::MemoryWarning
             | DeviceAction::SoftwareKeyboard
-            | DeviceAction::RepairInput => platform == Platform::Ios,
+            | DeviceAction::RepairInput
+            | DeviceAction::AccessibilitySettings { .. }
+            | DeviceAction::Camera(_) => platform == Platform::Ios,
+            DeviceAction::Audio(_) | DeviceAction::Displays | DeviceAction::SetDisplay(_) => {
+                platform == Platform::Android
+            }
+            DeviceAction::StartRecording { .. }
+            | DeviceAction::StopRecording
+            | DeviceAction::LogStream { .. } => true,
+            DeviceAction::Pose { .. } | DeviceAction::DeviceInfo => false,
         };
         if !supported {
             return Err(action.unsupported(platform));
         }
         self.input(&format!("action:{}", action.name()), device)?;
+        match action {
+            DeviceAction::StartRecording { path } => {
+                let file = path.clone();
+                let state = self.recordings.start(device.as_str(), path, move |_| {
+                    Ok(Box::new(FakeRecording(file)) as Box<dyn crate::recording::ActiveRecording>)
+                })?;
+                return Ok(serde_json::to_value(state).unwrap_or_default());
+            }
+            DeviceAction::StopRecording => {
+                let done = self.recordings.stop(device.as_str())?;
+                return Ok(serde_json::to_value(done).unwrap_or_default());
+            }
+            DeviceAction::LogStream { .. }
+            | DeviceAction::Audio(_)
+            | DeviceAction::Displays
+            | DeviceAction::SetDisplay(_)
+            | DeviceAction::AccessibilitySettings { .. }
+            | DeviceAction::Camera(_) => return Ok(self.extra(device, action)),
+            _ => {}
+        }
         if *action == DeviceAction::RepairInput {
             self.state().blocked = None;
         }

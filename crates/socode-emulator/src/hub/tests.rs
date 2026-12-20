@@ -1271,3 +1271,53 @@ fn an_attach_for_the_other_platform_does_not_keep_the_live_device() {
         Platform::Android
     );
 }
+
+#[test]
+fn the_backend_that_owns_a_device_is_picked() {
+    // Two iOS backends (simulators, physical iPhones) and Android.
+    let backends = [
+        (Platform::Ios, false),
+        (Platform::Ios, true),
+        (Platform::Android, false),
+    ];
+    assert_eq!(backend_index(backends.into_iter(), Platform::Ios), Some(1));
+    let nobody = [(Platform::Ios, false), (Platform::Ios, false)];
+    assert_eq!(backend_index(nobody.into_iter(), Platform::Ios), Some(0));
+    assert_eq!(
+        backend_index([(Platform::Ios, true)].into_iter(), Platform::Android),
+        None
+    );
+}
+
+#[test]
+fn two_ios_backends_give_one_setup_row() {
+    let row = |platform, ok, problem: Option<&str>| PlatformSetup {
+        platform,
+        ok,
+        problem: problem.map(|p| {
+            crate::contract::SetupProblem::new(crate::contract::SetupProblemKind::Xcode, p)
+        }),
+        list_error: None,
+    };
+    let merged = merge_setup(vec![
+        row(Platform::Ios, false, Some("no simulators")),
+        row(Platform::Ios, true, None),
+        row(Platform::Android, true, None),
+    ]);
+    assert_eq!(merged.len(), 2);
+    assert!(merged[0].ok && merged[0].problem.is_none());
+    let merged = merge_setup(vec![
+        row(Platform::Ios, false, Some("Xcode is missing")),
+        row(Platform::Ios, false, Some("devicectl is missing")),
+    ]);
+    assert_eq!(merged.len(), 1);
+    assert_eq!(
+        merged[0].problem.as_ref().map(|p| p.message.as_str()),
+        Some("Xcode is missing")
+    );
+    let merged = merge_setup(vec![
+        row(Platform::Ios, true, None),
+        row(Platform::Ios, false, Some("devicectl is missing")),
+    ]);
+    assert!(merged[0].ok && merged[0].problem.is_none());
+}

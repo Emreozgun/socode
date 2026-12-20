@@ -20,16 +20,16 @@
 //! it (the bundle's `NSCameraUsageDescription` is the prompt's text).
 
 use super::devicectl::normalized_udid;
-use crate::contract::{FrameSource, PIXEL_FORMAT_BGRA, PixelBuffer};
+use crate::contract::{FrameSource, PixelBuffer, PIXEL_FORMAT_BGRA};
 use crate::error::{EmulatorError, ErrorCode};
 use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchRetained};
-use objc2::rc::{Retained, autoreleasepool};
+use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::{AnyClass, AnyObject, AnyProtocol, Bool, NSObject};
-use objc2::{AnyThread, ClassType, DefinedClass, define_class, msg_send};
+use objc2::{define_class, msg_send, AnyThread, ClassType, DefinedClass};
 use objc2_core_foundation::CFRetained;
 use objc2_core_video::CVPixelBuffer;
-use std::ffi::{CStr, c_void};
+use std::ffi::{c_void, CStr};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};

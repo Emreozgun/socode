@@ -105,6 +105,8 @@ struct Shared {
     control: Mutex<Option<TcpStream>>,
     audio: Mutex<AudioState>,
     audio_socket: Mutex<Option<TcpStream>>,
+    /// L9: no tab draws the stream; packets are dropped before decoding.
+    paused: AtomicBool,
 }
 
 impl Shared {
@@ -404,6 +406,7 @@ impl ScrcpySession {
                 muted: start.audio_muted,
             }),
             audio_socket: Mutex::new(None),
+            paused: AtomicBool::new(false),
         });
         if let Some(pipe) = child.stdout.take() {
             let shared = shared.clone();
@@ -592,6 +595,10 @@ impl ScrcpySession {
                                 size.sessions += 1;
                                 shared.size_changed.notify_all();
                             }
+                            // L9: nothing is decoded while paused; the
+                            // resume asks for a key frame.
+                            VideoEvent::Packet(packet)
+                                if shared.paused.load(Ordering::Acquire) && !packet.config => {}
                             VideoEvent::Packet(packet) => {
                                 if shared.queue.push(packet) == Push::Overflow {
                                     let _ = shared.send(&control::reset_video());
@@ -849,6 +856,25 @@ impl ScrcpySession {
             self.shared.live.store(false, Ordering::Release);
         }
         self.close();
+    }
+
+    /// L9: stops decoding (`true`) or resumes (`false`). A resume drops
+    /// what is queued, waits for a key frame and asks the server for one
+    /// (`RESET_VIDEO`), so the picture is current at once. Audio and
+    /// control go on either way.
+    pub fn set_paused(&self, paused: bool) {
+        if self.shared.paused.swap(paused, Ordering::AcqRel) == paused {
+            return;
+        }
+        self.shared.queue.resync();
+        if !paused {
+            let _ = self.shared.send(&control::reset_video());
+        }
+    }
+
+    /// Whether decoding is paused (L9).
+    pub fn is_paused(&self) -> bool {
+        self.shared.paused.load(Ordering::Acquire)
     }
 
     /// Where the device audio stands.

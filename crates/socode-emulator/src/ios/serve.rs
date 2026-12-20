@@ -169,6 +169,9 @@ struct Session {
     /// generation is kept so a resume can announce it.
     frames_paused: Arc<AtomicBool>,
     last_frame: Arc<AtomicU64>,
+    /// The captured screen's size, `width << 32 | height` (L5: an iPhone
+    /// Duo's touches go to the panel shown).
+    screen_size: Arc<AtomicU64>,
 }
 
 // SAFETY: the session lives on the command thread only.
@@ -243,6 +246,7 @@ fn serve(args: ServeArgs) -> ExitCode {
         keyboard_route: None,
         frames_paused: Arc::default(),
         last_frame: Arc::default(),
+        screen_size: Arc::default(),
     };
     // Commands run on their own thread; the main thread keeps a run loop
     // for anything CoreSimulator schedules on the main queue.
@@ -751,7 +755,12 @@ fn hid(session: &mut Session) -> Result<&Hid, WireError> {
         })?;
         session.hid = Some(hid);
     }
-    Ok(session.hid.as_ref().expect("set above"))
+    let size = session.screen_size.load(Ordering::Acquire);
+    let hid = session.hid.as_ref().expect("set above");
+    if size != 0 {
+        hid.set_screen((size >> 32) as u32, size as u32);
+    }
+    Ok(hid)
 }
 
 fn touch(
@@ -1013,6 +1022,7 @@ fn start_capture(session: &mut Session) -> Result<Value, WireError> {
         let out = session.out.clone();
         let paused = session.frames_paused.clone();
         let last_frame = session.last_frame.clone();
+        let screen_size = session.screen_size.clone();
         let mut logged = false;
         let mut config = (0u32, 0u32, 0u32);
         let sink = Box::new(move |event: &CaptureEvent<'_>| {
@@ -1032,6 +1042,10 @@ fn start_capture(session: &mut Session) -> Result<Value, WireError> {
                     let result = link.send_surface(surface, *generation).map(|_| ());
                     config.0 = surface.width() as u32;
                     config.1 = surface.height() as u32;
+                    screen_size.store(
+                        (u64::from(config.0) << 32) | u64::from(config.1),
+                        Ordering::Release,
+                    );
                     send_config(&out, config);
                     result
                 }

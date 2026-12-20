@@ -38,8 +38,9 @@ pub use control::{ControlFactory, ControlTracker};
 pub use prefs::{OpeningMode, RecentDevice, RecentKind};
 
 use crate::contract::{
-    Callbacks, Device, DeviceAction, DeviceId, EmulatorBackend, FormFactor, FrameSource, InputSink,
-    Orientation, Platform, SessionInfo, StopScope, StreamKind, Subscription,
+    Callbacks, Device, DeviceAction, DeviceId, DeviceKind, EmulatorBackend, FormFactor,
+    FrameSource, InputSink, Orientation, Platform, RecordingState, SessionInfo, StopScope,
+    StreamKind, Subscription,
 };
 use crate::error::{EmulatorError, ErrorCode};
 use crate::hub_api::{
@@ -133,6 +134,9 @@ struct DeviceRecord {
     name: String,
     /// From the device list at attach (round 2).
     form_factor: FormFactor,
+    /// Simulator, emulator or physical device (round 2: the tab hides input
+    /// on a physical iPhone).
+    kind: DeviceKind,
     info: SessionInfo,
     frames: Option<FrameSource>,
     orientation: Orientation,
@@ -145,7 +149,7 @@ impl DeviceRecord {
     fn helper_pid(&self) -> Option<u32> {
         match self.info.stream {
             StreamKind::IosSurface { helper_pid, .. } => Some(helper_pid),
-            StreamKind::Scrcpy { .. } => None,
+            StreamKind::Scrcpy { .. } | StreamKind::ScreenCapture { .. } => None,
         }
     }
 }
@@ -340,6 +344,52 @@ fn add_pending(state: &mut State, device: &DeviceId, cleanup: PendingCleanup) {
     state.pending.insert(device.clone(), merged);
 }
 
+/// The index of the backend for a device: the first of `platform` that
+/// owns it, else the first of `platform` (pure, for tests).
+fn backend_index(
+    backends: impl Iterator<Item = (Platform, bool)>,
+    platform: Platform,
+) -> Option<usize> {
+    let mut first = None;
+    for (index, (p, owns)) in backends.enumerate() {
+        if p != platform {
+            continue;
+        }
+        if owns {
+            return Some(index);
+        }
+        first.get_or_insert(index);
+    }
+    first
+}
+
+/// One setup row per platform: iOS has two backends (simulators and
+/// physical devices). The platform is set up when one of them is; its
+/// problem is the first backend's.
+fn merge_setup(rows: Vec<PlatformSetup>) -> Vec<PlatformSetup> {
+    let mut merged: Vec<PlatformSetup> = Vec::new();
+    for row in rows {
+        match merged.iter_mut().find(|m| m.platform == row.platform) {
+            None => merged.push(row),
+            Some(first) if first.ok => {}
+            Some(first) if row.ok => {
+                first.ok = true;
+                first.problem = None;
+                first.list_error = None;
+            }
+            Some(first) => {
+                if first.problem.is_none() {
+                    first.problem = row.problem;
+                }
+                if first.list_error.is_none() {
+                    first.list_error = row.list_error;
+                }
+            }
+        }
+    }
+    merged
+}
+
 impl Inner {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
@@ -386,8 +436,14 @@ impl Inner {
         }
     }
 
-    fn backend_for(&self, platform: Platform) -> Option<usize> {
-        self.backends.iter().position(|b| b.platform() == platform)
+    /// The backend of `platform` that owns `device` (a physical iPhone's
+    /// hardware UDID belongs to the second iOS backend), else the
+    /// platform's first.
+    fn backend_for(&self, platform: Platform, device: &str) -> Option<usize> {
+        backend_index(
+            self.backends.iter().map(|b| (b.platform(), b.owns(device))),
+            platform,
+        )
     }
 
     fn start_lock(&self, device: &DeviceId) -> Arc<Mutex<()>> {
@@ -534,7 +590,7 @@ impl Inner {
         let frames = backend_ref.frame_source(&device);
         let helper_pid = match info.stream {
             StreamKind::IosSurface { helper_pid, .. } => Some(helper_pid),
-            StreamKind::Scrcpy { .. } => None,
+            StreamKind::Scrcpy { .. } | StreamKind::ScreenCapture { .. } => None,
         };
         {
             let mut state = self.lock();
@@ -552,6 +608,10 @@ impl Inner {
                     platform: backend_ref.platform(),
                     name: name.to_string(),
                     form_factor: FormFactor::Unknown,
+                    kind: match backend_ref.platform() {
+                        Platform::Ios => DeviceKind::Simulator,
+                        Platform::Android => DeviceKind::Emulator,
+                    },
                     info,
                     frames,
                     orientation: Orientation::Portrait,
@@ -652,8 +712,8 @@ impl Inner {
         let selector = selector.trim();
         let wanted = |p: Platform| platform.is_none_or(|w| w == p);
         let listed: Vec<&Device> = devices.iter().filter(|d| wanted(d.platform)).collect();
-        let index_of = |p: Platform| {
-            self.backend_for(p).ok_or_else(|| {
+        let index_of = |p: Platform, id: &DeviceId| {
+            self.backend_for(p, id.as_str()).ok_or_else(|| {
                 EmulatorError::new(
                     ErrorCode::SetupMissing,
                     format!("{} devices are not supported here.", p.label()),
@@ -661,14 +721,14 @@ impl Inner {
             })
         };
         if let Some(device) = listed.iter().find(|d| d.id.as_str() == selector) {
-            return Ok((device.id.clone(), index_of(device.platform)?));
+            return Ok((device.id.clone(), index_of(device.platform, &device.id)?));
         }
         let exact: Vec<&&Device> = listed
             .iter()
             .filter(|d| d.name == selector || prefs::matches_target(d, selector))
             .collect();
         match exact.as_slice() {
-            [one] => return Ok((one.id.clone(), index_of(one.platform)?)),
+            [one] => return Ok((one.id.clone(), index_of(one.platform, &one.id)?)),
             [] => {}
             many => {
                 return Err(EmulatorError::new(
@@ -732,6 +792,7 @@ impl Inner {
             platform: record.platform,
             state: session_state,
             orientation: record.orientation,
+            kind: record.kind,
             screen: record.frames.as_ref().and_then(FrameSource::size),
             booted_by_socode: state.booted.contains(&entry.device),
             shared_with,
@@ -1339,9 +1400,11 @@ impl EmulatorHub {
                     });
                 }
                 selected = Some(device.clone());
-                let backend = inner.backend_for(device.platform).ok_or_else(|| {
-                    EmulatorError::new(ErrorCode::SetupMissing, "No backend for this device.")
-                })?;
+                let backend = inner
+                    .backend_for(device.platform, device.id.as_str())
+                    .ok_or_else(|| {
+                        EmulatorError::new(ErrorCode::SetupMissing, "No backend for this device.")
+                    })?;
                 (device.id.clone(), backend)
             }
             AttachOrigin::Agent => {
@@ -1364,12 +1427,13 @@ impl EmulatorHub {
                             .ok_or_else(|| {
                                 EmulatorError::new(ErrorCode::DeviceNotFound, "Device vanished.")
                             })?;
-                        let backend = inner.backend_for(platform).ok_or_else(|| {
-                            EmulatorError::new(
-                                ErrorCode::SetupMissing,
-                                "No backend for this device.",
-                            )
-                        })?;
+                        let backend =
+                            inner.backend_for(platform, id.as_str()).ok_or_else(|| {
+                                EmulatorError::new(
+                                    ErrorCode::SetupMissing,
+                                    "No backend for this device.",
+                                )
+                            })?;
                         (id, backend)
                     }
                 };
@@ -1430,6 +1494,7 @@ impl EmulatorHub {
                 }
                 if let Some(selected) = &selected {
                     record.form_factor = selected.form_factor;
+                    record.kind = selected.kind;
                 }
             }
         }
@@ -1585,7 +1650,10 @@ impl EmulatorHubApi for EmulatorHub {
                 }),
             }
         }
-        Ok(DeviceList { devices, setup })
+        Ok(DeviceList {
+            devices,
+            setup: merge_setup(setup),
+        })
     }
 
     fn attach(&self, request: AttachRequest) -> Result<AttachOutcome, EmulatorError> {
@@ -1681,6 +1749,24 @@ impl EmulatorHubApi for EmulatorHub {
     fn input_blocked(&self, device: &DeviceId) -> Option<String> {
         let backend = self.inner.lock().devices.get(device).map(|r| r.backend)?;
         self.inner.backends[backend].input_blocked(device)
+    }
+
+    fn keep_stream_live(&self, device: &DeviceId) -> Option<Box<dyn Send>> {
+        Some(Box::new(self.hold_stream(device)))
+    }
+
+    fn is_stream_paused(&self, device: &DeviceId) -> bool {
+        self.stream_paused(device)
+    }
+
+    fn recording(&self, device: &DeviceId) -> Option<RecordingState> {
+        let backend = self.inner.lock().devices.get(device).map(|r| r.backend)?;
+        self.inner.backends[backend].recording(device)
+    }
+
+    fn screen_note(&self, device: &DeviceId) -> Option<String> {
+        let backend = self.inner.lock().devices.get(device).map(|r| r.backend)?;
+        self.inner.backends[backend].screen_note(device)
     }
 
     fn device_action(

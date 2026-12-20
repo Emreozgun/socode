@@ -29,6 +29,7 @@ pub mod ios;
 pub mod ios_device;
 pub mod keyboard;
 pub mod mach;
+pub mod recording;
 pub mod video;
 
 pub use error::{EmulatorError, ErrorCode};

@@ -755,3 +755,96 @@ fn concurrent_boots_share_one_launch() {
         backend.shutdown(&outcomes[0].device).unwrap();
     }
 }
+
+/// L2 and L3 (R5): a recording through the backend action lands in the
+/// folder as a playable file and leaves nothing on the device; the log
+/// stream's command line runs and prints logcat lines.
+fn recording_and_log_stream(backend: &AndroidBackend, device: &DeviceId) {
+    use crate::contract::DeviceAction;
+    let folder = std::env::temp_dir().join(format!("socode-r5-rec-{}", std::process::id()));
+    let path = folder.join(".socode/recordings/android.mp4");
+    backend
+        .action(device, &DeviceAction::StartRecording { path: path.clone() })
+        .expect("start recording");
+    assert!(backend.recording(device).is_some());
+    std::thread::sleep(Duration::from_secs(4));
+    let done = backend
+        .action(device, &DeviceAction::StopRecording)
+        .expect("stop recording");
+    log("recording", &done);
+    let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    assert!(size > 1000, "{size} bytes");
+    assert!(backend.recording(device).is_none());
+    let left = backend
+        .adb()
+        .unwrap()
+        .shell(
+            &device.0,
+            "ls /sdcard/ | grep socode-recording",
+            Duration::from_secs(10),
+        )
+        .unwrap();
+    assert!(
+        left.stdout_text().trim().is_empty(),
+        "{}",
+        left.stdout_text()
+    );
+
+    let stream = backend
+        .action(device, &DeviceAction::LogStream { pid: None })
+        .unwrap();
+    let argv: Vec<String> = serde_json::from_value(stream["argv"].clone()).unwrap();
+    let mut child = std::process::Command::new(&argv[0])
+        .args(&argv[1..])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = child.stdout.take().unwrap();
+    let mut buf = [0u8; 4096];
+    let n = std::io::Read::read(&mut out, &mut buf).unwrap();
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(n > 0, "logcat printed nothing");
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+#[ignore = "needs the diavo_api36 AVD"]
+fn diavo_api36_recording() {
+    with_device("diavo_api36", recording_and_log_stream);
+}
+
+#[test]
+#[ignore = "needs the Pixel_4_XL_API_33 AVD"]
+fn pixel_4_xl_api_33_recording() {
+    with_device("Pixel_4_XL_API_33", recording_and_log_stream);
+}
+
+/// L2: past screenrecord's 3-minute limit the recording goes on in a
+/// second file (about 3.5 minutes; run it with `cargo test`, it outlasts
+/// nextest's limit).
+#[test]
+#[ignore = "needs the diavo_api36 AVD; takes 4 minutes"]
+fn diavo_api36_recording_segments() {
+    with_device("diavo_api36", |backend, device| {
+        use crate::contract::DeviceAction;
+        let folder = std::env::temp_dir().join(format!("socode-r5-seg-{}", std::process::id()));
+        let path = folder.join("long.mp4");
+        backend
+            .action(device, &DeviceAction::StartRecording { path: path.clone() })
+            .unwrap();
+        std::thread::sleep(Duration::from_secs(195));
+        assert_eq!(backend.recording(device).map(|r| r.segments), Some(2));
+        let done = backend
+            .action(device, &DeviceAction::StopRecording)
+            .unwrap();
+        log("segments", &done);
+        let paths = done["paths"].as_array().unwrap();
+        assert_eq!(paths.len(), 2, "{done}");
+        for path in paths {
+            let size = std::fs::metadata(path.as_str().unwrap()).unwrap().len();
+            assert!(size > 1000, "{path}: {size} bytes");
+        }
+        let _ = std::fs::remove_dir_all(&folder);
+    });
+}

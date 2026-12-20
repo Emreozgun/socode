@@ -9,7 +9,7 @@ use crate::contract::{
     FrameSource, InputEvent, LogQuery, Orientation, Platform, StopScope, StreamKind,
 };
 use crate::error::{EmulatorError, ErrorCode};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -471,12 +471,10 @@ fn a_failed_mirror_keeps_the_session_with_a_note() {
     let (backend, _, screens) = backend("wired");
     screens.fail.store(true, Ordering::SeqCst);
     backend.start_session(&iphone()).unwrap();
-    assert!(
-        backend
-            .screen_note(&iphone())
-            .unwrap()
-            .contains("did not appear")
-    );
+    assert!(backend
+        .screen_note(&iphone())
+        .unwrap()
+        .contains("did not appear"));
 }
 
 #[test]
@@ -700,7 +698,7 @@ fn real_devicectl_read_only() {
 #[cfg(target_os = "macos")]
 #[test]
 fn capture_device_is_picked_by_udid_or_as_the_only_ios_screen() {
-    use super::capture::{CaptureDeviceInfo, pick_capture_device};
+    use super::capture::{pick_capture_device, CaptureDeviceInfo};
     let info = |id: &str, model: &str| CaptureDeviceInfo {
         unique_id: id.into(),
         name: "Test iPhone".into(),

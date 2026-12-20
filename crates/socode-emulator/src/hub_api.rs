@@ -13,8 +13,8 @@
 //! `worktree_cwd`, else its `cwd` (task.md, D1-D15).
 
 use crate::contract::{
-    Device, DeviceAction, DeviceId, EmulatorBackend, FrameSource, InputSink, Orientation, Platform,
-    SetupProblem, Subscription,
+    Device, DeviceAction, DeviceId, DeviceKind, EmulatorBackend, FrameSource, InputSink,
+    Orientation, Platform, RecordingState, SetupProblem, Subscription,
 };
 use crate::error::EmulatorError;
 use serde::{Deserialize, Serialize};
@@ -128,6 +128,8 @@ pub struct SessionView {
     pub platform: Platform,
     pub state: SessionState,
     pub orientation: Orientation,
+    /// Simulator, emulator or physical device (added in round 2).
+    pub kind: DeviceKind,
     /// The live frame's size in pixels, once known.
     pub screen: Option<(u32, u32)>,
     pub booted_by_socode: bool,
@@ -304,6 +306,33 @@ pub trait EmulatorHubApi: Send + Sync {
     /// C10: why input cannot reach a started session's device now (Xcode's
     /// Device Hub), for the tab's notice. Added by P6.
     fn input_blocked(&self, device: &DeviceId) -> Option<String> {
+        let _ = device;
+        None
+    }
+
+    /// L9 (round 2): keeps `device`'s stream live (resumed if paused) until
+    /// the answer drops; `emulator_screenshot` holds it while it reads.
+    fn keep_stream_live(&self, device: &DeviceId) -> Option<Box<dyn Send>> {
+        let _ = device;
+        None
+    }
+
+    /// L9 (round 2): whether `device`'s stream is paused now (no tab draws
+    /// it).
+    fn is_stream_paused(&self, device: &DeviceId) -> bool {
+        let _ = device;
+        false
+    }
+
+    /// L2: the device's recording in progress (cheap; added in round 2).
+    fn recording(&self, device: &DeviceId) -> Option<RecordingState> {
+        let _ = device;
+        None
+    }
+
+    /// Why the device's session shows no screen (a physical iPhone without
+    /// a cable), shown in place of it (cheap; added in round 2).
+    fn screen_note(&self, device: &DeviceId) -> Option<String> {
         let _ = device;
         None
     }

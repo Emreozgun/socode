@@ -78,6 +78,22 @@ pub struct Hid {
     button: Option<IndigoButton>,
     arbitrary: Option<IndigoHidArbitrary>,
     keyboard: Option<IndigoKeyboard>,
+    /// The digitizer touches go to: the main display's, or on an iPhone
+    /// Duo the panel the capture shows (L5, [`digitizer_target`]).
+    digitizer: std::sync::atomic::AtomicU32,
+}
+
+/// The digitizer for a captured screen of `width` x `height` pixels: an
+/// iPhone Duo's cover or inner panel has its own touch target (R3,
+/// `guest::duo::touch_target`); every other screen uses the main display's.
+/// Unverified on a real Duo (it needs an iOS 27.1 runtime).
+pub fn digitizer_target(width: u32, height: u32) -> u32 {
+    #[cfg(unix)]
+    if let Some(target) = super::guest::duo::touch_target(width, height) {
+        return target;
+    }
+    let _ = (width, height);
+    TARGET_DIGITIZER
 }
 
 // SAFETY: the client is used from one thread at a time (the helper's
@@ -126,7 +142,20 @@ impl Hid {
                 .map(|f| unsafe { std::mem::transmute::<*mut c_void, IndigoHidArbitrary>(f) }),
             keyboard: keyboard
                 .map(|f| unsafe { std::mem::transmute::<*mut c_void, IndigoKeyboard>(f) }),
+            digitizer: std::sync::atomic::AtomicU32::new(TARGET_DIGITIZER),
         })
+    }
+
+    /// Follows the captured screen's size (see [`digitizer_target`]).
+    pub fn set_screen(&self, width: u32, height: u32) {
+        self.digitizer.store(
+            digitizer_target(width, height),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
+    fn digitizer(&self) -> u32 {
+        self.digitizer.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Hands a factory-made message to the guest; the client frees it.
@@ -159,7 +188,7 @@ impl Hid {
             (self.mouse)(
                 &point,
                 std::ptr::null(),
-                TARGET_DIGITIZER,
+                self.digitizer(),
                 phase.event_type(),
                 1.0,
                 1.0,
@@ -191,7 +220,7 @@ impl Hid {
             (self.mouse)(
                 &a,
                 &b,
-                TARGET_DIGITIZER,
+                self.digitizer(),
                 phase.event_type(),
                 1.0,
                 1.0,
@@ -374,6 +403,13 @@ pub fn rotate(device: &AnyObject, orientation: u32) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_duo_panel_gets_its_own_digitizer() {
+        assert_eq!(digitizer_target(1206, 2622), TARGET_DIGITIZER);
+        assert_eq!(digitizer_target(1398, 2034), 0x4000_0001);
+        assert_eq!(digitizer_target(2853, 2007), 0x4000_0003);
+    }
 
     fn word(buffer: &[u8; 112], at: usize) -> u32 {
         u32::from_ne_bytes(buffer[at..at + 4].try_into().unwrap())

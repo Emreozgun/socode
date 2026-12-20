@@ -259,14 +259,11 @@ impl InputSink for NoInput {
     }
 }
 
-/// The session's stream kind. The contract has no variant for a capture
-/// device yet; until it gains one, a session names itself like a stream
-/// without a helper process (the hub only reads the helper pid of
-/// `IosSurface` sessions).
+/// The session's stream kind: the screen capture device in SOCode's own
+/// process (no helper).
 pub fn stream_kind(udid: &str) -> StreamKind {
-    StreamKind::Scrcpy {
-        local_port: 0,
-        socket_name: format!("ios-device-capture:{udid}"),
+    StreamKind::ScreenCapture {
+        udid: udid.to_string(),
     }
 }
 
@@ -477,6 +474,10 @@ impl EmulatorBackend for IosDeviceBackend {
             .then(|| Arc::new(NoInput) as Arc<dyn InputSink>)
     }
 
+    fn screen_note(&self, device: &DeviceId) -> Option<String> {
+        IosDeviceBackend::screen_note(self, device)
+    }
+
     fn input_blocked(&self, _device: &DeviceId) -> Option<String> {
         None
     }
@@ -673,7 +674,17 @@ impl EmulatorBackend for IosDeviceBackend {
                 self.run(devicectl::uninstall_args(&known.udid, app))?;
                 Ok(json!({ "app": app }))
             }
+            DeviceAction::DeviceInfo => self.info(device),
             DeviceAction::FrontmostApp
+            | DeviceAction::StartRecording { .. }
+            | DeviceAction::StopRecording
+            | DeviceAction::LogStream { .. }
+            | DeviceAction::Audio(_)
+            | DeviceAction::Displays
+            | DeviceAction::SetDisplay(_)
+            | DeviceAction::AccessibilitySettings { .. }
+            | DeviceAction::Camera(_)
+            | DeviceAction::Pose { .. }
             | DeviceAction::SoftwareKeyboard
             | DeviceAction::RepairInput
             | DeviceAction::MemoryWarning

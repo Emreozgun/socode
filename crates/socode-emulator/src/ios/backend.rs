@@ -574,6 +574,8 @@ pub struct IosBackend {
     sessions: Mutex<HashMap<String, Arc<IosSession>>>,
     probe: OnceLock<Result<Probe, String>>,
     device_hub: Mutex<HashMap<String, (Instant, bool)>>,
+    /// L2: screen recordings, by UDID.
+    recordings: crate::recording::Recordings,
 }
 
 impl Default for IosBackend {
@@ -629,6 +631,7 @@ impl IosBackend {
             sessions: Mutex::default(),
             probe: OnceLock::new(),
             device_hub: Mutex::default(),
+            recordings: crate::recording::Recordings::default(),
         }
     }
 
@@ -1253,6 +1256,13 @@ impl EmulatorBackend for IosBackend {
     }
 
     fn stop_session(&self, device: &DeviceId, scope: StopScope) {
+        // L2, L1, L5: what runs for the device ends with its session (the
+        // recording is finished first, while the simulator still runs).
+        self.recordings.stop_quietly(device.as_str());
+        #[cfg(target_os = "macos")]
+        let _ = super::guest::camera::camera_stop(self.simctl(), device.as_str(), false);
+        #[cfg(unix)]
+        super::guest::duo::stop(device.as_str());
         let session = self
             .sessions
             .lock()
@@ -1292,6 +1302,10 @@ impl EmulatorBackend for IosBackend {
         let _ = std::thread::Builder::new()
             .name("socode-sim-pause".into())
             .spawn(move || session.sync_pause());
+    }
+
+    fn recording(&self, device: &DeviceId) -> Option<crate::contract::RecordingState> {
+        self.recordings.state(device.as_str())
     }
 
     fn input_sink(&self, device: &DeviceId) -> Option<Arc<dyn InputSink>> {
@@ -1595,10 +1609,147 @@ impl EmulatorBackend for IosBackend {
                 self.repair_input(device, true)?;
                 done()
             }
-            DeviceAction::ClearData { .. } | DeviceAction::Panel(_) => {
-                Err(action.unsupported(Platform::Ios))
+            DeviceAction::StartRecording { path } => {
+                let xcrun = self.simctl().xcrun.clone();
+                let state = self.recordings.start(udid, path, |path| {
+                    Ok(Box::new(crate::recording::SimctlRecording::start(
+                        &xcrun, udid, path,
+                    )?)
+                        as Box<dyn crate::recording::ActiveRecording>)
+                })?;
+                Ok(serde_json::to_value(state).unwrap_or_default())
+            }
+            DeviceAction::StopRecording => {
+                let done = self.recordings.stop(udid)?;
+                Ok(serde_json::to_value(done).unwrap_or_default())
+            }
+            DeviceAction::LogStream { pid } => {
+                let mut argv = vec![self.simctl().xcrun.to_string_lossy().into_owned()];
+                argv.extend(crate::recording::ios_log_stream_args(udid, *pid));
+                Ok(json!({"argv": argv, "title": "log stream"}))
+            }
+            DeviceAction::AccessibilitySettings { change } => {
+                use super::guest::ax;
+                let settings = match change {
+                    Some((key, value)) => ax::set_ax_setting(self.simctl(), udid, key, value)?,
+                    None => ax::ax_settings(self.simctl(), udid)?,
+                };
+                Ok(json!({"settings": settings}))
+            }
+            DeviceAction::Camera(camera) => self.camera(udid, camera),
+            DeviceAction::Pose {
+                name,
+                hinge_degrees,
+            } => self.pose(udid, name.as_deref(), *hinge_degrees),
+            DeviceAction::ClearData { .. }
+            | DeviceAction::Panel(_)
+            | DeviceAction::Audio(_)
+            | DeviceAction::Displays
+            | DeviceAction::SetDisplay(_)
+            | DeviceAction::DeviceInfo => Err(action.unsupported(Platform::Ios)),
+        }
+    }
+}
+
+/// L1 and L5 for the tools and the tab.
+impl IosBackend {
+    #[cfg(target_os = "macos")]
+    fn camera(
+        &self,
+        udid: &str,
+        action: &crate::contract::CameraAction,
+    ) -> Result<Value, EmulatorError> {
+        use super::guest::camera::{self, CameraSource};
+        use crate::contract::{CameraAction, CameraFeed};
+        let source = |feed: &CameraFeed| match feed {
+            CameraFeed::Image(path) => CameraSource::Image(path.clone()),
+            CameraFeed::Video(path) => CameraSource::Video(path.clone()),
+            CameraFeed::TestPattern => CameraSource::TestPattern,
+        };
+        match action {
+            CameraAction::Status => {}
+            CameraAction::Inject { app, feed } => {
+                camera::camera_inject(self.simctl(), udid, app, source(feed))?;
+            }
+            CameraAction::SetFeed(feed) => camera::camera_set_source(udid, source(feed))?,
+            CameraAction::Stop { relaunch } => {
+                camera::camera_stop(self.simctl(), udid, *relaunch)?;
             }
         }
+        Ok(json!({
+            "camera": camera::camera_status(udid),
+            "error": camera::camera_error(udid),
+        }))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn camera(
+        &self,
+        _udid: &str,
+        _action: &crate::contract::CameraAction,
+    ) -> Result<Value, EmulatorError> {
+        Err(EmulatorError::unsupported(
+            "The simulated camera needs macOS.",
+        ))
+    }
+
+    /// The simulator's device type identifier.
+    fn device_type(&self, udid: &str) -> Result<Option<String>, EmulatorError> {
+        let list = self.simctl().list_devices(simctl::LIST_TIMEOUT)?;
+        let (_, entry) = list
+            .entry(udid)
+            .ok_or_else(|| not_found(&DeviceId::new(udid)))?;
+        Ok(entry.device_type_identifier.clone())
+    }
+
+    #[cfg(unix)]
+    fn pose(
+        &self,
+        udid: &str,
+        name: Option<&str>,
+        hinge_degrees: Option<f64>,
+    ) -> Result<Value, EmulatorError> {
+        use super::guest::duo;
+        let device_type = self.device_type(udid)?;
+        if !device_type.as_deref().is_some_and(duo::is_duo) {
+            return Err(EmulatorError::unsupported(format!(
+                "Poses need an iPhone Duo simulator (it needs an iOS {} runtime or newer).",
+                duo::MIN_RUNTIME
+            )));
+        }
+        match (name, hinge_degrees) {
+            (Some(_), Some(_)) => {
+                return Err(EmulatorError::invalid_argument(
+                    "Give a pose or hinge_degrees, not both.",
+                ))
+            }
+            (Some(name), None) => {
+                let pose = duo::pose(name).ok_or_else(|| {
+                    EmulatorError::invalid_argument(format!(
+                        "Unknown pose {name:?}; use one of {}.",
+                        duo::poses()
+                            .iter()
+                            .map(|p| p.name)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ))
+                })?;
+                duo::set_pose(self.simctl(), udid, &pose)?;
+            }
+            (None, Some(degrees)) => duo::set_hinge_angle(self.simctl(), udid, degrees)?,
+            (None, None) => {}
+        }
+        Ok(json!({"poses": duo::poses(), "hinge_degrees": duo::hinge_angle(udid)}))
+    }
+
+    #[cfg(not(unix))]
+    fn pose(
+        &self,
+        _udid: &str,
+        _name: Option<&str>,
+        _hinge_degrees: Option<f64>,
+    ) -> Result<Value, EmulatorError> {
+        Err(EmulatorError::unsupported("Poses need macOS."))
     }
 }
 

@@ -162,6 +162,10 @@ pub struct AndroidBackend {
     facts: Mutex<HashMap<String, DeviceFacts>>,
     /// The last listing, for `owns`.
     known: Mutex<Vec<Device>>,
+    /// L2: screen recordings, by device id.
+    recordings: crate::recording::Recordings,
+    /// L9: serials whose stream no tab draws.
+    paused: Mutex<std::collections::HashSet<String>>,
 }
 
 impl Default for AndroidBackend {
@@ -200,6 +204,8 @@ impl AndroidBackend {
             booting: Mutex::new(Vec::new()),
             facts: Mutex::new(HashMap::new()),
             known: Mutex::new(Vec::new()),
+            recordings: crate::recording::Recordings::default(),
+            paused: Mutex::default(),
         }
     }
 
@@ -791,6 +797,9 @@ impl AndroidBackend {
                 old.sink.retarget(&session);
                 old.session.retire();
                 session.go_live();
+                if self.is_paused(&serial) {
+                    session.set_paused(true);
+                }
                 Ok(info)
             });
             match result {
@@ -932,6 +941,126 @@ impl AndroidBackend {
     pub fn orphaned_launches(&self) -> Vec<avd::LaunchRecord> {
         avd::orphaned_records(&self.data_dir())
     }
+
+    fn is_paused(&self, serial: &str) -> bool {
+        self.paused
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(serial)
+    }
+
+    /// L7 for the tools and the tab: applies what `change` gives (audio on
+    /// or off, mute, source) and answers the audio state as JSON.
+    pub fn change_audio(
+        &self,
+        device: &DeviceId,
+        change: &crate::contract::AudioChange,
+    ) -> Result<serde_json::Value, EmulatorError> {
+        if let Some(source) = &change.source {
+            self.set_audio_source(device, parse_audio_source(source)?)?;
+        }
+        if let Some(enabled) = change.enabled {
+            self.set_audio(device, enabled)?;
+        }
+        if let Some(muted) = change.muted {
+            self.set_audio_muted(device, muted)?;
+        }
+        Ok(audio_json(&self.audio(device)?))
+    }
+
+    /// L2: starts recording the screen into `path` in 3-minute segments.
+    fn start_recording(
+        &self,
+        device: &DeviceId,
+        path: &Path,
+    ) -> Result<crate::contract::RecordingState, EmulatorError> {
+        use crate::recording::{AdbSegments, SegmentedRecording};
+        let serial = self.serial_for(device)?;
+        let adb = self.adb()?.path().to_path_buf();
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let token = format!(
+            "{:x}{:x}{}",
+            std::process::id(),
+            now_epoch_secs(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        self.recordings.start(device.as_str(), path, |path| {
+            let runner = Arc::new(AdbSegments { adb, serial });
+            Ok(Box::new(SegmentedRecording::start(runner, &token, path)?)
+                as Box<dyn crate::recording::ActiveRecording>)
+        })
+    }
+}
+
+/// An audio source by its name in the tools: `auto`, `output`, `playback`.
+pub fn parse_audio_source(name: &str) -> Result<AudioSource, EmulatorError> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "auto" => Ok(AudioSource::Auto),
+        "output" => Ok(AudioSource::Output),
+        "playback" => Ok(AudioSource::Playback),
+        other => Err(EmulatorError::invalid_argument(format!(
+            "Unknown audio source {other:?}; use auto, output or playback."
+        ))),
+    }
+}
+
+fn audio_source_name(source: AudioSource) -> &'static str {
+    match source {
+        AudioSource::Auto => "auto",
+        AudioSource::Output => "output",
+        AudioSource::Playback => "playback",
+    }
+}
+
+/// The audio state the tools answer: `{enabled, muted, source, status,
+/// reason?, output_error?}`; `status` is `off`, `starting`, `playing` or
+/// `unavailable` (with `reason`).
+pub fn audio_json(audio: &AndroidAudio) -> serde_json::Value {
+    let (status, reason) = match &audio.status {
+        AudioStatus::Off => ("off", None),
+        AudioStatus::Starting => ("starting", None),
+        AudioStatus::Playing => ("playing", None),
+        AudioStatus::Unavailable(why) => ("unavailable", Some(why.clone())),
+    };
+    let mut value = serde_json::json!({
+        "enabled": audio.enabled,
+        "muted": audio.muted,
+        "source": audio_source_name(audio.source),
+        "status": status,
+    });
+    if let Some(reason) = reason {
+        value["reason"] = reason.into();
+    }
+    if let Some(error) = &audio.output_error {
+        value["output_error"] = error.clone().into();
+    }
+    value
+}
+
+/// The displays the tools answer: `{displays: [{id, width?, height?, dpi?,
+/// kind?, name?}], display_id}`.
+pub fn displays_json(displays: &[AndroidDisplay], current: u32) -> serde_json::Value {
+    let list: Vec<serde_json::Value> = displays
+        .iter()
+        .map(|d| {
+            let mut row = serde_json::json!({"id": d.id});
+            if let Some((width, height)) = d.size {
+                row["width"] = width.into();
+                row["height"] = height.into();
+            }
+            if let Some(dpi) = d.dpi {
+                row["dpi"] = dpi.into();
+            }
+            if let Some(kind) = &d.kind {
+                row["kind"] = kind.clone().into();
+            }
+            if let Some(name) = &d.name {
+                row["name"] = name.clone().into();
+            }
+            row
+        })
+        .collect();
+    serde_json::json!({"displays": list, "display_id": current})
 }
 
 /// D25's panels (the contract's [`PanelAction`]).
@@ -1244,9 +1373,15 @@ impl EmulatorBackend for AndroidBackend {
     }
 
     fn stop_session(&self, device: &DeviceId, _scope: StopScope) {
+        // L2: the file is finished and pulled while the device still runs.
+        self.recordings.stop_quietly(device.as_str());
         let Ok(serial) = self.serial_for(device) else {
             return;
         };
+        self.paused
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&serial);
         let stream = self
             .streams
             .lock()
@@ -1332,6 +1467,37 @@ impl EmulatorBackend for AndroidBackend {
 
     fn frame_source(&self, device: &DeviceId) -> Option<FrameSource> {
         self.session(device).map(|session| session.frames())
+    }
+
+    /// L9: while no tab draws the device, its video packets are dropped
+    /// before decoding; a resume asks the server for a key frame
+    /// (`RESET_VIDEO`), so a picture comes at once. Never blocks: the
+    /// control message goes out on a thread of its own.
+    fn pause_stream(&self, device: &DeviceId, paused: bool) {
+        // An `avd:` id would need adb to find its serial; the hub always
+        // passes the running serial.
+        let serial = device.as_str().to_string();
+        {
+            let mut set = self.paused.lock().unwrap_or_else(|e| e.into_inner());
+            let changed = if paused {
+                set.insert(serial.clone())
+            } else {
+                set.remove(&serial)
+            };
+            if !changed {
+                return;
+            }
+        }
+        let Some(stream) = self.live_stream(&serial) else {
+            return;
+        };
+        let _ = std::thread::Builder::new()
+            .name("socode-scrcpy-pause".into())
+            .spawn(move || stream.session.set_paused(paused));
+    }
+
+    fn recording(&self, device: &DeviceId) -> Option<crate::contract::RecordingState> {
+        self.recordings.state(device.as_str())
     }
 
     fn input_sink(&self, device: &DeviceId) -> Option<Arc<dyn InputSink>> {
@@ -1662,10 +1828,38 @@ impl EmulatorBackend for AndroidBackend {
             DeviceAction::ClearData { app } => self.clear_data(device, app).and_then(|_| done()),
             DeviceAction::Uninstall { app } => self.uninstall(device, app).and_then(|_| done()),
             DeviceAction::Panel(panel) => self.panel(device, *panel).and_then(|_| done()),
+            DeviceAction::StartRecording { path } => {
+                let state = self.start_recording(device, path)?;
+                Ok(serde_json::to_value(state).unwrap_or_default())
+            }
+            DeviceAction::StopRecording => {
+                let done = self.recordings.stop(device.as_str())?;
+                Ok(serde_json::to_value(done).unwrap_or_default())
+            }
+            DeviceAction::LogStream { pid } => {
+                let serial = self.serial_for(device)?;
+                let adb = self.adb()?;
+                let mut argv = vec![adb.path().to_string_lossy().into_owned()];
+                argv.extend(crate::recording::android_log_stream_args(&serial, *pid));
+                Ok(json!({"argv": argv, "title": format!("logcat {serial}")}))
+            }
+            DeviceAction::Audio(change) => self.change_audio(device, change),
+            DeviceAction::Displays => {
+                let displays = self.displays(device)?;
+                Ok(displays_json(&displays, self.display_id(device)?))
+            }
+            DeviceAction::SetDisplay(id) => {
+                self.set_display(device, *id)?;
+                done()
+            }
             DeviceAction::Push { .. }
             | DeviceAction::MemoryWarning
             | DeviceAction::SoftwareKeyboard
-            | DeviceAction::RepairInput => Err(action.unsupported(Platform::Android)),
+            | DeviceAction::RepairInput
+            | DeviceAction::AccessibilitySettings { .. }
+            | DeviceAction::Camera(_)
+            | DeviceAction::Pose { .. }
+            | DeviceAction::DeviceInfo => Err(action.unsupported(Platform::Android)),
         }
     }
 }
@@ -1712,6 +1906,54 @@ mod tests {
         assert!(check_unit(0.0, 1.0).is_ok());
         assert!(check_unit(1.01, 0.5).is_err());
         assert!(check_unit(f64::NAN, 0.5).is_err());
+    }
+
+    #[test]
+    fn audio_and_display_answers() {
+        assert_eq!(
+            parse_audio_source(" Playback ").unwrap(),
+            AudioSource::Playback
+        );
+        assert_eq!(
+            parse_audio_source("mic").unwrap_err().code,
+            ErrorCode::InvalidArgument
+        );
+        let audio = AndroidAudio {
+            enabled: true,
+            muted: false,
+            source: AudioSource::Output,
+            status: AudioStatus::Unavailable("Android 10".into()),
+            output_error: None,
+            stats: None,
+        };
+        assert_eq!(
+            audio_json(&audio),
+            serde_json::json!({"enabled": true, "muted": false, "source": "output",
+                "status": "unavailable", "reason": "Android 10"})
+        );
+        let displays = [
+            AndroidDisplay {
+                id: 0,
+                size: Some((1080, 2400)),
+                dpi: None,
+                kind: Some("internal".into()),
+                name: None,
+            },
+            AndroidDisplay {
+                id: 2,
+                size: None,
+                dpi: Some(142),
+                kind: None,
+                name: Some("Overlay #1".into()),
+            },
+        ];
+        assert_eq!(
+            displays_json(&displays, 2),
+            serde_json::json!({"displays": [
+                {"id": 0, "width": 1080, "height": 2400, "kind": "internal"},
+                {"id": 2, "dpi": 142, "name": "Overlay #1"}
+            ], "display_id": 2})
+        );
     }
 
     #[test]

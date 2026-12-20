@@ -673,3 +673,57 @@ fn home_closes_the_app_switcher() {
     }
     backend.stop_session(&device, StopScope::default());
 }
+
+/// L2 and L3 (R5): `simctl io recordVideo` writes the file once stopped,
+/// and the log stream's command line prints unified log lines.
+#[test]
+#[ignore = "needs SOCODE_TEST_SIM_UDID"]
+fn recording_and_log_stream() {
+    use crate::contract::DeviceAction;
+    let (backend, device) = attached();
+    let folder = std::env::temp_dir().join(format!("socode-r5-rec-{}", std::process::id()));
+    let path = folder.join(".socode/recordings/ios.mp4");
+    backend
+        .action(
+            &device,
+            &DeviceAction::StartRecording { path: path.clone() },
+        )
+        .expect("start recording");
+    assert!(backend.recording(&device).is_some());
+    std::thread::sleep(Duration::from_secs(3));
+    backend
+        .action(&device, &DeviceAction::StopRecording)
+        .expect("stop recording");
+    let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    assert!(size > 1000, "{size} bytes");
+    // A session stopping ends a recording too.
+    backend
+        .action(
+            &device,
+            &DeviceAction::StartRecording {
+                path: folder.join("b.mp4"),
+            },
+        )
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    backend.stop_session(&device, StopScope::default());
+    assert!(backend.recording(&device).is_none());
+    assert!(std::fs::metadata(folder.join("b.mp4")).is_ok_and(|m| m.len() > 0));
+
+    let stream = backend
+        .action(&device, &DeviceAction::LogStream { pid: None })
+        .unwrap();
+    let argv: Vec<String> = serde_json::from_value(stream["argv"].clone()).unwrap();
+    let mut child = std::process::Command::new(&argv[0])
+        .args(&argv[1..])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = child.stdout.take().unwrap();
+    let mut buf = [0u8; 4096];
+    let n = std::io::Read::read(&mut out, &mut buf).unwrap();
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(n > 0, "log stream printed nothing");
+    let _ = std::fs::remove_dir_all(&folder);
+}
