@@ -944,7 +944,7 @@ mod tests {
         let server = plugin_server(&[".socodeorder"], "chart_ls");
         let path = Path::new("/project/values.socodeorder");
         assert_eq!(Language::of(path), None);
-        set_plugin_servers(&[server.clone()]);
+        set_plugin_servers(std::slice::from_ref(&server));
         let language = Language::of(path).unwrap();
         assert_eq!(language, Language::Other("socodeorder"));
         assert_eq!(language.id(), "socodeorder");
