@@ -35,7 +35,7 @@ not understand.
 | `contributes` | object | no | 0.1.0 | See [contribution-points.md](contribution-points.md). |
 | `capabilities` | object[] | no | 0.1.0 | See [§7](#7-capabilities). At most 32. |
 | `requires` | string[] | no | 0.1.0 | Plugin keys (`<publisher>.<id>`) that must be on for this plugin to run; at most 16, not its own. See [§7.1](#71-requires). |
-| `limits` | object | no | 0.1.0 | `script` only: `{ "memoryMiB": 16–256 }` (default 64), the QuickJS heap. |
+| `limits` | object | no | 0.1.0 | `script`: `{ "memoryMiB": 16–256 }` (default 64), the QuickJS heap. `native`: `{ "memoryMiB": 128–16384, "cpuPercent": 25–800 }` (defaults 2048 and 100), the program and every process it starts; CPU is in percent of one core, averaged over a minute. Over memory on two samples in a row (2 s apart) stops the worker; over CPU lowers its priority, then stops it (see [security.md](security.md) §8). Refused on other tiers. |
 | `isolate` | boolean | no | 0.1.0 | `script` only: run this plugin in its own `plugin-host` process. |
 | `icon` | string | no | 0.1.0 | See [§8](#8-images). |
 | `cover` | object | no | 0.1.0 | See [§8](#8-images). |

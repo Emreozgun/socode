@@ -193,6 +193,7 @@ fn status(key: &str, cx: &App) -> Value {
         "worker": worker,
         "running": plugin_workers::running(key, cx),
         "lastFailure": last_failure,
+        "usage": socode_core::plugin_limits::usage(key),
         "revision": loaded.map(|l| l.content_hash.clone()),
         "fingerprint": plugin.fingerprint(),
     })

@@ -247,8 +247,9 @@ worker                                   host
 | Frame size, request | 64 KiB | `too_large` |
 | Frame size, result | 1 MiB | `too_large` |
 | `ui.render` / `ui.patch` | 512 KiB | render refused, `ui.ack accepted:false` |
-| Throughput per plugin | 2 MiB/s and 500 messages/s, measured over 10 s | `rate_limited` with `retryAfterMs`; sustained abuse restarts the worker |
-| Pending requests per direction | 256 | `rate_limited` |
+| Throughput per plugin | 2 MiB/s and 500 messages/s: 20 MiB and 5 000 frames per sliding 10 s window, counting every frame the worker sends | a request is answered `rate_limited` with `retryAfterMs` (until the window has room again); events and `log` lines are dropped, with one note per window in the plugin's log; answers to the host's requests always pass. Over budget for 30 s within a minute stops the worker, which counts as a crash (a resident one restarts with backoff) |
+| Worker → host calls running at once | 64 per worker | `rate_limited`, `retryAfterMs` 100 |
+| Host → worker requests waiting in `plugin-host` | 256 per script plugin | `rate_limited`, `retryAfterMs` 100 |
 | `init` | 10 s | the start counts as a failure |
 | `command.invoke` | 30 s | `timeout`, the call is cancelled |
 | `event.deliver` | 5 min, 64 pending | over 64 pending, further events to that worker are dropped and logged on its card |

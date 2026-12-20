@@ -159,8 +159,9 @@ These are limits the host enforces, not goals.
 | UI tree apply | at most once per frame, latest revision wins | older revisions are dropped |
 | Hidden mode or panel | no renders or stream updates are drawn | the last state is drawn when it shows again |
 | Log streams | batched by the plugin SDK in 16 ms windows; the host keeps a ring buffer (default 100 000 lines) and draws only visible rows | oldest lines drop |
-| Messages per plugin | 64 KiB per request, 1 MiB per result, 2 MiB/s and 500 messages/s sustained | `rate_limited` |
+| Messages per plugin | 64 KiB per request, 1 MiB per result, 2 MiB/s and 500 messages/s over a 10 s window, 64 calls to the host at once | `rate_limited` (events dropped); 30 s over within a minute stops the worker |
 | UI tree | 5 000 nodes, depth 64, 512 KiB | render refused, last good tree stays |
+| Native plugin process tree | `limits.memoryMiB` (default 2048) and `limits.cpuPercent` of one core averaged over a minute (default 100), measured every 2 s | memory: stopped after two samples over; CPU: nice 20, then stopped after another minute over twice the limit or 5 minutes over it |
 
 Each plugin's card shows its memory, average and slowest response, and how
 many times it missed a hook deadline, so a slow plugin is visible by name.
@@ -419,7 +420,8 @@ Decided while writing the reference pages and the P0 crate; the pages and
 **Manifest extras:** `keywords` (≤16), `categories` (themes, editors,
 languages, agents, cloud, data, productivity, other), `runtime` (`node`,
 `bun`, `python3`, `deno`; only with a single-file native `main`), `artifacts`
-(`{url, sha256, size}` per target), `limits.memoryMiB` (16–256, script
+(`{url, sha256, size}` per target), `limits.memoryMiB` (16–256 for
+script, 128–16384 for native), `limits.cpuPercent` (25–800, native
 only), `isolate` (script only: own host process). Targets: `darwin-arm64`,
 `darwin-x64`, `linux-x64`, `linux-arm64`, `windows-x64`. `env` entries are
 uppercase names or prefixes of ≥4 characters ending in `*`; `SOCODE_*`,

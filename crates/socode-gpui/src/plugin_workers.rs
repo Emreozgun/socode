@@ -805,6 +805,13 @@ fn exited(key: String, cx: &mut App) {
     let workers = cx.global_mut::<Workers>();
     workers.running.remove(&key);
     let on_purpose = workers.stopping.remove(&key);
+    // Stopped for its CPU or memory limit: its card says so, and events
+    // do not start it again at once.
+    if let Some(reason) = socode_core::plugin_limits::take_stop_reason(&key) {
+        workers.failures.insert(key.clone(), reason);
+        workers.failed_at.insert(key.clone(), Instant::now());
+        cx.refresh_windows();
+    }
     publish_hooks(cx);
     if on_purpose {
         return;

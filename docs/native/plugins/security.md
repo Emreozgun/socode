@@ -262,6 +262,33 @@ The process is started with `posix_spawn` through `socode_core::process`,
 in its own process group, owned by the app (it is killed when the app
 quits), with stdin/stdout for the protocol and stderr into the plugin log.
 
+**CPU and memory** (`socode_core::plugin_limits`, macOS). One watchdog
+thread, running only while a native worker does, measures every 2 s the
+plugin's process tree: its program and its descendants (8 levels, 512
+processes at most), each read with `proc_pid_rusage` (physical footprint, as
+Activity Monitor shows; user + system time).
+
+- Memory over `limits.memoryMiB` (default 2048) on two samples in a row:
+  the worker is killed, its log says "socode: used N MiB, over its limit of
+  M MiB; stopped" and its card says why. A resident plugin restarts with the
+  usual backoff (3 times at most); events do not start it for 30 s.
+- CPU averaged over a minute above `limits.cpuPercent` (default 100, one
+  core): every process of the tree goes to nice 20 ("running at low
+  priority"). Still over twice the limit a minute later, or over the limit
+  for 5 minutes in all, the worker is stopped the same way. Back under for a
+  minute, SOCode tries to restore nice 10; macOS lets only root lower a nice
+  value, so in practice the tree stays at low priority until its worker
+  restarts.
+- The card and `plugin status` (`usage`) show the tree's current memory and
+  CPU.
+
+What is not bounded: disk and network use, open files, and what the
+process may read or write (still everything the user can). Processes that
+leave the tree (reparented to launchd by a double fork) escape the
+measurement. A plugin's `mcpServers` and `languageServers` entries are
+started by agents and the language server registry, not by its worker, and
+have no limits. Elsewhere than macOS nothing is measured yet.
+
 ## 9. Web tier isolation
 
 Each `web` plugin gets its own CEF request context (its own cookies, cache
@@ -296,9 +323,11 @@ Everything that crosses from a plugin to the host is validated before use:
 - **Size limits.** 64 KiB per request, 1 MiB per result, UI trees at most
   5 000 nodes, depth 64, 512 KiB; text props 16 KiB; theme files 64 KiB.
   Parsing is iterative, so a deep tree cannot overflow the stack.
-- **Rate limits.** 500 messages and 2 MiB per second sustained per plugin;
-  past that, calls fail with `rate_limited` and pushes are dropped and
-  logged.
+- **Rate limits.** 500 messages and 2 MiB per second per plugin, measured
+  over 10 s; past that, calls fail with `rate_limited` and pushes are
+  dropped and logged. At most 64 of a plugin's calls to the host run at
+  once (each on its own thread), and a plugin over budget for 30 s within a
+  minute is stopped (`crates/socode-core/src/plugin_rate.rs`).
 - **No raw strings into commands.** Program arguments are lists; terminal
   text is sent as typed text; paths are resolved and checked against scopes
   after following symlinks.
@@ -353,7 +382,7 @@ uninstalls are written to `<data>/Plugins/audit.log`. Both logs rotate at
 
 - **A `native` plugin can do anything your account can**: read your files and
   keys, use the network, start programs. Its capabilities limit only what it
-  asks SOCode to do. Install `native` plugins only from authors you trust;
+  asks SOCode to do; its `limits` bound only its CPU and memory (§8). Install `native` plugins only from authors you trust;
   the consent screen says "Full access" for this reason.
 - **An `mcpServers` or `languageServers` entry runs with the user's
   privileges**, which is why those points need the `native` tier.

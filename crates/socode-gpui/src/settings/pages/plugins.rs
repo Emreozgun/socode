@@ -226,7 +226,22 @@ impl SettingsView {
                 .try_global::<crate::plugin_workers::Workers>()
                 .and_then(|w| w.failures.get(&key).cloned());
             let line = if crate::plugin_workers::running(&key, cx) {
-                small("Its program is running.".into(), 0.55)
+                // A native plugin's use, as last measured (no timer: the
+                // next repaint shows newer numbers).
+                let text = match socode_core::plugin_limits::usage(&key) {
+                    Some(usage) => format!(
+                        "Its program is running · {} MiB · {}% CPU{}",
+                        usage.memory_mib,
+                        usage.cpu_percent,
+                        if usage.throttled {
+                            " · low priority"
+                        } else {
+                            ""
+                        }
+                    ),
+                    None => "Its program is running.".into(),
+                };
+                small(text, 0.55)
             } else if let Some(failure) = failure {
                 div()
                     .text_size(px(12.))
