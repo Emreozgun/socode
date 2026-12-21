@@ -295,6 +295,7 @@ pub(crate) struct ActivateTab(pub isize);
 pub(crate) fn bind_keys(cx: &mut App) {
     session_groups::bind(cx);
     crate::sprint_board::bind(cx);
+    crate::settings::bind(cx);
     session_folders::bind(cx);
     crate::browser::bind(cx);
     let modifier = if cfg!(target_os = "macos") {
@@ -4545,6 +4546,9 @@ impl Shell {
             window.focus(&search.view.focus_handle(cx), cx);
             return;
         }
+        if self.focus_sprint_board(window, cx) {
+            return;
+        }
         if self.focus_app_view(window, cx) {
             return;
         }
@@ -4876,6 +4880,9 @@ impl Shell {
     fn focus_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(settings) = &self.settings {
             window.focus(&settings.focus_handle(cx), cx);
+            return;
+        }
+        if self.focus_sprint_board(window, cx) {
             return;
         }
         window.focus(&self.focus, cx);
@@ -7545,8 +7552,15 @@ impl Shell {
             return crate::settings::nav(
                 section,
                 search,
-                move |section, _, cx| {
-                    let _ = select.update(cx, |this, cx| this.select_settings(section, cx));
+                move |section, window, cx| {
+                    let _ = select.update(cx, |this, cx| {
+                        this.select_settings(section, cx);
+                        // The nav sits outside Settings: its keys (⌘F) stay
+                        // with it.
+                        if let Some(settings) = &this.settings {
+                            window.focus(&settings.focus_handle(cx), cx);
+                        }
+                    });
                 },
                 move |window, cx| {
                     let _ = back.update(cx, |this, cx| this.close_settings(window, cx));

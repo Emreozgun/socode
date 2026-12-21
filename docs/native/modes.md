@@ -14,9 +14,8 @@ above the project spaces):
   Without it the same board opens as a Dev tab.
 
 The bar holds up to four modes. A button's context menu moves it left or
-right, hides it (one mode always stays) and shows hidden ones; a `+` at the
-bar's end does the same when a mode is hidden. Buttons can also be dragged to
-another place. The order and the mode on screen are saved with the workspace
+right, hides it (one mode always stays) and shows hidden ones. Buttons can
+also be dragged to another place. The order and the mode on screen are saved with the workspace
 (`Workspace::mode`, `mode_bar`). A new bar is `AppMode::DEFAULT_BAR` (Dev,
 Browser); saved bars are left as they are, so one that holds Sprint keeps
 it and nothing adds it on its own.

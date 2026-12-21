@@ -159,7 +159,7 @@ impl Section {
         match self {
             Section::General => "version update sounds notifications notes rail",
             Section::Integrations => {
-                "monday tracker board item github gitlab linear jira atlassian azure devops connect token integration"
+                "monday tracker board item github gitlab linear jira atlassian azure devops connect token integration sprint kanban"
             }
             Section::Appearance => {
                 "theme dark light color accent glass blur zoom scale wallpaper rail sidebar"
@@ -727,7 +727,7 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "monday-project",
         Section::Integrations,
         "Project board",
-        "monday bind board status column people column map write back pull request integrations.json team",
+        "monday bind board status column people column map write back pull request integrations.json team sprint kanban mode",
     ),
     (
         "github",
