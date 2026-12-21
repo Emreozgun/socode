@@ -1112,7 +1112,7 @@ impl Shell {
 /// Actions, and Terminal or the running-terminals chip.
 pub(super) const FOOTER_GAP: f32 = 4.;
 
-/// A short hairline between footer controls: High usage, actions, Terminal.
+/// A short hairline between footer controls: actions, Terminal.
 pub(super) fn footer_separator() -> gpui::Div {
     div()
         .debug_selector(|| "footer-separator".into())

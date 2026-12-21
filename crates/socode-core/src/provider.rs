@@ -88,6 +88,26 @@ pub fn keep_idle_agents(ids: Vec<i64>) {
 pub fn retire_idle_sessions(ids: &std::collections::HashSet<i64>) -> usize {
     parked::retire_owners(ids)
 }
+/// An agent process kept running between turns so the next message starts
+/// at once (Settings → Performance, "Keep idle agents ready").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdleAgent {
+    pub pid: u32,
+    /// The conversation it waits for; none for one prewarmed while typing.
+    pub owner: Option<i64>,
+    pub idle_since: std::time::Instant,
+}
+/// The idle agents of every provider, for the Memory panel.
+pub fn idle_agents() -> Vec<IdleAgent> {
+    parked::idle_entries()
+        .into_iter()
+        .map(|(pid, idle_since, owner)| IdleAgent {
+            pid,
+            owner,
+            idle_since,
+        })
+        .collect()
+}
 /// MCP credentials changed (a sign-in): warm `kind` processes still hold the
 /// old connections, so the next turn starts a fresh one that resumes the
 /// session. A turn in progress finishes with what it has.

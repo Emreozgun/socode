@@ -3,9 +3,7 @@
 // and offers either an inset rounded card or the existing full-height boxy frame.
 use super::{CORNER_BUTTONS_WIDTH, CORNER_CONTROL_GAP, Shell, titlebar_drag_area};
 use crate::{
-    popover::{Anchor, popover},
     project_tabs::{TabReveal, tab_button},
-    resource_pressure::SessionInfo,
     right_panel::{RightPanel, RightTab},
     theme::*,
 };
@@ -13,7 +11,6 @@ use gpui::{
     AnyElement, Context, CursorStyle, Entity, MouseButton, MouseDownEvent, Role, StyleRefinement,
     Window, div, prelude::*, px,
 };
-use std::collections::HashMap;
 
 const CARD_RADIUS: f32 = 10.;
 
@@ -178,8 +175,8 @@ impl Shell {
         let classic = self.workspace.boxy_layout();
         self.usage_footer
             .update(cx, |footer, cx| footer.set_classic(classic, cx));
-        self.resources
-            .update(cx, |monitor, cx| monitor.set_classic(classic, cx));
+        self.memory
+            .update(cx, |panel, cx| panel.set_classic(classic, cx));
         // Browser mode: its sidebar and page instead of the workspace.
         if self.browser_mode() {
             return vec![self.browse_body(window, cx)];
@@ -895,17 +892,17 @@ impl Shell {
             .map(|d| {
                 let harness = self.harness_updates_button(cx);
                 let keep_awake = self.keep_awake_button(cx);
+                let memory = self.memory_item();
                 let databases = self.databases_button(cx);
                 let branch = self.git_branch_button(cx);
-                let pressure = self.pressure_chip(cx);
                 let chips = self.code_chips(cx);
                 let terminal = self.terminal_footer(cx);
-                let between = (pressure.is_some() || !chips.is_empty()) && terminal.is_some();
+                let between = !chips.is_empty() && terminal.is_some();
                 d.children(harness)
                     .child(keep_awake)
+                    .child(memory)
                     .children(databases)
                     .children(branch)
-                    .children(pressure)
                     .children(chips)
                     .when(between, |d| {
                         d.child(
@@ -917,82 +914,13 @@ impl Shell {
                     .children(terminal)
             })
     }
-    /// ResourcePressureNotice's chip, just before the terminal controls.
-    fn pressure_chip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.resources.read(cx).chip_shown() {
-            return None;
-        }
-        let classic = self.workspace.boxy_layout();
-        // The terminal group sits one footer gap on; alone, the chip takes its inset margin.
-        let alone = self.workspace.project.is_empty();
-        Some(
-            div()
-                .flex_shrink_0()
-                .map(|d| match (classic, alone) {
-                    (true, true) => d,
-                    (true, false) => d.mr(px(super::terminal_dock::FOOTER_GAP)),
-                    (false, true) => d.mr(px(6.)).pb(px(2.)),
-                    (false, false) => d.mr(px(super::terminal_dock::FOOTER_GAP)).pb(px(2.)),
-                })
-                .child(self.resources.clone())
-                .into_any_element(),
-        )
-    }
-    /// Modal.tsx at size `sm` with `fitViewport`: 420px, centred.
-    pub(super) fn resource_modal(
-        &self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        if !self.resources.read(cx).is_open() {
-            return None;
-        }
-        let mut sessions: HashMap<i64, SessionInfo> = self
-            .sessions
-            .iter()
-            .map(|(id, session)| {
-                let summary = &session.read(cx).summary;
-                let info = SessionInfo {
-                    title: summary.title.clone().into(),
-                    provider: summary.provider.clone(),
-                };
-                (*id, info)
-            })
-            .collect();
-        if let Some(m) = &self.monos {
-            sessions.extend(m.read(cx).resource_sessions(cx));
-        }
-        let content = self
-            .resources
-            .update(cx, |monitor, cx| monitor.dialog(&sessions, window, cx));
-        let viewport = window.viewport_size();
-        let width = 420f32.min(viewport.width.as_f32() - 24.);
-        let height = (self.resources.read(cx).measured_height().unwrap_or(240.) + 2.)
-            .min(viewport.height.as_f32() - 32.);
-        let anchor = Anchor::Point(gpui::point(
-            px((viewport.width.as_f32() - width) / 2.),
-            px((viewport.height.as_f32() - height) / 2.),
-        ));
-        let monitor = self.resources.downgrade();
-        Some(
-            div()
-                .absolute()
-                .size_full()
-                .child(crate::modal::scrim("running-work-scrim"))
-                .child(
-                    popover("running-work-modal", anchor)
-                        .modal_surface(self.workspace.boxy_layout())
-                        .width(width)
-                        .gap(0.)
-                        .max_height(viewport.height.as_f32() - 32.)
-                        .priority(60)
-                        .on_dismiss(move |window, cx| {
-                            let _ = monitor.update(cx, |monitor, cx| monitor.close(window, cx));
-                        })
-                        .child(content),
-                )
-                .into_any_element(),
-        )
+    /// The Memory item, between Keep awake and Databases.
+    fn memory_item(&self) -> AnyElement {
+        div()
+            .flex_shrink_0()
+            .mr(px(super::terminal_dock::FOOTER_GAP))
+            .child(self.memory.clone())
+            .into_any_element()
     }
 }
 

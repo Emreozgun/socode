@@ -466,7 +466,7 @@ layer checks `driver()` before acting.
 - **Debug toolbar:** the same step controls floating over the window while a session lives,
   whichever dock tab is in front.
 - **Right panel:** an Outline tab; find-usages results in the project search's result form.
-- **Footer:** a chip for running work and one for language servers (state, memory, stop).
+- **Footer:** a chip for language servers (state, memory, stop); the Memory panel lists the code features' processes with their memory and a Stop.
 - **Quick open:** `Run: …` commands and symbol search.
 - **Agent-driven debugging:** the session's rail row says where it stopped; the debug tab
   says the agent is driving and has a Take over button.
@@ -483,7 +483,7 @@ installs itself with one line in `code_shell::register`, called once from `main.
 | `dock` | `run(RunRequest, window, cx) -> Entity<Run>`: a dock tab whose child is the given process (`code::spawn::Spawn`), with the checkout's terminal environment and venv. `Run` has `state()`, `pid()`, `tail()`, `exited()`, `stop()`, `rerun()` and emits `RunEvent::{Started, Output, Exited, Closed}`. `add_tab(DockTab, …) -> DockTabHandle`: a tab showing a feature's view, with header controls, a close callback and its `DockPlacement`; `reveal`, `close`, `set_title`, `set_busy`, `find_tab`. |
 | `panel_tabs` | `show(PanelTab, cx)`, `remove(id, cx)`, `reveal(id, window, cx)`: a right panel tab beside Explorer and History. |
 | `chips` | `register(FooterChip, cx)`: a footer chip drawn while its `state` returns something, with a list on click. `code_shell::refresh(cx)` redraws it. |
-| `processes` | `register(pid, label, kind) -> Registration`: a child process listed in the running work dialog with its memory and a Stop. |
+| `processes` | `register(pid, label, kind) -> Registration`: a child process listed in the footer's Memory panel with its memory and a Stop. |
 | `commands` | `register_commands(id, source, cx)` for the `>` palette; `register_mode(Mode, cx)` for a prefix mode (`@`) with asynchronous rows. |
 | `settings` | `register(SettingsPage, cx)`: a row in the project menu opening the feature's form in the project dialog; `PageHost::save` stores a JSON value per project and page, `settings::value` reads it. `SettingsPage::languages` limits a page to projects written in those languages. |
 | `context` | `focused_checkout`, `focused_file`, `checkout_for_path`, `checkout_for_pane`, `terminal_setup`, `toolchain`, `open_file`, `open_url`; `events(cx)` emits `CodeEvent::{ProjectOpened, ProjectClosed, CheckoutAdded, CheckoutRemoved, FocusedFileChanged}`; `on_quit(cx, f)`. |

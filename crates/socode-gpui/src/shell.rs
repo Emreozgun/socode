@@ -60,6 +60,7 @@ mod image_notes;
 mod keep_awake;
 mod layout;
 mod live_agents;
+mod memory_sources;
 pub(crate) mod modes;
 mod modes_ui;
 mod mono_panes;
@@ -136,6 +137,7 @@ mod worktrees;
 use crate::{
     conversation::{Conversation, SessionChanged},
     input,
+    memory_panel::MemoryPanel,
     notes::Notes,
     pane_layout::{Edge, LayoutLeaf, Rect, SplitDir},
     pane_motion::PaneSlide,
@@ -144,7 +146,6 @@ use crate::{
         Align, Anchor, AnchorSlot, Flyout, Menu, MenuAction, MenuEvent, MenuItem, MenuStyle, Side,
         menu_popover, popover,
     },
-    resource_pressure::{ResourceMonitor, StopSession},
     response_actions::Transfer,
     right_panel::{PanelEvent, RightPanel},
     runtime::{Database, locked},
@@ -755,8 +756,8 @@ pub(crate) struct Shell {
     /// The sidebar rails under orchestrators and /operator threads.
     rails: rails::Rails,
     usage_footer: Entity<UsageFooter>,
-    /// The footer's high-usage chip and its running-work dialog.
-    resources: Entity<ResourceMonitor>,
+    /// The footer's Memory item and its panel (`memory_panel`).
+    memory: Entity<MemoryPanel>,
     sidebar_frame: Entity<Chrome>,
     projects_frame: Entity<Chrome>,
     project_rail_list: project_rail::ProjectRailList,
@@ -1199,15 +1200,20 @@ impl Shell {
                 }
             }
         });
-        let resources = cx.new(ResourceMonitor::new);
-        let resource_observation = cx.observe(&resources, |_, _, cx| cx.notify());
-        let resource_stops = cx.subscribe(&resources, |this, _, StopSession(id), cx| {
-            if let Some(session) = this.sessions.get(id) {
-                session.update(cx, |session, cx| session.stop_if_busy(cx));
-            } else if let Some(m) = this.monos.clone() {
-                m.update(cx, |m, cx| m.stop_session(*id, cx));
-            }
-        });
+        // The panel reads the shell for each sample and hands back what only
+        // the shell can do; both hold the shell weakly.
+        let memory = {
+            let shell = cx.weak_entity();
+            let collect: crate::memory_panel::Collect = std::rc::Rc::new({
+                let shell = shell.clone();
+                move |cx: &mut App| shell.upgrade().map(|s| s.read(cx).memory_inputs(cx))
+            });
+            let dispatch: crate::memory_panel::Dispatch =
+                std::rc::Rc::new(move |event, window, cx| {
+                    let _ = shell.update(cx, |shell, cx| shell.on_memory_event(event, window, cx));
+                });
+            cx.new(|cx| MemoryPanel::new(collect, dispatch, cx))
+        };
         let worktree_focus = workspace.worktree_focus.clone();
         let session_worktrees = sidebar_metadata.worktrees;
         let notification_state = notifications::State::new(&workspace, cx);
@@ -1239,7 +1245,7 @@ impl Shell {
             started_by: sidebar_metadata.started_by,
             rails: Default::default(),
             usage_footer: cx.new(|cx| UsageFooter::new(active_kind, cx)),
-            resources,
+            memory,
             sidebar_frame,
             projects_frame,
             project_rail_list: project_rail::ProjectRailList::new(cx),
@@ -1456,13 +1462,7 @@ impl Shell {
             viewport_height: 800.,
             exited_terminals: Vec::new(),
             code: Default::default(),
-            observations: vec![
-                git_observation,
-                git_changes,
-                resource_observation,
-                resource_stops,
-                classic_search_subscription,
-            ],
+            observations: vec![git_observation, git_changes, classic_search_subscription],
             generation: Arc::new(AtomicU64::new(0)),
             latest_state,
             render_passes: 0,
@@ -9275,7 +9275,6 @@ impl Render for Shell {
             .children(self.action_modal(window, cx))
             // The onboarding floats over the app it sets up.
             .children(self.onboarding_modal(window))
-            .children(self.resource_modal(window, cx))
             .children(self.everywhere_modal(window, cx))
             .children(self.palette_modal(window, cx))
             .children(self.tab_switcher_layer(cx))
@@ -9489,34 +9488,31 @@ mod tests {
     }
 
     #[gpui::test]
-    fn high_usage_chip_opens_running_work_and_escape_closes_it(cx: &mut TestAppContext) {
+    fn the_memory_item_sits_in_the_footer_and_opens_its_panel(cx: &mut TestAppContext) {
         let (window, _, _) = window(cx);
-        cx.update(crate::popover::bind);
+        cx.update(|cx| {
+            crate::popover::bind(cx);
+            crate::memory_panel::bind(cx);
+        });
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         visual.run_until_parked();
-        assert!(visual.debug_bounds("resource-pressure-chip").is_none());
-        window
-            .update(visual, |shell, _, cx| {
-                shell
-                    .resources
-                    .update(cx, |monitor, cx| monitor.saturate(cx));
-            })
-            .unwrap();
-        visual.run_until_parked();
-        let chip = visual.debug_bounds("resource-pressure-chip").unwrap();
+        let item = visual.debug_bounds("footer-memory").unwrap();
         let viewport = window.update(visual, |_, w, _| w.viewport_size()).unwrap();
         assert!(
-            viewport.height - chip.bottom() < px(10.),
-            "the chip sits in the footer"
+            viewport.height - item.bottom() < px(10.),
+            "the item sits in the footer"
         );
-        visual.simulate_click(chip.center(), Default::default());
+        visual.simulate_click(item.center(), Default::default());
         visual.run_until_parked();
-        let dialog = visual.debug_bounds("resource-dialog").unwrap();
-        assert_eq!(dialog.size.width, px(418.));
+        let panel = visual.debug_bounds("memory-panel").unwrap();
+        assert!(
+            panel.bottom() <= item.top(),
+            "the panel opens above the item"
+        );
         visual.simulate_keystrokes("escape");
         visual.run_until_parked();
-        assert!(visual.debug_bounds("resource-dialog").is_none());
-        assert!(visual.debug_bounds("resource-pressure-chip").is_some());
+        assert!(visual.debug_bounds("memory-panel").is_none());
+        assert!(visual.debug_bounds("footer-memory").is_some());
     }
     #[gpui::test]
     fn usage_footer_follows_active_tabs_and_provider_changes(cx: &mut TestAppContext) {

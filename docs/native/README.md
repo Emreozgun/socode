@@ -119,6 +119,13 @@ tabs and settings stay, and **Wake project** on its sleep screen brings it
 back. See
 [Sleeping projects](project-sleep.md).
 
+## Memory
+
+The footer's **Memory** item is a status dot (memory pressure) and SOCode's
+total; its panel shows what each project runs and what it uses, offers what
+can safely go (idle agents, unused projects, leftovers) and measures disk
+usage on request. See [Memory](memory.md).
+
 ## Develop
 
 From the repository root:

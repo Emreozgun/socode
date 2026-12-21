@@ -386,6 +386,19 @@ fn owned_pids(
         .map(|(pid, _, _)| pid)
         .collect()
 }
+/// Every idle process waiting for its next turn, across the provider pools:
+/// its pid, the conversation it is kept for (none for a prewarmed one) and
+/// when it went idle.
+pub(super) fn idle_entries() -> Vec<(u32, Instant, Option<i64>)> {
+    let mut entries: Vec<_> = idle_pool()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|entry| (entry.wire.child.id(), entry.at, entry.owner))
+        .collect();
+    entries.extend(opencode::idle_entries());
+    entries
+}
 /// Stop the idle children these conversations left warm, across every
 /// provider pool, and return how many stopped. Reaping happens on a worker;
 /// the next turn resumes the saved provider session in a fresh process.

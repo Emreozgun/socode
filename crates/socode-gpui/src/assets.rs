@@ -183,6 +183,9 @@ impl AssetSource for Assets {
    "volume-high"=>include_bytes!("../assets/hugeicons/volume-high.svg"),
    "volume-off"=>include_bytes!("../assets/hugeicons/volume-off.svg"),
    "ghost"=>include_bytes!("../assets/hugeicons/ghost.svg"),
+   // The Memory panel's code-service tile and its Disk usage link.
+   "source-code"=>include_bytes!("../assets/hugeicons/source-code.svg"),
+   "hard-drive"=>include_bytes!("../assets/hugeicons/hard-drive.svg"),
    "arrow-left"=>include_bytes!("../assets/hugeicons/arrow-left.svg"),
    "rotate-ccw"=>include_bytes!("../assets/hugeicons/rotate-ccw.svg"),
    "search-01"=>include_bytes!("../assets/hugeicons/search-01.svg"),
