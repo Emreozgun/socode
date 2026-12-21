@@ -1605,7 +1605,7 @@ fn fetch(request: Request) -> Loaded {
         request.today,
     );
     if let Ok(Some(view)) = &view {
-        if let Some(snapshot) = cache.board(&view.board.board_id) {
+        if let Some(snapshot) = sprint::cached_board(&cache, &view.board) {
             let me = loaded.account.as_ref().map(|a| a.id.as_str());
             let names: Vec<(String, String)> = (view.sprints.iter())
                 .map(|s| (s.id.clone(), s.name.clone()))
