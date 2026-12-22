@@ -96,6 +96,8 @@ fn devtools_lets_app(action: &dyn Action) -> bool {
             | "workspace::ActivateTab"
             | "workspace::NextTab"
             | "workspace::PreviousTab"
+            | "workspace::CycleNextTab"
+            | "workspace::CyclePreviousTab"
             | "workspace::BrowseCloseTab"
             | "workspace::BrowseActivateTab"
             | "workspace::BrowseNextTab"
@@ -249,7 +251,9 @@ pub(super) fn install(owner: WeakEntity<Shell>, window: &Window, cx: &mut App) -
                 // view's selection or its first-responder ownership.
                 owner.update(cx, |shell, cx| shell.focus_workspace(window, cx));
             }
+            owner.update(cx, |shell, _| shell.native_shortcut = native);
             root.dispatch_action(action.as_ref(), window, cx);
+            owner.update(cx, |shell, _| shell.native_shortcut = false);
             forwarding.handled.set(true);
             cx.stop_propagation();
         } else if partial {
