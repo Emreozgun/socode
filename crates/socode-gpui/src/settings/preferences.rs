@@ -40,6 +40,10 @@ pub(crate) struct Preferences {
     pub terminal_scrollback: u32,
     /// Selecting text in a terminal copies it.
     pub terminal_copy_on_select: bool,
+    /// Where the terminal key opens a new terminal: "tab" (a title bar tab)
+    /// or "dock" (the terminal dock). Terminals already open stay where
+    /// they are.
+    pub terminal_placement: String,
     // Appearance
     pub theme: String,
     pub wayland_window_decorations: bool,
@@ -249,6 +253,7 @@ impl Default for Preferences {
             terminal_font_size: 13,
             terminal_scrollback: 2000,
             terminal_copy_on_select: false,
+            terminal_placement: "tab".into(),
             theme: "dark".into(),
             wayland_window_decorations: true,
             app_icon: "dark".into(),
@@ -885,6 +890,19 @@ mod decoration_tests {
             serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
         again.migrate();
         assert!(!again.browser_external_cdp);
+    }
+
+    #[test]
+    fn new_terminals_open_as_tabs_until_the_dock_is_chosen() {
+        assert_eq!(Preferences::default().terminal_placement, "tab");
+        assert_eq!(Preferences::fresh_install().terminal_placement, "tab");
+        // A file saved before the setting existed.
+        let mut saved: Preferences = serde_json::from_str(r#"{"sounds":true}"#).unwrap();
+        assert_eq!(saved.terminal_placement, "tab");
+        saved.terminal_placement = "dock".into();
+        let again: Preferences =
+            serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+        assert_eq!(again.terminal_placement, "dock");
     }
 
     #[test]

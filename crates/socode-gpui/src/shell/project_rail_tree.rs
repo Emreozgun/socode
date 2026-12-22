@@ -1966,7 +1966,7 @@ mod tests {
         // New Browser in that order and creates no session by itself.
         window
             .update(visual, |shell, w, cx| {
-                shell.terminals_in_dock = true;
+                shell.workspace.preferences.terminal_placement = "dock".into();
                 shell.select_rail_worktree(main.clone(), managed.clone(), w, cx);
                 assert_eq!(shell.worktree_focus[&main].path, managed);
                 assert_eq!(shell.workspace.active, Some(in_worktree));
@@ -2486,7 +2486,7 @@ mod tests {
                         branch: Some("feature".into()),
                     },
                 );
-                shell.terminals_in_dock = true;
+                shell.workspace.preferences.terminal_placement = "dock".into();
             })
             .unwrap();
         tree(window, visual, &[project]);

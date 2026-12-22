@@ -125,7 +125,7 @@ impl Section {
                 "Theme, tint, translucency, workspace layout, and conversation backgrounds."
             }
             Section::Terminal => {
-                "The size of the text in terminals, and what selecting in them does."
+                "The size of the text in terminals, what selecting in them does, and where new ones open."
             }
             Section::Keybindings => {
                 "Every shortcut the workspace handles, from the app menu and the key handler."
@@ -235,6 +235,12 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         Section::Terminal,
         "Copy on select",
         "selection clipboard copy highlight iterm",
+    ),
+    (
+        "terminal-placement",
+        Section::Terminal,
+        "New terminals open in",
+        "placement tab bottom panel dock where",
     ),
     (
         "mcp-servers",

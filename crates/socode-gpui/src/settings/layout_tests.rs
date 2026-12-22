@@ -249,6 +249,42 @@ fn the_terminal_page_sets_the_font_size_and_copy_on_select(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn the_terminal_page_chooses_where_new_terminals_open(cx: &mut TestAppContext) {
+    let window = window(Section::Terminal, cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    let changed = std::rc::Rc::new(RefCell::new(Vec::new()));
+    let seen = changed.clone();
+    window
+        .update(visual, |view, _, cx| {
+            assert_eq!(view.prefs.terminal_placement, "tab", "tabs until chosen");
+            cx.subscribe_self(move |_, event: &SettingsEvent, _| {
+                if let SettingsEvent::Changed(prefs) = event {
+                    seen.borrow_mut().push(prefs.terminal_placement.clone());
+                }
+            })
+            .detach();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    for choice in ["dock", "tab"] {
+        let option = visual
+            .debug_bounds(Box::leak(
+                format!("settings-terminal-placement-{choice}").into_boxed_str(),
+            ))
+            .unwrap();
+        visual.simulate_click(option.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |view, _, _| {
+                assert_eq!(view.prefs.terminal_placement, choice)
+            })
+            .unwrap();
+    }
+    // The shell hears each choice, so it applies without a restart.
+    assert_eq!(*changed.borrow(), ["dock", "tab"]);
+}
+
+#[gpui::test]
 fn terminal_settings_are_in_the_rail_and_found_by_search(cx: &mut TestAppContext) {
     let _ = cx;
     assert!(Section::ALL.contains(&Section::Terminal));

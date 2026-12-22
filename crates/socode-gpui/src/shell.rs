@@ -1050,10 +1050,6 @@ pub(crate) struct Shell {
     observations: Vec<Subscription>,
     /// Terminals whose shell ended, closed on the next frame.
     exited_terminals: Vec<gpui::EntityId>,
-    /// Tests that exercise the dock open new terminals there, not as title
-    /// bar tabs.
-    #[cfg(test)]
-    pub(crate) terminals_in_dock: bool,
     generation: Arc<AtomicU64>,
     latest_state: Arc<Mutex<String>>,
     pub(crate) render_passes: usize,
@@ -1433,8 +1429,6 @@ impl Shell {
             viewport_width: 1200.,
             viewport_height: 800.,
             exited_terminals: Vec::new(),
-            #[cfg(test)]
-            terminals_in_dock: false,
             code: Default::default(),
             observations: vec![
                 git_observation,
@@ -11579,7 +11573,7 @@ mod tests {
                         shell.workspace.active.unwrap()
                     }
                     ClosingKind::Terminal => {
-                        shell.terminals_in_dock = false;
+                        shell.workspace.preferences.terminal_placement = "tab".into();
                         shell.split_title_terminal(w, cx);
                         shell.workspace.active.unwrap()
                     }
@@ -11852,7 +11846,7 @@ mod tests {
         });
         window
             .update(cx, |shell, w, cx| {
-                shell.terminals_in_dock = true;
+                shell.workspace.preferences.terminal_placement = "dock".into();
                 shell.open(b, w, cx);
                 shell.focus_active(w, cx);
             })

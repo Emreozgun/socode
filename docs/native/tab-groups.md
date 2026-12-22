@@ -79,6 +79,11 @@ session marks with their working animation, `tab_label`).
   this group; `⋯` (Split Right, Split Down, Equalize Sizes, Close Group).
   Empty strip space drags the window; a double click there starts a session
   in this group.
+- The terminal key (⌘J) opens a terminal tab too. With Settings → Terminal →
+  **New terminals open in** set to Terminal dock it toggles the dock instead
+  (`Shell::terminal_in_title`) and the footer shows its Terminal button; the
+  `+` row still adds a tab, without a key beside it, and terminals already
+  open stay where they are.
 - Tab menu: Close, Close Others, Close to the Right, Close All (all scoped to
   the group, pins kept), Pin/Unpin, Keep Open (previews), Split Right/Down,
   Send to Database (files), and for chats Rename, Copy Session ID, Archive,
