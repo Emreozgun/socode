@@ -328,6 +328,26 @@ fn claude_turn_result(value: &Value) -> bool {
         && !(value["origin"]["kind"] == "task-notification" && value["num_turns"] == 0)
 }
 
+/// What a failed `result` frame without a `result` text says went wrong: its
+/// `errors`, one to a line. A session that cannot be resumed is the usual
+/// one, and what Claude Code says of it does not say where it looked.
+fn claude_result_errors(value: &Value) -> String {
+    let errors: Vec<&str> = (value["errors"].as_array().into_iter().flatten())
+        .filter_map(Value::as_str)
+        .collect();
+    if errors.is_empty() {
+        return value["errors"].to_string();
+    }
+    let mut text = errors.join("\n");
+    if text.contains("No conversation found with session ID") {
+        text.push_str(
+            "\nClaude Code keeps a session under the folder and the account it ran in, \
+             and resumes it only there.",
+        );
+    }
+    text
+}
+
 fn write_json(out: &mut impl Write, value: Value) -> Result<(), String> {
     let mut frame = serde_json::to_vec(&value).map_err(|e| e.to_string())?;
     frame.push(b'\n');
@@ -1173,7 +1193,7 @@ impl Protocol {
                             let error = v["result"]
                                 .as_str()
                                 .map(str::to_owned)
-                                .unwrap_or_else(|| v["errors"].to_string());
+                                .unwrap_or_else(|| claude_result_errors(&v));
                             return Err(self.claude_error(&error, &v));
                         }
                         // Some versions omit partial/assistant frames in simple turns.
@@ -2502,6 +2522,52 @@ mod tests {
             used: Some(30000),
             window: None
         }));
+    }
+    #[test]
+    fn claude_resumes_a_saved_session_and_opens_a_new_one_only_without_it() {
+        let args = |provider_id: Option<&str>| {
+            let request = Request {
+                kind: Kind::Claude,
+                binary: "unused".into(),
+                cwd: "/tmp".into(),
+                prompt: "Hello".into(),
+                provider_id: provider_id.map(str::to_owned),
+                model: None,
+                settings: Default::default(),
+            };
+            launch_command(&request, Some("new"), false, false)
+                .unwrap()
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        // A session that has an id before its first turn resumes it too.
+        let resumed = args(Some("saved"));
+        assert!(resumed.windows(2).any(|w| w == ["--resume", "saved"]));
+        assert!(!resumed.iter().any(|arg| arg == "--session-id"));
+        let fresh = args(None);
+        assert!(fresh.windows(2).any(|w| w == ["--session-id", "new"]));
+        assert!(!fresh.iter().any(|arg| arg == "--resume"));
+    }
+    #[test]
+    fn claude_session_that_cannot_be_resumed_fails_the_turn_in_plain_words() {
+        let mut claude = protocol(Kind::Claude);
+        // What `claude --resume` writes for an id its folder does not have.
+        let failed = json!({"type":"result","subtype":"error_during_execution","is_error":true,
+            "num_turns":0,"session_id":"saved",
+            "errors":["No conversation found with session ID: saved"]});
+        let error = claude.frame(failed, &mut Vec::new()).unwrap_err();
+        assert_eq!(
+            error,
+            "No conversation found with session ID: saved\nClaude Code keeps a session under \
+             the folder and the account it ran in, and resumes it only there."
+        );
+        let mut claude = protocol(Kind::Claude);
+        let other = json!({"type":"result","is_error":true,"errors":["First","Second"]});
+        assert_eq!(
+            claude.frame(other, &mut Vec::new()).unwrap_err(),
+            "First\nSecond"
+        );
     }
     #[test]
     fn claude_replayed_task_notification_result_does_not_end_the_turn() {

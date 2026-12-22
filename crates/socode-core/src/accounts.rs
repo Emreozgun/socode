@@ -153,6 +153,13 @@ impl Profile {
     pub fn transfer(&self, to: &Self, kind: Kind, thread: &str) -> Result<(), String> {
         transfer::transfer(self, to, kind, thread)
     }
+    /// The files this account's Claude Code keeps the session `id` in
+    /// (`projects/<folder>/<id>.jsonl`): one for each folder it ran in, and
+    /// Claude Code resumes a session only from its own folder
+    /// (`store::place_claude_session`).
+    pub fn claude_session_files(&self, id: &str) -> Vec<PathBuf> {
+        transfer::claude_session_files(self, id)
+    }
     pub fn remove_credentials(&self, kind: Kind) -> Result<(), String> {
         let dir = self
             .directory(kind)?

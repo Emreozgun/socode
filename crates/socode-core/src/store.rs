@@ -3,6 +3,10 @@ mod app_access;
 pub mod backup;
 mod claude_import;
 pub use claude_import::{read_claude_export, ClaudeImport};
+mod claude_session;
+pub use claude_session::{
+    place_claude_session, read_claude_session, ClaudeSession, ClaudeSessionPlace,
+};
 mod contributions;
 mod managed_sessions;
 mod monocode_import;
