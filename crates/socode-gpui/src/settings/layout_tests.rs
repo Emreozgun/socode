@@ -249,6 +249,37 @@ fn the_terminal_page_sets_the_font_size_and_copy_on_select(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn the_general_page_chooses_what_a_click_on_a_branch_does(cx: &mut TestAppContext) {
+    let window = window(Section::General, cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    window
+        .update(visual, |view, _, _| {
+            assert_eq!(view.prefs.branch_click, "checkout", "checkout until chosen");
+        })
+        .unwrap();
+    visual.run_until_parked();
+    for choice in ["actions", "checkout"] {
+        let option = visual
+            .debug_bounds(Box::leak(
+                format!("settings-branch-click-{choice}").into_boxed_str(),
+            ))
+            .unwrap();
+        visual.simulate_click(option.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |view, _, _| {
+                assert_eq!(view.prefs.branch_click, choice)
+            })
+            .unwrap();
+    }
+    assert!(
+        model::search("clicking a branch", "")
+            .iter()
+            .any(|r| r.setting == Some("branch-click"))
+    );
+}
+
+#[gpui::test]
 fn the_terminal_page_chooses_where_new_terminals_open(cx: &mut TestAppContext) {
     let window = window(Section::Terminal, cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);

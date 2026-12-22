@@ -72,6 +72,23 @@ impl SettingsView {
                 )],
             ),
             self.row(
+                Some("branch-click"),
+                false,
+                "Clicking a branch",
+                Some(format!(
+                    "In the Git branches popup: Checkout switches to the branch at once, Show actions opens its actions with Checkout first. {}-click always checks out.",
+                    if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" }
+                ).into()),
+                vec![self.segmented(
+                    "branch-click",
+                    "Clicking a branch",
+                    &p.branch_click,
+                    &[("checkout", "Checkout"), ("actions", "Show actions")],
+                    cx,
+                    |this, v, cx| this.update(cx, |p| p.branch_click = v.into()),
+                )],
+            ),
+            self.row(
                 Some("tab-animations"),
                 false,
                 "Tab animations",

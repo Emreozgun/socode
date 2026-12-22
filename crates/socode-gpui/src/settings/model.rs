@@ -441,6 +441,12 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "close tab archive keep sidebar ask confirm session remove",
     ),
     (
+        "branch-click",
+        Section::General,
+        "Clicking a branch",
+        "git branches popup checkout switch actions menu click jetbrains intellij",
+    ),
+    (
         "tab-animations",
         Section::General,
         "Tab animations",

@@ -746,6 +746,13 @@ impl Input {
     pub fn is_composing(&self) -> bool {
         self.marked.is_some()
     }
+    /// Nothing is selected or being composed, and the caret is after the
+    /// last character.
+    pub(crate) fn caret_at_end(&self) -> bool {
+        self.marked.is_none()
+            && self.selection.is_empty()
+            && self.selection.end == self.content.len()
+    }
     pub(crate) fn selection_dragging(&self) -> bool {
         self.selecting
     }

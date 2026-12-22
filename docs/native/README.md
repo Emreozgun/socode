@@ -104,6 +104,16 @@ Create worktree**, or the composer's "New worktree".
 
 Design notes: [worktrees.md](worktrees.md).
 
+## Branches
+
+The branches popup opens from the branch name in the footer or the Changes
+header, and from **Git → Branches…**. A click on a branch checks it out; its
+`›` or a right click opens its actions (checkout, new branch, rebase, merge,
+star, rename, delete). With **Settings → General → Clicking a branch** on
+**Show actions**, a click, Enter and → open those actions instead, Checkout
+first, ← and Esc go back, and a ⌘-click (Ctrl-click off macOS) still checks
+out at once.
+
 ## Warm agents
 
 An agent that answered keeps running so the next message starts at once.
