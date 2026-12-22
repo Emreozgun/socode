@@ -1432,6 +1432,9 @@ impl Protocol {
                 }
                 return Ok(());
             }
+            if kind == "agy" {
+                return self.acp_answer(&wire, &question, control.decision, stdin);
+            }
             let result =
                 questions::respond(stdin, wire, &kind, &request, &question, control.decision);
             if result.is_ok() {
