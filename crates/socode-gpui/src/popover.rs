@@ -1135,7 +1135,6 @@ impl Menu {
     pub(crate) fn surface_region(&self) -> AnchorSlot {
         self.surface.clone()
     }
-    #[cfg(test)]
     pub(crate) fn items(&self) -> &[MenuItem] {
         &self.items
     }

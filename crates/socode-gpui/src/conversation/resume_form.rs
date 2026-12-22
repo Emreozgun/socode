@@ -136,7 +136,7 @@ impl Conversation {
         }
         self.resume_form(cx).expect("the field is there")
     }
-    #[cfg(test)]
+    /// The field above the recent prompts, while they are open.
     pub(crate) fn resume_form(&self, cx: &gpui::App) -> Option<Entity<ResumeForm>> {
         let menu = self.menu.as_ref()?.menu.read(cx);
         match menu.items().first()? {

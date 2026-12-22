@@ -73,12 +73,18 @@ pub fn read_provider_session(session: &ProviderSession) -> Option<SessionHistory
 }
 
 fn find_claude(account: &Profile, id: &str, folders: &[&str]) -> SessionPlace {
-    match place_claude_session(&account.claude_session_files(id), folders) {
+    let mut files = account.claude_session_files(id);
+    match place_claude_session(&files, folders) {
         ClaudeSessionPlace::Missing => SessionPlace::Missing,
         ClaudeSessionPlace::Folder(ix, file) => {
             SessionPlace::Folder(ix, session(Kind::Claude, id, file))
         }
         ClaudeSessionPlace::Elsewhere(folder) => SessionPlace::Elsewhere(Kind::Claude, folder),
+        // Not known to belong elsewhere: resumed where it was asked for, as
+        // in `place`, and Claude Code says whether it can be.
+        ClaudeSessionPlace::Unsure => {
+            SessionPlace::Folder(0, session(Kind::Claude, id, files.swap_remove(0)))
+        }
     }
 }
 
@@ -466,6 +472,22 @@ mod tests {
             find_provider_session(ID, &accounts, &["/work/other"]),
             SessionPlace::Elsewhere(Kind::Codex, "/work/app/crates".into())
         );
+    }
+
+    #[test]
+    fn a_claude_session_that_does_not_say_its_folder_is_resumed_where_asked() {
+        let root = tempfile::tempdir().unwrap();
+        let account = Profile::new("work", root.path());
+        let home = account.home(Kind::Claude).unwrap();
+        let file = home.join(format!("projects/-work-silent/{ID}.jsonl"));
+        write(&file, &[json!({"type": "mode"})]);
+        let accounts = [(Kind::Claude, account)];
+        let SessionPlace::Folder(0, found) =
+            find_provider_session(ID, &accounts, &["/work/app", "/work/copy"])
+        else {
+            panic!("not refused");
+        };
+        assert_eq!((found.kind, found.file), (Kind::Claude, file));
     }
 
     #[test]

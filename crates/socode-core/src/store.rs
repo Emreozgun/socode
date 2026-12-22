@@ -5,7 +5,8 @@ mod claude_import;
 pub use claude_import::{read_claude_export, ClaudeImport};
 mod claude_session;
 pub use claude_session::{
-    place_claude_session, read_claude_session, ClaudeSessionPlace, SessionHistory,
+    list_claude_sessions, place_claude_session, read_claude_session, ClaudeSessionEntry,
+    ClaudeSessionPlace, SessionHistory,
 };
 mod provider_session;
 pub use provider_session::{

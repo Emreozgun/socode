@@ -27,6 +27,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod list;
+pub use list::{list_claude_sessions, ClaudeSessionEntry};
+
 /// Rows beyond this are left out, oldest first, while the file is read: far
 /// more than anyone scrolls back.
 const MAX_ROWS: usize = 20_000;
@@ -66,27 +69,83 @@ pub enum ClaudeSessionPlace {
     Missing,
     /// This one of the folders asked about has the session, in this file.
     Folder(usize, PathBuf),
-    /// Only a folder that was not asked about has it: its path as the
-    /// session recorded it.
+    /// A folder that was not asked about has it: its path as the session
+    /// recorded it.
     Elsewhere(String),
+    /// There are files, and none says clearly which folder it is kept for
+    /// (a name cut short, or lines without folders): Claude Code says
+    /// whether the session can be resumed.
+    Unsure,
 }
 
 /// Which of `folders`, the earlier ones first, the session with the files
 /// `files` (`accounts::Profile::claude_session_files`) can be resumed in.
 pub fn place_claude_session(files: &[PathBuf], folders: &[&str]) -> ClaudeSessionPlace {
+    let recorded: Vec<Vec<String>> = files.iter().map(|file| recorded_folders(file)).collect();
+    // Several folders have one name (`my_app` and `my-app`): a file under
+    // a folder's name is that folder's unless it says it ran in another.
+    let name_fits = |file: usize, folder: &str| {
+        (kept_under(folder).iter()).any(|name| name_of(&files[file]) == name)
+            && !kept_for_another(&recorded[file], name_of(&files[file]), &[folder])
+    };
     for (ix, folder) in folders.iter().enumerate() {
-        if let Some(file) = files.iter().find(|file| kept_for(file, folder)) {
-            return ClaudeSessionPlace::Folder(ix, file.clone());
+        if let Some(file) = (0..files.len()).find(|file| name_fits(*file, folder)) {
+            return ClaudeSessionPlace::Folder(ix, files[file].clone());
         }
     }
-    match files.first() {
-        Some(file) => ClaudeSessionPlace::Elsewhere(recorded_folder(file, true)),
-        None => ClaudeSessionPlace::Missing,
+    // No name fits. A file whose name stands for a folder it recorded is
+    // kept for that folder; of any other, only its lines say where it ran.
+    let named =
+        |ix: usize| (recorded[ix].iter()).find(|cwd| folder_name(cwd) == name_of(&files[ix]));
+    for (ix, folder) in folders.iter().enumerate() {
+        let ran_in = |file: usize| {
+            named(file).is_none() && recorded[file].iter().any(|cwd| same_folder(cwd, folder))
+        };
+        if let Some(file) = (0..files.len()).find(|file| ran_in(*file)) {
+            return ClaudeSessionPlace::Folder(ix, files[file].clone());
+        }
+    }
+    if files.is_empty() {
+        return ClaudeSessionPlace::Missing;
+    }
+    match (0..files.len()).map(named).collect::<Option<Vec<_>>>() {
+        Some(folders) => ClaudeSessionPlace::Elsewhere(folders[0].clone()),
+        None => ClaudeSessionPlace::Unsure,
     }
 }
 
-/// Folder names from this length on are cut short and end in a hash.
-const LONG_NAME: usize = 200;
+fn same_folder(a: &str, b: &str) -> bool {
+    path_key(a) == path_key(b)
+        || matches!(
+            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
+            (Ok(a), Ok(b)) if a == b
+        )
+}
+
+/// Whether a session file under the name `name`, with the folders `recorded`
+/// in its lines, says it is kept for a folder that is none of `folders`:
+/// the folders it recorded that the name stands for are all other ones. A
+/// file that recorded no such folder says nothing.
+fn kept_for_another(recorded: &[String], name: &str, folders: &[&str]) -> bool {
+    let mut named = (recorded.iter()).filter(|cwd| folder_name(cwd) == name);
+    let ours = |cwd: &String| folders.iter().any(|folder| same_folder(cwd, folder));
+    named
+        .next()
+        .is_some_and(|first| !ours(first) && !named.any(ours))
+}
+
+/// The names Claude Code keeps the sessions of `folder` under: for its path
+/// as given and, of a real folder, as resolved.
+fn kept_under(folder: &str) -> Vec<String> {
+    let folder = match folder.trim_end_matches('/') {
+        "" => folder,
+        trimmed => trimmed,
+    };
+    let resolved = std::fs::canonicalize(folder).ok();
+    let mut names = vec![folder_name(folder)];
+    names.extend((resolved.as_deref().and_then(Path::to_str)).map(folder_name));
+    names
+}
 
 /// The name Claude Code keeps the sessions of the folder `cwd` under: the
 /// path with a dash for every UTF-16 unit that is no ASCII letter or digit.
@@ -105,52 +164,35 @@ fn name_of(file: &Path) -> &str {
         .unwrap_or("")
 }
 
-/// Whether `file` is where Claude Code run in `cwd` keeps its sessions.
-fn kept_for(file: &Path, cwd: &str) -> bool {
-    let name = name_of(file);
-    let cwd = match cwd.trim_end_matches('/') {
-        "" => cwd,
-        trimmed => trimmed,
-    };
-    let resolved = std::fs::canonicalize(cwd).ok();
-    name == folder_name(cwd)
-        || (resolved.as_deref().and_then(Path::to_str)).is_some_and(|cwd| name == folder_name(cwd))
-        // A cut name cannot be derived; the session says where it began.
-        || (name.len() >= LONG_NAME && path_key(&recorded_folder(file, false)) == path_key(cwd))
-}
-
-/// The folder the session in `file` ran in, from its first lines: with
-/// `named` the one its folder name stands for, else where it began. The
-/// folder's name itself when the lines do not say.
-fn recorded_folder(file: &Path, named: bool) -> String {
+/// The folders the session in `file` says it ran in, from its first lines,
+/// in their order.
+fn recorded_folders(file: &Path) -> Vec<String> {
     #[derive(serde::Deserialize)]
     struct Line {
         cwd: Option<String>,
     }
-    let name = name_of(file);
-    let mut first = None;
-    if let Ok(opened) = std::fs::File::open(file) {
-        let mut reader = std::io::BufReader::new(opened);
-        let mut line = Vec::new();
-        for _ in 0..200 {
-            line.clear();
-            if !matches!(reader.read_until(b'\n', &mut line), Ok(read) if read > 0) {
-                break;
-            }
-            let Ok(Line { cwd: Some(cwd) }) = serde_json::from_slice(&line) else {
-                continue;
-            };
-            if !named || folder_name(&cwd) == name {
-                return cwd;
-            }
-            first.get_or_insert(cwd);
+    let mut folders = Vec::new();
+    let Ok(opened) = std::fs::File::open(file) else {
+        return folders;
+    };
+    let mut reader = std::io::BufReader::new(opened);
+    let mut line = Vec::new();
+    for _ in 0..200 {
+        line.clear();
+        if !matches!(reader.read_until(b'\n', &mut line), Ok(read) if read > 0) {
+            break;
+        }
+        match serde_json::from_slice(&line) {
+            Ok(Line { cwd: Some(cwd) }) if !folders.contains(&cwd) => folders.push(cwd),
+            _ => {}
         }
     }
-    first.unwrap_or_else(|| name.to_owned())
+    folders
 }
 
 /// The tags of the notes Claude Code writes in the user's place: commands
-/// and their output, hooks, reminders and messages from tasks.
+/// and their output, hooks, reminders, what the editor has open and
+/// messages from tasks.
 const NOTES: &[&str] = &[
     "bash-input",
     "bash-stderr",
@@ -159,6 +201,9 @@ const NOTES: &[&str] = &[
     "command-args",
     "command-message",
     "command-name",
+    "ide_diagnostics",
+    "ide_opened_file",
+    "ide_selection",
     "launch-selected-element",
     "local-command-caveat",
     "local-command-stderr",
@@ -171,9 +216,13 @@ const NOTES: &[&str] = &[
 /// Whether `text` is one of Claude Code's notes rather than what the user
 /// wrote, which may begin with a tag of its own.
 fn note(text: &str) -> bool {
-    (text.trim_start().strip_prefix('<'))
-        .and_then(|rest| rest.split_once('>'))
-        .is_some_and(|(tag, _)| NOTES.contains(&tag))
+    // What stopping a turn leaves in the user's place.
+    let stopped = (text.trim().strip_prefix("[Request interrupted by user"))
+        .is_some_and(|rest| rest.ends_with(']') && !rest.contains('\n'));
+    stopped
+        || (text.trim_start().strip_prefix('<'))
+            .and_then(|rest| rest.split_once('>'))
+            .is_some_and(|(tag, _)| NOTES.contains(&tag))
 }
 
 /// The rows of a session file as its lines are read. Codex's and
@@ -192,6 +241,12 @@ pub(super) struct History {
     custom_title: Option<String>,
     /// The name Claude Code made up from the conversation.
     ai_title: Option<String>,
+    /// Whether a message of the session's own was seen, and one of a
+    /// subagent's.
+    own_lines: bool,
+    subagent_lines: bool,
+    /// The folders the lines say the session ran in, in their order.
+    folders: Vec<String>,
 }
 
 impl Default for History {
@@ -203,6 +258,9 @@ impl Default for History {
             calls: HashMap::new(),
             custom_title: None,
             ai_title: None,
+            own_lines: false,
+            subagent_lines: false,
+            folders: Vec::new(),
         }
     }
 }
@@ -217,15 +275,26 @@ impl History {
                 .filter(|name| !name.is_empty())
                 .map(str::to_owned)
         };
+        if let Some(cwd) = line["cwd"].as_str() {
+            if !self.folders.iter().any(|folder| folder == cwd) {
+                self.folders.push(cwd.to_owned());
+            }
+        }
         match line["type"].as_str().unwrap_or("") {
             "custom-title" => {
                 self.custom_title = name(&line["customTitle"]).or(self.custom_title.take())
             }
             "ai-title" => self.ai_title = name(&line["aiTitle"]).or(self.ai_title.take()),
             // A subagent's own conversation, kept beside the main one.
-            "user" | "assistant" if line["isSidechain"] == true => {}
-            "user" => self.user(&line),
-            "assistant" => self.assistant(&line),
+            "user" | "assistant" if line["isSidechain"] == true => self.subagent_lines = true,
+            "user" => {
+                self.own_lines = true;
+                self.user(&line)
+            }
+            "assistant" => {
+                self.own_lines = true;
+                self.assistant(&line)
+            }
             // Summaries, compaction marks, attachments, queue and file
             // bookkeeping, and whatever a later Claude Code adds.
             _ => {}
@@ -566,6 +635,16 @@ mod tests {
             with(user(at, json!("Typed")), "origin", json!({"kind": "human"})),
             user(at, json!("<system-reminder>Remember</system-reminder>")),
             user(at, json!("  <task-notification>\n<status>done</status>")),
+            user(
+                at,
+                json!([{"type": "text", "text": "[Request interrupted by user]"}]),
+            ),
+            user(at, json!("[Request interrupted by user for tool use]")),
+            user(
+                at,
+                json!([{"type": "text", "text": "<ide_opened_file>The user opened a file</ide_opened_file>"},
+                    {"type": "text", "text": "[Request interrupted by user] is what it printed"}]),
+            ),
             user(at, json!("<Vec<u8>> or a slice, which is better here?")),
             user(
                 at,
@@ -597,6 +676,7 @@ mod tests {
             [
                 ("user", "Shown"),
                 ("user", "Typed"),
+                ("user", "[Request interrupted by user] is what it printed"),
                 ("user", "<Vec<u8>> or a slice, which is better here?"),
                 (
                     "user",
@@ -787,7 +867,7 @@ mod tests {
             ClaudeSessionPlace::Elsewhere("/work/another".into())
         );
         // A session that began in one folder and is kept under another is
-        // named by the one that resumes it; without lines, by the name.
+        // named by the one that resumes it.
         let moved = home.path().join("projects").join("-work-moved");
         std::fs::create_dir_all(&moved).unwrap();
         let moved = moved.join("session.jsonl");
@@ -804,11 +884,6 @@ mod tests {
             place_claude_session(std::slice::from_ref(&moved), &["/work/began"]),
             ClaudeSessionPlace::Elsewhere("/work/moved".into())
         );
-        std::fs::write(&moved, "").unwrap();
-        assert_eq!(
-            place_claude_session(&[moved], &["/work/app"]),
-            ClaudeSessionPlace::Elsewhere("-work-moved".into())
-        );
         // A real folder is also known by its resolved path.
         let real = std::fs::canonicalize(home.path()).unwrap();
         let resolved = keep(&folder_name(real.to_str().unwrap()), "/elsewhere");
@@ -817,15 +892,55 @@ mod tests {
             place_claude_session(std::slice::from_ref(&resolved), &[asked]),
             ClaudeSessionPlace::Folder(0, resolved)
         );
-        // A name too long to derive: the session says where it began.
+        // A name that stands for none of the folders the session recorded
+        // (cut short and hashed, for one): any folder it ran in resumes it,
+        // not only the first, and by its resolved path too.
         let long = format!("/work/{}", "deep/".repeat(60));
-        let cut = keep(
-            &format!("{}-abc123", &folder_name(&long)[..LONG_NAME]),
-            &long,
+        let cut = home
+            .path()
+            .join("projects")
+            .join(format!("{}-abc123", &folder_name(&long)[..200]));
+        std::fs::create_dir_all(&cut).unwrap();
+        let cut = cut.join("session.jsonl");
+        let lines = [
+            json!({"type": "user", "cwd": "/work/began"}),
+            json!({"type": "user", "cwd": long}),
+            json!({"type": "user", "cwd": real.to_str().unwrap()}),
+        ];
+        std::fs::write(&cut, lines.map(|line| line.to_string()).join("\n")).unwrap();
+        let cut_files = std::slice::from_ref(&cut);
+        assert_eq!(
+            place_claude_session(cut_files, &[&long]),
+            ClaudeSessionPlace::Folder(0, cut.clone())
         );
         assert_eq!(
-            place_claude_session(std::slice::from_ref(&cut), &[&long]),
-            ClaudeSessionPlace::Folder(0, cut)
+            place_claude_session(cut_files, &["/work/none", asked]),
+            ClaudeSessionPlace::Folder(1, cut.clone())
+        );
+        // Two folders with one name: the file is kept for the one it
+        // recorded, and is another folder's for the other.
+        let ours = keep("-work-my-app", "/work/my_app");
+        let ours = std::slice::from_ref(&ours);
+        assert_eq!(
+            place_claude_session(ours, &["/work/my_app"]),
+            ClaudeSessionPlace::Folder(0, ours[0].clone())
+        );
+        assert_eq!(
+            place_claude_session(ours, &["/work/my-app", "/work/my.app"]),
+            ClaudeSessionPlace::Elsewhere("/work/my_app".into())
+        );
+        // Not known to belong elsewhere: never refused.
+        assert_eq!(
+            place_claude_session(cut_files, &["/work/app"]),
+            ClaudeSessionPlace::Unsure
+        );
+        let silent = home.path().join("projects").join("-work-silent");
+        std::fs::create_dir_all(&silent).unwrap();
+        let silent = silent.join("session.jsonl");
+        std::fs::write(&silent, json!({"type": "mode"}).to_string()).unwrap();
+        assert_eq!(
+            place_claude_session(&[silent], &["/work/app"]),
+            ClaudeSessionPlace::Unsure
         );
     }
 

@@ -852,6 +852,8 @@ pub(crate) struct Shell {
     folder_dialog: Option<chats::FolderDialog>,
     /// Provider session ids whose resumed chat is still being created.
     resuming: HashSet<String>,
+    /// The provider session being looked for.
+    resume_lookup: Option<resume_session::ResumeLookup>,
     action_dialog: Option<actions::ActionDialog>,
     /// The onboarding, while it covers the window (`shell/onboard.rs`).
     onboarding: Option<onboard::OnboardingOpen>,
@@ -1308,6 +1310,7 @@ impl Shell {
             link_dialog: None,
             folder_dialog: None,
             resuming: HashSet::new(),
+            resume_lookup: None,
             action_dialog: None,
             onboarding: None,
             actions_anchor: AnchorSlot::default(),

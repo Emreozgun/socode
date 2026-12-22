@@ -9,14 +9,26 @@
 //! (`socode_core::store::find_provider_session`). The chat starts in the
 //! checkout of the project the session ran in, and a session of some other
 //! folder is refused with that folder's name.
+//!
+//! The conversations window lists the project's Claude Code sessions to pick
+//! one from (its Claude Code shelf, `archive.rs`) and resumes it the same way.
 use super::*;
 use crate::conversation::{ResumeForm, ResumeSession};
 use crate::worktree_switcher::WorktreeFocus;
 use gpui::WeakEntity;
-use socode_core::store::{SessionPlace, find_provider_session};
+use socode_core::store::{ProviderSession, SessionPlace, find_provider_session};
+
+const DELETING: &str = "The session that continues this ID is being deleted.";
 
 /// The providers whose sessions can be found by id.
 const PROVIDERS: [Kind; 3] = [Kind::Claude, Kind::Codex, Kind::Antigravity];
+
+/// A search for a session, given up when a newer one replaces it.
+pub(super) struct ResumeLookup {
+    id: String,
+    form: WeakEntity<ResumeForm>,
+    _search: gpui::Task<()>,
+}
 
 /// Looks for the session `id` in `project`'s checkouts, `asked` before the
 /// others, and returns them with where it is; `None` is the main checkout.
@@ -27,6 +39,21 @@ fn locate(
     project: &str,
     asked: &str,
 ) -> (Vec<Option<WorktreeFocus>>, SessionPlace) {
+    let mut checkouts = checkouts(project);
+    let folder = |checkout: &Option<WorktreeFocus>| {
+        (checkout.as_ref()).map_or(project.to_owned(), |focus| focus.path.clone())
+    };
+    let asked = socode_core::files::path_key(asked);
+    checkouts.sort_by_key(|checkout| socode_core::files::path_key(&folder(checkout)) != asked);
+    let folders: Vec<String> = checkouts.iter().map(folder).collect();
+    let folders: Vec<&str> = folders.iter().map(String::as_str).collect();
+    let place = find_provider_session(id, accounts, &folders);
+    (checkouts, place)
+}
+
+/// The checkouts of `project`, the main one (`None`) first. It runs Git: off
+/// the UI thread.
+pub(super) fn checkouts(project: &str) -> Vec<Option<WorktreeFocus>> {
     let mut checkouts = vec![None];
     let worktrees = socode_core::git::worktrees(std::path::Path::new(project));
     checkouts.extend(
@@ -39,15 +66,30 @@ fn locate(
                 })
             }),
     );
-    let folder = |checkout: &Option<WorktreeFocus>| {
-        (checkout.as_ref()).map_or(project.to_owned(), |focus| focus.path.clone())
-    };
-    let asked = socode_core::files::path_key(asked);
-    checkouts.sort_by_key(|checkout| socode_core::files::path_key(&folder(checkout)) != asked);
-    let folders: Vec<String> = checkouts.iter().map(folder).collect();
-    let folders: Vec<&str> = folders.iter().map(String::as_str).collect();
-    let place = find_provider_session(id, accounts, &folders);
-    (checkouts, place)
+    checkouts
+}
+
+/// The session `id` with the one of `checkouts` it is resumed in, or why it
+/// cannot be.
+fn resumable(
+    id: &str,
+    checkouts: &[Option<WorktreeFocus>],
+    place: SessionPlace,
+) -> Result<(Option<WorktreeFocus>, ProviderSession), String> {
+    match place {
+        SessionPlace::Folder(ix, session) => Ok((checkouts[ix].clone(), session)),
+        SessionPlace::Missing => Err("No Claude Code, Codex or Antigravity session \
+             with this ID was found in the accounts this project uses."
+            .to_owned()),
+        SessionPlace::Elsewhere(kind, folder) => Err(format!(
+            "This {} session belongs to another folder: {folder}. \
+             Open that folder as a project and resume it there.",
+            kind.label()
+        )),
+        SessionPlace::Archived => Err(format!(
+            "Codex has archived this session. Run `codex unarchive {id}` first."
+        )),
+    }
 }
 
 impl Shell {
@@ -81,14 +123,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let existing = (self.session_summaries.keys().copied()).find(|session| {
-            let metadata = self.session_metadata(*session, cx);
-            metadata.summary.provider_id.as_ref() == Some(&id)
-        });
-        if let Some(existing) = existing {
+        if let Some(existing) = self.continuing(&id, cx) {
             if self.deleting.contains(&existing) {
-                let error = "The session that continues this ID is being deleted.";
-                self.refuse_resume(&form, error.into(), cx);
+                self.refuse_resume(&form, DELETING.into(), cx);
                 return;
             }
             self.close_resume_form(from, cx);
@@ -99,7 +136,9 @@ impl Shell {
             return;
         }
         // Asked for twice before the first chat exists: that one opens.
-        if !self.resuming.insert(id.clone()) {
+        let searching = (self.resume_lookup.as_ref())
+            .is_some_and(|lookup| lookup.id == id && lookup.form == form);
+        if searching || self.resuming.contains(&id) {
             return;
         }
         let summary = self.session_metadata(from, cx).summary;
@@ -119,36 +158,85 @@ impl Shell {
             let (id, project) = (id.clone(), project.clone());
             async move { locate(&accounts, &id, &project, &asked) }
         });
-        cx.spawn_in(window, async move |this, cx| {
+        let lookup = (id.clone(), form.clone());
+        let search = cx.spawn_in(window, async move |this, cx| {
             let (checkouts, place) = located.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                let session = match place {
-                    SessionPlace::Folder(ix, session) => Ok((checkouts[ix].clone(), session)),
-                    SessionPlace::Missing => Err("No Claude Code, Codex or Antigravity session \
-                         with this ID was found in the accounts this project uses."
-                        .to_owned()),
-                    SessionPlace::Elsewhere(kind, folder) => Err(format!(
-                        "This {} session belongs to another folder: {folder}. \
-                         Open that folder as a project and resume it there.",
-                        kind.label()
-                    )),
-                    SessionPlace::Archived => Err(format!(
-                        "Codex has archived this session. Run `codex unarchive {id}` first."
-                    )),
-                };
-                match session {
+                // Held to the end: it is this very task.
+                let _lookup = this.resume_lookup.take();
+                // Closing the menu gives the request up.
+                if !this.resume_form_open(from, &form, cx) {
+                    return;
+                }
+                match resumable(&id, &checkouts, place) {
                     // Another project was opened meanwhile: the chat would
                     // start there.
-                    Ok(_) if this.workspace.project != project => {
-                        this.resuming.remove(&id);
-                    }
+                    Ok(_) if this.workspace.project != project => {}
                     Ok((checkout, session)) => {
                         this.close_resume_form(from, cx);
                         this.start_resumed(checkout, session, window, cx);
                     }
+                    Err(error) => this.refuse_resume(&form, error, cx),
+                }
+            });
+        });
+        let (id, form) = lookup;
+        self.resume_lookup = Some(ResumeLookup {
+            id,
+            form,
+            _search: search,
+        });
+    }
+
+    /// Opens the Claude Code session `id` picked from the list of `project`'s
+    /// sessions (`archive.rs`). Nothing waits for it, so it is not given up,
+    /// and an error shows in the window.
+    pub(super) fn resume_listed(
+        &mut self,
+        id: String,
+        project: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(existing) = self.continuing(&id, cx) {
+            if self.deleting.contains(&existing) {
+                self.error = Some(DELETING.into());
+                cx.notify();
+            } else {
+                self.open(existing, window, cx);
+            }
+            return;
+        }
+        if self.resuming.contains(&id) {
+            return;
+        }
+        if self.workspace.project != project {
+            self.select_project(project.clone(), window, cx);
+        }
+        if self.workspace.project != project {
+            self.error = Some("The project could not be opened.".into());
+            cx.notify();
+            return;
+        }
+        self.resuming.insert(id.clone());
+        let account = crate::accounts::get(cx)
+            .map(|center| center.read(cx).selected(Kind::Claude, &project))
+            .unwrap_or_default();
+        let located = cx.background_executor().spawn({
+            let (id, project) = (id.clone(), project.clone());
+            async move { locate(&[(Kind::Claude, account)], &id, &project, &project) }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (checkouts, place) = located.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.resuming.remove(&id);
+                match resumable(&id, &checkouts, place) {
+                    // Another project was opened meanwhile.
+                    Ok(_) if this.workspace.project != project => {}
+                    Ok((checkout, session)) => this.start_resumed(checkout, session, window, cx),
                     Err(error) => {
-                        this.resuming.remove(&id);
-                        this.refuse_resume(&form, error, cx);
+                        this.error = Some(error);
+                        cx.notify();
                     }
                 }
             });
@@ -156,15 +244,38 @@ impl Shell {
         .detach();
     }
 
+    /// The session of the app that continues the provider's session `id`.
+    fn continuing(&self, id: &str, cx: &App) -> Option<i64> {
+        (self.session_summaries.keys().copied()).find(|session| {
+            let metadata = self.session_metadata(*session, cx);
+            metadata.summary.provider_id.as_deref() == Some(id)
+        })
+    }
+
+    /// Whether the menu of the chat `from` still shows `form`.
+    fn resume_form_open(&self, from: i64, form: &WeakEntity<ResumeForm>, cx: &App) -> bool {
+        (self.sessions.get(&from))
+            .and_then(|view| view.read(cx).resume_form(cx))
+            .is_some_and(|open| open.entity_id() == form.entity_id())
+    }
+
     /// Starts the chat that continues `session` in the current project's
     /// `checkout`; `None` is the main one.
     fn start_resumed(
         &mut self,
         checkout: Option<WorktreeFocus>,
-        session: socode_core::store::ProviderSession,
+        session: ProviderSession,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Asked for in the field and in the list at once: one chat is enough.
+        if let Some(existing) = self.continuing(&session.id, cx) {
+            self.open(existing, window, cx);
+            return;
+        }
+        if !self.resuming.insert(session.id.clone()) {
+            return;
+        }
         // The chat shows in Dev mode, as an opened session does.
         if self.browser_mode() || self.workspace.mode == crate::modes::AppMode::Sprint {
             self.set_mode(crate::modes::AppMode::Dev, window, cx);
@@ -191,19 +302,14 @@ impl Shell {
         }
     }
 
-    /// Says in the form why nothing opened, or in the window once the form
-    /// is closed.
+    /// Says in the form why nothing opened.
     fn refuse_resume(
         &mut self,
         form: &WeakEntity<ResumeForm>,
         error: String,
         cx: &mut Context<Self>,
     ) {
-        let shown = form.update(cx, |form, cx| form.refuse(error.clone(), cx));
-        if shown.is_err() {
-            self.error = Some(error);
-            cx.notify();
-        }
+        let _ = form.update(cx, |form, cx| form.refuse(error, cx));
     }
 }
 
@@ -278,8 +384,12 @@ mod tests {
         std::fs::write(file, lines.join("\n")).unwrap();
     }
 
-    /// Keeps the session `id` as Claude Code run in `cwd` would.
+    /// Keeps the session `ID` as Claude Code run in `cwd` would.
     fn keep_claude(home: &Path, cwd: &str) {
+        keep_claude_as(home, cwd, ID, "Helper rename");
+    }
+
+    fn keep_claude_as(home: &Path, cwd: &str, id: &str, title: &str) -> PathBuf {
         let name: String = (cwd.chars())
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
             .collect();
@@ -288,10 +398,11 @@ mod tests {
                 "timestamp": "2025-03-04T10:00:00.000Z",
                 "message": {"role": kind, "content": content}})
         };
+        let file = home.join("projects").join(name).join(format!("{id}.jsonl"));
         write(
-            &home.join("projects").join(name).join(format!("{ID}.jsonl")),
+            &file,
             &[
-                serde_json::json!({"type": "ai-title", "aiTitle": "Helper rename"}),
+                serde_json::json!({"type": "ai-title", "aiTitle": title}),
                 line("user", "Rename the helper".into()),
                 line(
                     "assistant",
@@ -299,6 +410,7 @@ mod tests {
                 ),
             ],
         );
+        file
     }
 
     /// Keeps the thread `id` as Codex run in `cwd` would.
@@ -451,6 +563,137 @@ mod tests {
         std::fs::remove_dir_all(codex).unwrap();
         keep_claude(&claude, "/work/some other-folder");
         refused(ID, "another folder: /work/some other-folder", cx);
+        let _ = std::fs::remove_dir_all(claude);
+    }
+
+    #[gpui::test]
+    fn closing_the_menu_gives_up_the_session_being_looked_for(cx: &mut TestAppContext) {
+        let window = setup(cx);
+        let (claude, _) = homes(window, cx);
+        let (here, before) = state(window, cx);
+        keep_claude(&claude, &here);
+        let ask = |shell: &mut Shell, w: &mut Window, cx: &mut Context<Shell>| {
+            let from = shell.workspace.active.unwrap();
+            let chat = shell.sessions[&from].clone();
+            let form = chat.update(cx, |chat, cx| chat.open_resume_form(w, cx));
+            shell.resume_session(from, ID.into(), form.downgrade(), w, cx);
+            assert!(shell.resume_lookup.is_some());
+            from
+        };
+        window
+            .update(cx, |shell, w, cx| {
+                let from = ask(shell, w, cx);
+                shell.close_resume_form(from, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(state(window, cx).1, before, "no chat appears afterwards");
+
+        // Asked for again before the search given up has ended, it opens.
+        window
+            .update(cx, |shell, w, cx| {
+                assert!(shell.resume_lookup.is_none() && shell.resuming.is_empty());
+                let from = ask(shell, w, cx);
+                shell.close_resume_form(from, cx);
+                ask(shell, w, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(state(window, cx).1, before + 1);
+        let _ = std::fs::remove_dir_all(claude);
+    }
+
+    const OTHER: &str = "00000000-0000-4000-8000-000000000001";
+
+    #[gpui::test]
+    fn the_conversations_window_lists_claude_code_sessions_and_resumes_one(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::archive_view::{Scope, Shelf};
+        let window = setup(cx);
+        let (claude, _) = homes(window, cx);
+        let (here, _) = state(window, cx);
+        let older = keep_claude_as(&claude, &here, ID, "Helper rename");
+        let day = std::time::Duration::from_secs(86_400);
+        (std::fs::File::options().write(true).open(older).unwrap())
+            .set_modified(std::time::SystemTime::now() - day)
+            .unwrap();
+        keep_claude_as(&claude, &here, OTHER, "Billing export");
+        let elsewhere = "00000000-0000-4000-8000-000000000002";
+        keep_claude_as(&claude, "/work/elsewhere", elsewhere, "Elsewhere");
+        let view = window
+            .update(cx, |shell, w, cx| {
+                shell.open_conversations(None, None, Shelf::Active, w, cx);
+                let view = shell.archive_view().unwrap();
+                view.update(cx, |view, cx| view.set_shelf(Shelf::ClaudeCode, cx));
+                view
+            })
+            .unwrap();
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            assert_eq!(view.titles(), ["Billing export", "Helper rename"]);
+            (view.search).update(cx, |field, cx| field.set_text("helper".into(), cx));
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            assert_eq!(view.titles(), ["Helper rename"]);
+            view.open(0, cx);
+        });
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, w, cx| {
+                assert!(shell.archive_view().is_none(), "resuming closes the window");
+                let new = shell.workspace.active.unwrap();
+                let summary = &shell.sessions[&new].read(cx).summary;
+                assert_eq!(summary.provider_id.as_deref(), Some(ID));
+                assert_eq!(summary.title, "Helper rename");
+                assert_eq!(rows(shell, new), turns());
+                // The app continues it now: it is no longer one to resume.
+                shell.open_conversations(None, Some(Scope::Project), Shelf::ClaudeCode, w, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| {
+                let view = shell.archive_view().unwrap();
+                assert_eq!(view.read(cx).titles(), ["Billing export"]);
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(claude);
+    }
+
+    #[gpui::test]
+    fn sessions_picked_from_the_list_open_once_each_whatever_the_field_does(
+        cx: &mut TestAppContext,
+    ) {
+        let window = setup(cx);
+        let (claude, _) = homes(window, cx);
+        let (here, before) = state(window, cx);
+        keep_claude(&claude, &here);
+        keep_claude_as(&claude, &here, OTHER, "Billing export");
+        window
+            .update(cx, |shell, w, cx| {
+                // The field looks for one of them, and is still open.
+                let from = shell.workspace.active.unwrap();
+                let chat = shell.sessions[&from].clone();
+                let form = chat.update(cx, |chat, cx| chat.open_resume_form(w, cx));
+                shell.resume_session(from, ID.into(), form.downgrade(), w, cx);
+                for id in [ID, OTHER, ID] {
+                    shell.resume_listed(id.into(), here.clone(), w, cx);
+                }
+                // On their way: no longer sessions to pick.
+                let shelf = crate::archive_view::Shelf::ClaudeCode;
+                shell.open_conversations(None, None, shelf, w, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| {
+                assert!(shell.archive_view().unwrap().read(cx).titles().is_empty());
+                assert_eq!(shell.session_summaries.len(), before + 2);
+                assert!(shell.resume_lookup.is_none() && shell.resuming.is_empty());
+            })
+            .unwrap();
         let _ = std::fs::remove_dir_all(claude);
     }
 

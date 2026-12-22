@@ -90,9 +90,25 @@ session marks with their working animation, `tab_label`).
   provider's file, under the name the provider gave the session. A session
   of another checkout of the project starts its chat in that checkout; one of
   any other folder starts none and the field names the folder, as it does for
-  an id that is not found and a thread Codex has archived. An id a session in
-  the app already continues opens that session. The chat takes the place of a
+  an id that is not found and a thread Codex has archived. A session whose
+  file does not say clearly which folder it is of is not refused: it starts
+  where it was asked for. Closing the menu during the search gives it up. An
+  id a session in the app already continues opens that session. The chat takes the place of a
   blank one it was asked for from.
+- A Claude Code session is also picked from a list: a project's All
+  conversations… window (`archive_view.rs`) has, beside the shelves Active
+  and Archived, a third one for one project, Claude Code. It lists the
+  sessions the Claude Code of the project's account keeps for the project's
+  checkouts that no session of the app continues yet, last written first, by
+  the name Claude Code gave each (else the first line of its first prompt,
+  else the start of its id); opening a row resumes that session as above. The
+  list is read when the shelf is first shown, off the UI thread, and given up
+  when the window closes: file names and times first, then the first and last
+  64 KiB of each of the 200 most recent files
+  (`store/claude_session/list.rs`). Files without a conversation of their own
+  (empty, or a subagent's only) are left out, and so is a session whose lines
+  say it ran in another folder that Claude Code keeps under the same name
+  (`my_app` and `my-app`); resuming by id refuses that one too.
 - The terminal key (⌘J) opens a terminal tab too. With Settings → Terminal →
   **New terminals open in** set to Terminal dock it toggles the dock instead
   (`Shell::terminal_in_title`) and the footer shows its Terminal button; the
