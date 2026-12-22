@@ -1,18 +1,18 @@
 //! How the Memory item and panel are drawn: SOCode's own parts (the footer
-//! item's shape, a popover's title row, `section_label` headers, the file
-//! menu's two-line rows, a settings card for the offer, 28px menu rows) and
-//! colours taken from the theme: neutrals are the content ink at an alpha,
-//! live work uses the accent, and each kind keeps one hue with a dark and a
-//! light shade, as `run_tint` does.
+//! item's shape, a popover's title row, `section_label` headers, two-line
+//! rows marked by a dot in their kind's colour instead of an icon tile, a
+//! one-line strip for the offer, groups split by hairlines, 28px menu rows)
+//! and colours taken from the theme: neutrals are the content ink at an
+//! alpha, live work uses the accent, and each kind keeps one hue with a dark
+//! and a light shade, as `run_tint` does.
 use super::model::{
     self, Action, Detail, Glyph, Item, ItemId, Kind, Model, ProjectGroup, bytes_label, bytes_parts,
     cpu_label, duration_label,
 };
 use super::{DismissMemory, MemoryEvent, MemoryPanel, Page, ToggleMemory};
 use crate::popover::{Align, Anchor, Side, popover};
-use crate::theme::{
-    accent_color, background_base, content, floating_fill, icon, is_light, provider_icon, tip,
-};
+use crate::right_panel::tabular;
+use crate::theme::{accent_color, background_base, content, floating_fill, icon, is_light, tip};
 use gpui::{
     AnyElement, Context, FontWeight, Hsla, IntoElement, ParentElement, Render, Role, SharedString,
     Styled, Window, div, prelude::*, px, relative, rgb,
@@ -23,6 +23,13 @@ use socode_core::memory::Pressure;
 const WIDTH: f32 = 412.;
 const ROW_GROUP: &str = "memory-row";
 const LABEL_GROUP: &str = "memory-label";
+/// Where a group's text starts: its header's mark and its rows' dots share
+/// this inset, so names line up down the list.
+const INSET: f32 = 14.;
+/// A row's dot and the space after it: together the width of a project's
+/// 13px mark and its 8px gap, so a row's title starts under its header's name.
+const DOT: f32 = 6.;
+const DOT_GAP: f32 = 11.;
 
 fn shade(dark: u32, light: u32) -> Hsla {
     rgb(if is_light() { light } else { dark }).into()
@@ -588,53 +595,45 @@ impl MemoryPanel {
         Some(
             div()
                 .id("memory-offer")
-                .mx(px(10.))
-                .mb(px(4.))
+                .mx(px(INSET))
+                .mb(px(8.))
                 .flex_shrink_0()
-                .rounded(px(10.))
+                .rounded(px(8.))
                 .overflow_hidden()
-                .border_1()
-                .map(|d| {
-                    if pressure == Pressure::Normal {
-                        d.bg(content(0.045)).border_color(content(0.09))
-                    } else {
-                        d.bg(tone.opacity(0.07)).border_color(tone.opacity(0.4))
-                    }
+                .bg(tone.opacity(if is_light() { 0.07 } else { 0.09 }))
+                .when(pressure != Pressure::Normal, |d| {
+                    d.border_1().border_color(tone.opacity(0.4))
                 })
+                // One line: what can go and how much, then Review.
                 .child(
                     div()
+                        .min_h(px(38.))
                         .flex()
                         .items_center()
                         .gap(px(10.))
-                        .p(px(10.))
                         .pl(px(12.))
-                        .child(
-                            div()
-                                .size(px(28.))
-                                .flex_shrink_0()
-                                .rounded(px(7.))
-                                .bg(tone.opacity(0.15))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(icon("sparkles", 14.).text_color(tone)),
-                        )
+                        .pr(px(6.))
+                        .py(px(6.))
+                        .text_size(px(12.5))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
+                                .flex()
+                                .items_baseline()
                                 .child(
                                     div()
+                                        .flex_shrink_0()
                                         .font_weight(FontWeight::SEMIBOLD)
+                                        .font_features(tabular())
                                         .child(format!("You can free {}", bytes_label(total))),
                                 )
                                 .child(
                                     div()
-                                        .mt(px(1.))
+                                        .min_w_0()
                                         .truncate()
-                                        .text_size(px(12.))
-                                        .text_color(content(0.5))
-                                        .child(summary),
+                                        .text_color(content(0.6))
+                                        .child(format!("\u{a0}· {summary}")),
                                 ),
                         )
                         .when(review.is_none(), |d| {
@@ -729,6 +728,7 @@ impl MemoryPanel {
                                     .child(
                                         div()
                                             .flex_shrink_0()
+                                            .font_features(tabular())
                                             .text_color(content(0.72))
                                             .child(bytes_label(offer.memory)),
                                     )
@@ -811,15 +811,13 @@ impl MemoryPanel {
                 });
             out.push(
                 div()
-                    .px(px(4.))
-                    .pt(px(6.))
                     .child(
                         self.label(
-                            crate::project_settings::project_icon(
+                            Some(crate::project_settings::project_icon(
                                 &project.appearance,
                                 &project.mark,
                                 13.,
-                            ),
+                            )),
                             project.name.clone(),
                             project
                                 .idle
@@ -833,7 +831,7 @@ impl MemoryPanel {
             );
         }
         if !model.other.is_empty() {
-            out.push(self.section(dot(content(0.4)), "Other", &model.other, None, cx));
+            out.push(self.section(None, "Other", &model.other, None, cx));
         }
         if !model.leftovers.is_empty() {
             let pids: Vec<u32> = model
@@ -860,7 +858,7 @@ impl MemoryPanel {
                     this.note("Ended the leftovers", cx);
                 }));
             out.push(self.section(
-                crate::project_settings::project_icon(
+                Some(crate::project_settings::project_icon(
                     &socode_core::project_appearance::ProjectAppearance {
                         mascot: Some("ghost".into()),
                         color: Some(0x8b949c),
@@ -868,7 +866,7 @@ impl MemoryPanel {
                     },
                     "leftovers",
                     13.,
-                ),
+                )),
                 "Left behind by a crash",
                 &model.leftovers,
                 Some(end.into_any_element()),
@@ -876,25 +874,34 @@ impl MemoryPanel {
             ));
         }
         if !model.app.is_empty() {
-            out.push(self.section(dot(kind_color(Kind::App)), "SOCode", &model.app, None, cx));
+            out.push(self.section(None, "SOCode", &model.app, None, cx));
         }
         if !model.asleep.is_empty() {
             out.push(self.asleep(model, cx));
         }
-        out
+        // Groups sit edge to edge, split by a hairline rather than by space.
+        out.into_iter()
+            .enumerate()
+            .map(|(index, group)| {
+                div()
+                    .px(px(4.))
+                    .py(px(4.))
+                    .when(index > 0, |d| d.border_t_1().border_color(content(0.07)))
+                    .child(group)
+                    .into_any_element()
+            })
+            .collect()
     }
 
     fn section(
         &self,
-        mark: AnyElement,
+        mark: Option<AnyElement>,
         title: &'static str,
         items: &[Item],
         action: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         div()
-            .px(px(4.))
-            .pt(px(6.))
             .child(self.label(
                 mark,
                 title.into(),
@@ -908,7 +915,7 @@ impl MemoryPanel {
 
     fn label(
         &self,
-        mark: AnyElement,
+        mark: Option<AnyElement>,
         name: String,
         tag: Option<String>,
         memory: u64,
@@ -918,15 +925,16 @@ impl MemoryPanel {
         div()
             .id(gpui::ElementId::Name(format!("memory-label-{name}").into()))
             .group(LABEL_GROUP)
-            .h(px(28.))
-            .px(px(10.))
+            .h(px(30.))
+            .pl(px(INSET - 4.))
+            .pr(px(10.))
             .flex()
             .items_center()
             .gap(px(8.))
             .text_size(px(12.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(content(0.5))
-            .child(mark)
+            .children(mark)
             .child(
                 div()
                     .min_w_0()
@@ -952,6 +960,7 @@ impl MemoryPanel {
                     .flex()
                     .justify_end()
                     .font_weight(FontWeight::NORMAL)
+                    .font_features(tabular())
                     .child(
                         div()
                             .when(has_action, |d| {
@@ -987,18 +996,8 @@ impl MemoryPanel {
         let color = item_color(item);
         let id = item.id.clone();
         let revealable = !matches!(item.id, ItemId::App(_) | ItemId::Leftover(_));
-        let tile = div()
-            .size(px(30.))
-            .flex_shrink_0()
-            .rounded(px(7.))
-            .bg(color.opacity(if is_light() { 0.11 } else { 0.14 }))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(match &item.glyph {
-                Glyph::Provider(provider) => provider_icon(provider, 14.).into_any_element(),
-                Glyph::Icon(path) => icon(path, 14.).text_color(color).into_any_element(),
-            });
+        // A dot in the kind's colour, as in the bar above, instead of an icon.
+        let mark = div().size(px(DOT)).flex_shrink_0().rounded_full().bg(color);
         let detail: AnyElement = if asking {
             div()
                 .text_color(content(0.72))
@@ -1100,6 +1099,7 @@ impl MemoryPanel {
                 .child(
                     div()
                         .text_color(content(0.72))
+                        .font_features(tabular())
                         .when(action.is_some(), |d| {
                             d.group_hover(ROW_GROUP, |s| s.opacity(0.))
                         })
@@ -1145,9 +1145,8 @@ impl MemoryPanel {
                 bytes_label(item.memory)
             )))
             .relative()
-            .mx(px(0.))
-            .min_h(px(44.))
-            .pl(px(6.))
+            .min_h(px(40.))
+            .pl(px(INSET))
             .pr(px(10.))
             .py(px(5.))
             .flex()
@@ -1165,15 +1164,24 @@ impl MemoryPanel {
                         this.close(window, cx);
                     }))
             })
-            .child(tile)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(div().truncate().child(item.title.clone()))
+                    // The dot sits on the title's line; the detail lines up
+                    // under the title, not under the dot.
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(DOT_GAP))
+                            .child(mark)
+                            .child(div().min_w_0().truncate().child(item.title.clone())),
+                    )
                     .child(
                         div()
                             .mt(px(1.))
+                            .pl(px(DOT + DOT_GAP))
                             .text_size(px(12.))
                             .text_color(content(0.5))
                             .overflow_hidden()
@@ -1186,13 +1194,9 @@ impl MemoryPanel {
 
     fn asleep(&self, model: &Model, cx: &mut Context<Self>) -> AnyElement {
         div()
-            .mx(px(10.))
-            .mt(px(8.))
-            .mb(px(6.))
-            .px(px(12.))
-            .py(px(9.))
-            .rounded(px(8.))
-            .bg(content(0.045))
+            .pl(px(INSET - 4.))
+            .pr(px(10.))
+            .py(px(6.))
             .flex()
             .flex_wrap()
             .items_center()
@@ -1200,7 +1204,6 @@ impl MemoryPanel {
             .gap_y(px(6.))
             .text_size(px(12.))
             .text_color(content(0.5))
-            .child(icon("moon", 12.).text_color(content(0.45)))
             .child("Asleep, using nothing")
             .children(model.asleep.iter().map(|project| {
                 let path = project.path.clone();
@@ -1240,7 +1243,7 @@ impl MemoryPanel {
     }
 
     fn foot(&self, cx: &mut Context<Self>) -> AnyElement {
-        let link = |id: &'static str, label: &'static str, path: &'static str| {
+        let link = |id: &'static str, label: &'static str| {
             div()
                 .id(id)
                 .debug_selector(move || id.into())
@@ -1250,12 +1253,11 @@ impl MemoryPanel {
                 .px(px(8.))
                 .flex()
                 .items_center()
-                .gap(px(7.))
+                .gap(px(4.))
                 .rounded(px(7.))
                 .cursor_pointer()
-                .text_color(content(0.72))
+                .text_color(content(0.6))
                 .hover(|s| s.bg(content(0.06)).text_color(content(1.)))
-                .child(icon(path, 12.).text_color(content(0.32)))
                 .child(label)
                 .child(icon("chevron-right", 12.).text_color(content(0.32)))
         };
@@ -1264,17 +1266,16 @@ impl MemoryPanel {
             .flex_shrink_0()
             .flex()
             .items_center()
-            .gap(px(2.))
-            .px(px(6.))
+            .gap(px(6.))
+            .pl(px(INSET - 8.))
+            .pr(px(6.))
             .border_t_1()
             .border_color(content(0.08))
             .text_size(px(12.5))
-            .child(
-                link("memory-processes", "All processes", "list-bullet").on_click(
-                    cx.listener(|this, _, window, cx| this.show_page(Page::Processes, window, cx)),
-                ),
-            )
-            .child(link("memory-disk", "Disk usage", "hard-drive").on_click(
+            .child(link("memory-processes", "All processes").on_click(
+                cx.listener(|this, _, window, cx| this.show_page(Page::Processes, window, cx)),
+            ))
+            .child(link("memory-disk", "Disk usage").on_click(
                 cx.listener(|this, _, window, cx| this.show_page(Page::Disk, window, cx)),
             ))
             .when_some(self.note.clone(), |d, note| {
@@ -1778,7 +1779,7 @@ impl MemoryPanel {
                         .px(px(4.))
                         .pt(px(6.))
                         .child(self.label(
-                            dot(kind_color(*kind)),
+                            Some(dot(kind_color(*kind))),
                             (*title).into(),
                             None,
                             size,
@@ -1941,7 +1942,7 @@ impl MemoryPanel {
     }
 }
 
-/// A small square in a colour, marking a section that has no project mark.
+/// A small square in a colour, marking a kind in the disk report.
 fn dot(color: Hsla) -> AnyElement {
     div()
         .size(px(8.))

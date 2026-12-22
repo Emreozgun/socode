@@ -52,7 +52,9 @@ pressure-only "High usage" chip and its "Running work" dialog on
 The panel is built from the theme: neutrals are the content ink at an alpha,
 live work and the offer use the accent, the surface is the popover glass (the
 opaque card in light themes), and each kind keeps one hue with a dark and a
-light shade.
+light shade. Rows carry no icons: a small dot in their kind's colour (the
+bar's colour) marks each one, groups are split by hairlines, and figures use
+tabular digits so they line up.
 
 ## How it measures
 
