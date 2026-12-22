@@ -928,6 +928,85 @@ impl Shell {
         Some(pane)
     }
 
+    /// The index of the user an import goes to: the one with `profile`, or
+    /// the one on screen (`None`, or a user that is gone).
+    fn browse_import_user(
+        &self,
+        profile: Option<socode_browser::profiles::UserProfileId>,
+    ) -> usize {
+        let browse = &self.workspace.browse;
+        (profile)
+            .and_then(|profile| browse.users().into_iter().find(|u| u.profile == profile))
+            .map_or(browse.active_user(), |user| user.index)
+    }
+
+    /// Keeps another browser's bookmarks (Settings' and the onboarding's
+    /// import) as pinned tabs of the user with `profile`: in a pinned
+    /// folder named after `source` ("Google Chrome Bookmarks") with the
+    /// source's folders inside, or, for a sidebar (Arc's), its Favorites
+    /// as Favorites and its pinned tabs and folders directly among the
+    /// user's. Importing again adds only what is new. Returns how many
+    /// pages were added, or why none could be.
+    pub(crate) fn browse_import_bookmarks(
+        &mut self,
+        profile: Option<socode_browser::profiles::UserProfileId>,
+        source: &str,
+        read: &socode_core::browser::import::BookmarkRead,
+        cx: &mut Context<Self>,
+    ) -> Result<usize, String> {
+        use socode_browser::import::{Bookmark, ImportedPage};
+        use socode_core::browser::import::ImportedBookmark;
+        fn node(bookmark: &ImportedBookmark) -> Bookmark {
+            match bookmark {
+                ImportedBookmark::Folder { title, children } => Bookmark::Folder {
+                    title: title.clone(),
+                    children: children.iter().map(node).collect(),
+                },
+                ImportedBookmark::Page { title, url } => Bookmark::Page(ImportedPage {
+                    title: title.clone(),
+                    url: url.clone(),
+                }),
+            }
+        }
+        let index = self.browse_import_user(profile);
+        let nodes: Vec<Bookmark> = read.bookmarks.iter().map(node).collect();
+        let favorites: Vec<ImportedPage> = (read.favorites.iter())
+            .filter_map(|favorite| match node(favorite) {
+                Bookmark::Page(page) => Some(page),
+                Bookmark::Folder { .. } => None,
+            })
+            .collect();
+        let folder = (!read.sidebar).then(|| format!("{source} Bookmarks"));
+        self.browse_edit(cx, |model, now| {
+            model.import_bookmarks(index, folder.as_deref(), &nodes, &favorites, now)
+        })
+        .map(|counts| counts.bookmarks)
+        .map_err(str::to_owned)
+    }
+
+    /// Opens another browser's open tabs (Settings' and the onboarding's
+    /// import) as tabs of the user with `profile` (`None`, or a user that
+    /// is gone: the one on screen), above its own and in their order. The
+    /// page on screen stays; a page the user has open already is not
+    /// opened twice. Returns how many were opened.
+    pub(crate) fn browse_import_tabs(
+        &mut self,
+        profile: Option<socode_browser::profiles::UserProfileId>,
+        tabs: &[socode_core::browser::import::ImportedTab],
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let index = self.browse_import_user(profile);
+        let tabs: Vec<socode_browser::import::ImportedTab> = tabs
+            .iter()
+            .map(|tab| socode_browser::import::ImportedTab {
+                title: tab.title.clone(),
+                url: tab.url.clone(),
+                pinned: tab.pinned,
+            })
+            .collect();
+        self.browse_edit(cx, |model, now| model.import_open_tabs(index, &tabs, now))
+    }
+
     /// The user at `index` moves to `to` in the order.
     pub(crate) fn browse_move_user(
         &mut self,

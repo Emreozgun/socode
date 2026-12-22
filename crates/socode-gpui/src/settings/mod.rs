@@ -174,6 +174,24 @@ pub(crate) enum SettingsEvent {
     Onboard,
     /// Settings → Browser → Users: a change to Browser mode's users.
     BrowserUser(BrowserUserAction),
+    /// Settings → Browser's import read another browser's open tabs: open
+    /// them as `user`'s (`None`: the user on screen) and answer with how
+    /// many were not open already.
+    /// Settings → Browser's import read another browser's bookmarks: keep
+    /// them as `user`'s pinned tabs and Favorites (`source` is the browser's
+    /// name, for the folder they go in), and
+    /// answer with how many were added or why none could be.
+    ImportBrowserBookmarks {
+        user: Option<socode_browser::profiles::UserProfileId>,
+        source: String,
+        bookmarks: socode_core::browser::import::BookmarkRead,
+        added: async_channel::Sender<Result<usize, String>>,
+    },
+    ImportBrowserTabs {
+        user: Option<socode_browser::profiles::UserProfileId>,
+        tabs: Vec<socode_core::browser::import::ImportedTab>,
+        opened: async_channel::Sender<usize>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

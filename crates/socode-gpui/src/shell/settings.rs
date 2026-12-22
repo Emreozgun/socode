@@ -270,6 +270,18 @@ impl Shell {
                 SettingsEvent::BrowserUser(action) => {
                     this.run_browser_user_action(action.clone(), window, cx)
                 }
+                SettingsEvent::ImportBrowserBookmarks {
+                    user,
+                    source,
+                    bookmarks,
+                    added,
+                } => {
+                    let _ =
+                        added.try_send(this.browse_import_bookmarks(*user, source, bookmarks, cx));
+                }
+                SettingsEvent::ImportBrowserTabs { user, tabs, opened } => {
+                    let _ = opened.try_send(this.browse_import_tabs(*user, tabs, cx));
+                }
             },
         ));
         // The search lives in the cached rail, so redraw it as the query moves.
