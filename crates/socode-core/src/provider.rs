@@ -23,6 +23,7 @@ pub use commands::{
     prepare_prompt, supports_compact, NativeCommand, NativeSubcommand,
 };
 mod attachments;
+mod claude_servers;
 mod compaction;
 pub(crate) mod devin;
 mod discovery;
@@ -68,7 +69,8 @@ pub fn prewarm(request: Request) {
         .provider_id
         .is_none()
         .then(lifecycle::claude_session_id);
-    let Ok(mut command) = launch_command(&request, session.as_deref(), false, false) else {
+    let Ok((mut command, servers)) = launch_command(&request, session.as_deref(), false, false)
+    else {
         return;
     };
     command
@@ -77,7 +79,7 @@ pub fn prewarm(request: Request) {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     process::isolate(&mut command);
-    parked::prewarm(command, request, session);
+    parked::prewarm(command, servers, request, session);
 }
 pub fn keep_idle_agents(ids: Vec<i64>) {
     parked::keep(ids);
@@ -455,6 +457,8 @@ struct Protocol {
     previous_turn: Option<String>,
     interrupt_id: Option<String>,
     claude_prompt_sent: bool,
+    /// The new process has not said yet that it has its MCP servers.
+    claude_servers_pending: bool,
     claude_result_seen: bool,
     claude_usage_limit: Option<crate::usage::Limit>,
     claude_resume_at: Option<Instant>,
@@ -505,6 +509,7 @@ impl Protocol {
             previous_turn: None,
             interrupt_id: None,
             claude_prompt_sent: false,
+            claude_servers_pending: false,
             claude_result_seen: false,
             claude_usage_limit: None,
             claude_resume_at: None,
@@ -614,7 +619,13 @@ impl Protocol {
                 }
                 return Ok(events);
             }
-            if v["type"] == "control_response"
+            if claude_servers::answers(&v) {
+                self.claude_servers_pending = false;
+                if !claude_servers::accepted(&v, &self.request.binary) && !self.claude_prompt_sent {
+                    return Err(claude_servers::REFUSED.into());
+                }
+            }
+            if (v["type"] == "control_response" && !self.claude_servers_pending)
                 || (v["type"] == "system"
                     && matches!(v["subtype"].as_str(), Some("init" | "initialized")))
             {
@@ -1024,7 +1035,7 @@ impl Protocol {
                         }
                     }
                     "control_response" if v["response"]["request_id"] == "native-init" => {
-                        self.claude_prompt(stdin)?;
+                        // Sent above, once the process has its servers.
                     }
                     "stream_event" => {
                         let e = &v["event"];
@@ -1750,13 +1761,15 @@ fn run_process(
     run_operation(request, cancel, controls, probe, false, false, emit)
 }
 
-/// The provider process a turn of `request` runs in, ready to spawn.
+/// The provider process a turn of `request` runs in, ready to spawn, and the
+/// MCP servers to give a Claude Code once it runs (`claude_servers`).
 fn launch_command(
     request: &Request,
     claude_new_session: Option<&str>,
     probe: bool,
     command_probe: bool,
-) -> Result<Command, String> {
+) -> Result<(Command, Option<claude_servers::Servers>), String> {
+    let mut live_servers = None;
     let mut command = Command::new(&request.binary);
     crate::scm::shell::apply_gui_env(&mut command);
     command.envs(&request.settings.environment);
@@ -1920,7 +1933,9 @@ fn launch_command(
             if !system.is_empty() {
                 command.args(["--append-system-prompt", &system.join("\n\n")]);
             }
-            if !servers.is_empty() {
+            if !servers.is_empty() && claude_servers::supported(&request.binary) {
+                live_servers = Some(servers);
+            } else if !servers.is_empty() {
                 command.args(["--mcp-config", &json!({"mcpServers":servers}).to_string()]);
             }
             if !allowed.is_empty() {
@@ -1984,7 +1999,7 @@ fn launch_command(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     process::isolate(&mut command);
-    Ok(command)
+    Ok((command, live_servers))
 }
 
 fn run_operation(
@@ -2017,7 +2032,7 @@ fn run_operation(
             );
         }
     }
-    let mut command = launch_command(
+    let (mut command, mut servers) = launch_command(
         &request,
         claude_new_session.as_deref(),
         probe,
@@ -2026,6 +2041,8 @@ fn run_operation(
     if cancel.load(Ordering::Relaxed) {
         return Err("Stopped".into());
     }
+    // To start over with, should this Claude Code turn its servers down.
+    let again = servers.is_some().then(|| request.clone());
     let eligible = !probe && !command_probe && !request.settings.text_only;
     let attach = request.kind == Kind::Claude
         && request.settings.remote_turn == crate::agent::RemoteTurn::Attach;
@@ -2080,7 +2097,7 @@ fn run_operation(
                     request.settings.extra_instructions.as_deref(),
                     launch.instructions.as_deref(),
                 );
-                command =
+                (command, servers) =
                     launch_command(&with, claude_new_session.as_deref(), probe, command_probe)?;
             }
             launch_hook::apply_env(&mut command, &launch.env);
@@ -2138,10 +2155,8 @@ fn run_operation(
                 json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"socode_native","title":"SOCode","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}}),
             )?;
         } else {
-            write_json(
-                &mut stdin,
-                json!({"type":"control_request","request_id":"native-init","request":{"subtype":"initialize"}}),
-            )?;
+            protocol.claude_servers_pending = servers.is_some();
+            claude_servers::initialize(&mut stdin, servers.as_ref())?;
         }
         let mut pending_bytes = 0;
         let mut last_emit = Instant::now();
@@ -2362,6 +2377,21 @@ fn run_operation(
             }
         }
     })();
+    if let Some(request) = again.filter(|_| {
+        !cancel.load(Ordering::Relaxed)
+            && matches!(&result, Err(error) if error == claude_servers::REFUSED)
+    }) {
+        drop(wire);
+        return run_operation(
+            request,
+            cancel,
+            controls,
+            probe,
+            compact,
+            command_probe,
+            emit,
+        );
+    }
     // Cancellation can arrive while publishing an event batch. Its callback
     // then returns Stopped before the next receive-loop iteration can interrupt.
     if cancel.load(Ordering::Relaxed) && protocol.interrupt_id.is_none() {
@@ -2567,6 +2597,7 @@ mod tests {
             };
             launch_command(&request, Some("new"), false, false)
                 .unwrap()
+                .0
                 .get_args()
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect::<Vec<_>>()
