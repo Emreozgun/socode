@@ -1108,6 +1108,8 @@ pub(crate) struct Menu {
     width: f32,
     row_metrics: Option<(f32, f32)>,
     search_navigation: bool,
+    /// The first item is a field that stays above the scrolling rows.
+    pinned_field: bool,
     submenu_width: Option<f32>,
     active: Option<usize>,
     submenu: Option<usize>,
@@ -1167,6 +1169,7 @@ impl Menu {
             width: MENU_WIDTH,
             row_metrics: None,
             search_navigation: false,
+            pinned_field: false,
             submenu_width: None,
             active,
             submenu: None,
@@ -1189,6 +1192,16 @@ impl Menu {
     /// A custom search field yields arrow and submit actions to this menu.
     pub(crate) fn search_navigation(mut self) -> Self {
         self.search_navigation = true;
+        self
+    }
+    /// The menu's first item, a field, stays above the rows as they scroll.
+    /// The arrow keys go from it to the rows; Enter stays the field's, so no
+    /// row is highlighted until they do. A menu without a field is unchanged.
+    pub(crate) fn pinned_field(mut self) -> Self {
+        if matches!(self.items.first(), Some(MenuItem::Custom(..))) {
+            self.pinned_field = true;
+            self.active = None;
+        }
         self
     }
     pub(crate) fn submenu_width(mut self, width: f32) -> Self {
@@ -1455,12 +1468,14 @@ impl Menu {
         }
     }
     /// Number of leading items pinned above the scrollable row list (a
-    /// heading, plus an immediately following separator if present).
+    /// heading or a pinned field, plus an immediately following separator if present).
     fn pinned_rows(&self) -> usize {
-        if matches!(
-            self.items.first(),
-            Some(MenuItem::Heading(..) | MenuItem::HeadingButton(..))
-        ) {
+        if self.pinned_field
+            || matches!(
+                self.items.first(),
+                Some(MenuItem::Heading(..) | MenuItem::HeadingButton(..))
+            )
+        {
             if matches!(self.items.get(1), Some(MenuItem::Separator)) {
                 2
             } else {
@@ -1486,11 +1501,12 @@ impl Menu {
             if ids.is_empty() {
                 return;
             }
+            // With no row highlighted, down goes to the first and up to the last.
             let from = self
                 .active
                 .and_then(|a| ids.iter().position(|ix| *ix == a))
-                .unwrap_or(0);
-            let next = ids[(from as isize + direction).rem_euclid(ids.len() as isize) as usize];
+                .map_or(if direction > 0 { -1 } else { 0 }, |at| at as isize);
+            let next = ids[(from + direction).rem_euclid(ids.len() as isize) as usize];
             self.active = Some(next);
             self.scroll
                 .scroll_to_item(next.saturating_sub(self.pinned_rows()));
@@ -2126,7 +2142,7 @@ impl Render for Menu {
             .key_context("PopoverMenu")
             .track_focus(&self.focus)
             .capture_action(cx.listener(|this, _: &crate::input::Up, window, cx| {
-                if !this.search_navigation {
+                if !this.search_navigation && !this.pinned_field {
                     cx.propagate();
                     return;
                 }
@@ -2135,7 +2151,7 @@ impl Render for Menu {
                 cx.stop_propagation();
             }))
             .capture_action(cx.listener(|this, _: &crate::input::Down, window, cx| {
-                if !this.search_navigation {
+                if !this.search_navigation && !this.pinned_field {
                     cx.propagate();
                     return;
                 }

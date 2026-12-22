@@ -73,6 +73,19 @@ pub(super) fn claude_session_files(profile: &Profile, id: &str) -> Vec<PathBuf> 
     }
 }
 
+/// The rollout `profile`'s Codex keeps the thread `id` in, and whether it is
+/// an archived one.
+pub(super) fn codex_session_file(profile: &Profile, id: &str) -> Option<(PathBuf, bool)> {
+    validate_thread_id(id).ok()?;
+    let home = profile.home(Kind::Codex).ok()?;
+    [("sessions", false), ("archived_sessions", true)]
+        .into_iter()
+        .find_map(|(root, archived)| {
+            let file = find_thread(&home.join(root), id).ok().flatten()?;
+            Some((file, archived))
+        })
+}
+
 fn copy_tree(source: &Path, dest: &Path) -> Result<(), String> {
     let entries = match std::fs::read_dir(source) {
         Ok(entries) => entries,

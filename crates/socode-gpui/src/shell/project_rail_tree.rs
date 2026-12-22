@@ -2019,22 +2019,17 @@ mod tests {
                     w,
                     cx,
                 );
-                assert_eq!(items.len(), 4);
+                assert_eq!(items.len(), 3);
                 assert!(matches!(
                     &items[0],
                     MenuItem::Action(a) if a.id.as_ref() == "new-session" && a.label.as_ref() == "New Session"
                 ));
                 assert!(matches!(
                     &items[1],
-                    MenuItem::Action(a) if a.id.as_ref() == "resume-session"
-                        && a.label.as_ref() == "Resume Session by ID\u{2026}"
-                ));
-                assert!(matches!(
-                    &items[2],
                     MenuItem::Action(a) if a.id.as_ref() == "new-terminal" && a.label.as_ref() == "New Terminal"
                 ));
                 assert!(matches!(
-                    &items[3],
+                    &items[2],
                     MenuItem::Action(a) if a.id.as_ref() == "new-browser" && a.label.as_ref() == "New Browser"
                 ));
             })

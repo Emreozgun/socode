@@ -31,18 +31,18 @@ use std::{
 /// more than anyone scrolls back.
 const MAX_ROWS: usize = 20_000;
 
-/// What a session file shows of its conversation.
+/// What a provider's session file shows of its conversation.
 #[derive(Debug, Default)]
-pub struct ClaudeSession {
+pub struct SessionHistory {
     pub rows: Vec<Row>,
-    /// The name Claude Code gave the session, when it has one.
+    /// The name the provider gave the session, when it has one.
     pub title: Option<String>,
 }
 
 /// The conversation of the session file at `path`; `None` when the file
 /// cannot be opened. A file that stops being readable part way gives what
 /// came before.
-pub fn read_claude_session(path: &Path) -> Option<ClaudeSession> {
+pub fn read_claude_session(path: &Path) -> Option<SessionHistory> {
     let mut reader = std::io::BufReader::new(std::fs::File::open(path).ok()?);
     let mut history = History::default();
     let mut line = Vec::new();
@@ -176,7 +176,9 @@ fn note(text: &str) -> bool {
         .is_some_and(|(tag, _)| NOTES.contains(&tag))
 }
 
-struct History {
+/// The rows of a session file as its lines are read. Codex's and
+/// Antigravity's files fill it too (`store/provider_session.rs`).
+pub(super) struct History {
     transcript: Transcript,
     /// The most rows to keep (`MAX_ROWS`).
     cap: usize,
@@ -228,10 +230,21 @@ impl History {
             // bookkeeping, and whatever a later Claude Code adds.
             _ => {}
         }
-        // Long before the file ends, so that a session of any length is
-        // read in a bounded space.
+        self.bound();
+    }
+
+    /// Called after each line, long before the file ends, so that a session
+    /// of any length is read in a bounded space.
+    pub(super) fn bound(&mut self) {
         if self.transcript.rows.len() > 2 * self.cap {
             self.trim();
+        }
+    }
+
+    /// A message or a thought; nothing for a blank one.
+    pub(super) fn say(&mut self, role: &str, text: &str, sent_at: Option<u64>) {
+        if !text.trim().is_empty() {
+            begin(&mut self.transcript, role, text, sent_at);
         }
     }
 
@@ -313,15 +326,20 @@ impl History {
     /// A tool call as the provider's own turns record it, so the transcript
     /// draws it the same way.
     fn call(&mut self, block: &Value) {
-        let Some(id) = block["id"].as_str().filter(|id| !id.is_empty()) else {
-            return;
-        };
+        self.open_call(
+            block["id"].as_str().unwrap_or(""),
+            block["name"].as_str().unwrap_or("Tool"),
+            serde_json::to_string_pretty(&block["input"]).unwrap_or_default(),
+        );
+    }
+
+    pub(super) fn open_call(&mut self, id: &str, name: &str, input: String) {
         // A call written twice is one call.
-        if self.calls.contains_key(id) {
+        if id.is_empty() || self.calls.contains_key(id) {
             return;
         }
-        let mut call = ToolCall::new(id, block["name"].as_str().unwrap_or("Tool"));
-        call.input = serde_json::to_string_pretty(&block["input"]).unwrap_or_default();
+        let mut call = ToolCall::new(id, name);
+        call.input = input;
         call.refresh_agent_input();
         // History, never a call still running: one that was cut short stays
         // without output.
@@ -333,7 +351,15 @@ impl History {
     }
 
     fn result(&mut self, block: &Value) {
-        let waiting = (block["tool_use_id"].as_str()).and_then(|id| self.calls.get_mut(id));
+        // Images are named, not copied: the session file keeps them whole.
+        let output =
+            (block["content"].as_str().map(str::to_owned)).unwrap_or_else(|| result_text(block));
+        let id = block["tool_use_id"].as_str().unwrap_or("");
+        self.close_call(id, output, block["is_error"] == true);
+    }
+
+    pub(super) fn close_call(&mut self, id: &str, output: String, failed: bool) {
+        let waiting = self.calls.get_mut(id);
         // Its first result, of a call whose row is still kept.
         let row = (waiting.and_then(Option::take)).and_then(|row| row.checked_sub(self.dropped));
         let Some(row) = row.and_then(|row| self.transcript.rows.get_mut(row)) else {
@@ -342,19 +368,17 @@ impl History {
         let Ok(mut call) = serde_json::from_str::<ToolCall>(&row.text) else {
             return;
         };
-        // Images are named, not copied: the session file keeps them whole.
-        call.output =
-            (block["content"].as_str().map(str::to_owned)).unwrap_or_else(|| result_text(block));
+        call.output = output;
         call.bound_output();
-        if block["is_error"] == true {
+        if failed {
             call.state = ToolState::Failed;
         }
         row.text = serde_json::to_string(&call).unwrap_or_default();
     }
 
-    fn finish(mut self) -> ClaudeSession {
+    pub(super) fn finish(mut self) -> SessionHistory {
         self.trim();
-        ClaudeSession {
+        SessionHistory {
             rows: self.transcript.rows,
             title: self.custom_title.or(self.ai_title),
         }
@@ -366,7 +390,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn read(lines: &[Value]) -> ClaudeSession {
+    fn read(lines: &[Value]) -> SessionHistory {
         let mut history = History::default();
         for line in lines {
             history.line(line.to_string().as_bytes());

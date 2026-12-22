@@ -850,7 +850,6 @@ pub(crate) struct Shell {
     menu_rename_host: session_groups::RenameHost,
     link_dialog: Option<session_groups::LinkDialog>,
     folder_dialog: Option<chats::FolderDialog>,
-    resume_dialog: Option<resume_session::ResumeDialog>,
     /// Provider session ids whose resumed chat is still being created.
     resuming: HashSet<String>,
     action_dialog: Option<actions::ActionDialog>,
@@ -1308,7 +1307,6 @@ impl Shell {
             menu_rename_host: session_groups::RenameHost::Rail,
             link_dialog: None,
             folder_dialog: None,
-            resume_dialog: None,
             resuming: HashSet::new(),
             action_dialog: None,
             onboarding: None,
@@ -1754,6 +1752,7 @@ impl Shell {
         self.observe_orchestration(&view, id, cx);
         self.observe_session_folders(&view, id, cx);
         self.observe_connect_session(&view, id, cx);
+        self.observe_resume_session(&view, id, cx);
         self.sessions.insert(id, view);
         if !self.order.contains(&id) {
             self.order.push(id);
@@ -5182,7 +5181,7 @@ impl Shell {
         only_if_empty: bool,
         folder: Option<String>,
         in_selected_checkout: bool,
-        resume: Option<session_loading::Resume>,
+        resume: Option<socode_core::store::ProviderSession>,
         cx: &mut Context<Self>,
     ) {
         let store = self.store.clone();
@@ -5270,6 +5269,10 @@ impl Shell {
                         }
                         this.order.retain(|s| *s != id);
                         this.order.insert(0, id);
+                        if resumed.is_some() {
+                            // Asked for from a blank chat, it takes its place.
+                            this.replace_blank_pane(id, cx);
+                        }
                         this.activate_session(id, window, cx);
                     }
                     Err(error) => {
@@ -6473,9 +6476,6 @@ impl Shell {
                     format!("New in {}", project_name(path)).into(),
                     vec![
                         row("new-session", "New Session", "plus", &NewCodex).into(),
-                        MenuAction::new("resume-session", "Resume Session by ID\u{2026}")
-                            .icon("play")
-                            .into(),
                         row("new-terminal", "New Terminal", "terminal", &NewTerminal).into(),
                         row("new-browser", "New Browser", "globe", &NewBrowser).into(),
                     ],
@@ -6708,7 +6708,6 @@ impl Shell {
                 }
                 match action {
                     "new-session" => self.new_chat_from_rail(&path, window, cx),
-                    "resume-session" => self.open_resume_dialog(Some(path), window, cx),
                     "new-terminal" => self.new_terminal_in_project(&path, window, cx),
                     "new-browser" => self.new_browser_in_project(&path, window, cx),
                     _ => {}
@@ -9046,10 +9045,6 @@ impl Render for Shell {
                     this.close_folder_dialog(window, cx);
                     return;
                 }
-                if this.resume_dialog.is_some() {
-                    this.close_resume_dialog(window, cx);
-                    return;
-                }
                 if this.action_dialog.is_some() {
                     this.close_action_dialog(window, cx);
                     return;
@@ -9271,7 +9266,6 @@ impl Render for Shell {
             }))
             .children(self.link_modal(window, cx))
             .children(self.folder_modal(window, cx))
-            .children(self.resume_modal(window, cx))
             .children(self.action_modal(window, cx))
             // The onboarding floats over the app it sets up.
             .children(self.onboarding_modal(window))

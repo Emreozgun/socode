@@ -1,5 +1,6 @@
 //! Keep the history index independent of the much larger interactive chat state.
 use super::*;
+use socode_core::store::{ProviderSession, SessionHistory};
 
 pub(super) struct Metadata<'a> {
     pub summary: &'a Session,
@@ -118,15 +119,7 @@ pub(super) struct NewSessionDefaults {
     effort: Option<String>,
     /// The provider's own session the first turn resumes
     /// (`shell/resume_session.rs`).
-    resume: Option<Resume>,
-}
-
-/// A Claude Code session a new chat continues.
-pub(super) struct Resume {
-    pub(super) id: String,
-    /// The file Claude Code keeps it in for the chat's folder, when it has
-    /// one: the earlier turns, for the transcript.
-    pub(super) file: Option<std::path::PathBuf>,
+    resume: Option<ProviderSession>,
 }
 
 impl NewSessionDefaults {
@@ -146,21 +139,21 @@ impl NewSessionDefaults {
 
     /// The session starts bound to the provider's session `resume`, so its
     /// first turn resumes that one instead of opening a new one.
-    pub(super) fn resuming(mut self, resume: Option<Resume>) -> Self {
+    pub(super) fn resuming(mut self, resume: Option<ProviderSession>) -> Self {
         self.resume = resume;
         self
     }
 
-    /// What Claude Code kept of the session this one resumes, for its
-    /// transcript; `None` for a new session and when there is no file. It
+    /// What the provider kept of the session this one resumes, for its
+    /// transcript; `None` for a new session and when its file cannot be read. It
     /// reads a file that can be large: off the UI thread, and before the
     /// store is taken.
-    pub(super) fn resumed_history(&self) -> Option<socode_core::store::ClaudeSession> {
-        socode_core::store::read_claude_session(self.resume.as_ref()?.file.as_deref()?)
+    pub(super) fn resumed_history(&self) -> Option<SessionHistory> {
+        socode_core::store::read_provider_session(self.resume.as_ref()?)
     }
 
     /// `create`, then the earlier turns of the session it resumes as its
-    /// transcript, under the name Claude Code gave the session. What cannot
+    /// transcript, under the name the provider gave the session. What cannot
     /// be saved is left out of the summary too: without the rows the chat
     /// is empty, and it resumes all the same.
     pub(super) fn create_with_history(
@@ -168,7 +161,7 @@ impl NewSessionDefaults {
         store: &mut socode_core::store::Store,
         cwd: &str,
         worktree_cwd: Option<String>,
-        history: Option<socode_core::store::ClaudeSession>,
+        history: Option<SessionHistory>,
     ) -> Result<(Session, socode_core::agent::Settings), String> {
         let (mut summary, settings) = self.create(store, cwd, worktree_cwd)?;
         if let Some(history) = history.filter(|history| !history.rows.is_empty())
@@ -200,7 +193,7 @@ impl NewSessionDefaults {
             resume,
         } = self;
         let mut summary = store.create(kind.id(), cwd)?;
-        if let Some(Resume { id, .. }) = resume {
+        if let Some(ProviderSession { id, .. }) = resume {
             store.provider_id(summary.id, &id)?;
             // Its own title, so the first message does not rename it.
             summary.title = format!("Resumed {}", id.chars().take(8).collect::<String>());

@@ -1694,9 +1694,6 @@ impl Shell {
         };
         let mut items: Vec<MenuItem> = vec![
             row("session", "New Session", "plus", &NewCodex).into(),
-            MenuAction::new("resume-session", "Resume Session by ID\u{2026}")
-                .icon("play")
-                .into(),
             terminal.into(),
             row("browser", "New Browser", "globe", &NewBrowser).into(),
         ];
@@ -1739,7 +1736,6 @@ impl Shell {
         self.focus_group(visible, window, cx);
         match action {
             "session" => self.new_chat(cx),
-            "resume-session" => self.open_resume_dialog(None, window, cx),
             "terminal" => self.new_title_terminal(window, cx),
             "browser" => self.new_browser_pane(None, window, cx),
             "emulator" => self.new_emulator_pane(window, cx),

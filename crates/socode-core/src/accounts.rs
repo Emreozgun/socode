@@ -160,6 +160,12 @@ impl Profile {
     pub fn claude_session_files(&self, id: &str) -> Vec<PathBuf> {
         transfer::claude_session_files(self, id)
     }
+    /// The rollout file this account's Codex keeps the thread `id` in, and
+    /// whether the thread is archived: Codex resumes one only after
+    /// `codex unarchive`.
+    pub fn codex_session_file(&self, id: &str) -> Option<(PathBuf, bool)> {
+        transfer::codex_session_file(self, id)
+    }
     pub fn remove_credentials(&self, kind: Kind) -> Result<(), String> {
         let dir = self
             .directory(kind)?

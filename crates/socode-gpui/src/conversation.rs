@@ -18,6 +18,7 @@ mod notifications;
 pub(crate) mod plugin_view;
 mod remote_control;
 mod response_menu;
+mod resume_form;
 mod subagent_view;
 pub(crate) use subagent_view::SubagentsChanged;
 #[cfg(test)]
@@ -135,6 +136,7 @@ pub(crate) struct MergeWorktree {
 }
 pub(crate) struct ChooseFolder(pub(crate) AnchorSlot);
 pub(crate) use connect::ConnectSession;
+pub(crate) use resume_form::{ResumeForm, ResumeSession};
 /// The review card asked to open the session's recorded changes.
 pub(crate) struct OpenSessionChanges(pub(crate) crate::review::ReviewTab);
 pub(crate) struct Conversation {
@@ -2664,6 +2666,11 @@ impl Conversation {
             let menu = Menu::new(label, items, window, cx)
                 .width(width)
                 .style(style);
+            let menu = if kind == ComposerMenu::History {
+                menu.pinned_field()
+            } else {
+                menu
+            };
             match current {
                 Some(id) => menu.select_value(&id),
                 None => menu,
@@ -2894,7 +2901,7 @@ impl Conversation {
             }
             ComposerMenu::History => {
                 let entries = crate::prompt_history::entries(cx);
-                let items = if entries.is_empty() {
+                let prompts: Vec<MenuItem> = if entries.is_empty() {
                     vec![
                         MenuAction::new("prompt-history-empty", "No prompts yet")
                             .disabled(true)
@@ -2913,6 +2920,16 @@ impl Conversation {
                         })
                         .collect()
                 };
+                let mut items = Vec::new();
+                // A Mono's chat is one of its own: it goes to no other session.
+                if self.settings.mono.is_none() {
+                    let chat = cx.weak_entity();
+                    let form = cx.new(|cx| ResumeForm::new(chat, cx));
+                    let focus = form.read(cx).input.focus_handle(cx);
+                    items.push(MenuItem::Custom(form.into(), focus));
+                    items.push(MenuItem::Separator);
+                }
+                items.extend(prompts);
                 ("Recent prompts", items, 420., MenuStyle::Explorer)
             }
             ComposerMenu::Setting(ix) => self.mono_setting_menu(ix),
@@ -3615,7 +3632,8 @@ impl Conversation {
             )
     }
 
-    /// The clock beside Send: the prompts sent from any session.
+    /// The clock beside Send: the prompts sent from any session, under a
+    /// field for a session to resume by its id.
     fn history_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let open = self.menu_is(ComposerMenu::History);
         tool_pill("composer-history", "Recent prompts")
