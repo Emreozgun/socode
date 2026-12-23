@@ -2,8 +2,12 @@ use super::*;
 use gpui::{TestAppContext, WindowHandle};
 use socode_core::db::{ResultColumn, edit::EditTarget};
 
+mod definition;
+mod edit;
+
 fn open(cx: &mut TestAppContext, dir: &std::path::Path) -> WindowHandle<DatabaseView> {
     cx.update(input::bind);
+    cx.update(bind);
     let dir = dir.to_path_buf();
     let window = cx.update(|cx| {
         cx.open_window(Default::default(), move |_, cx| {
@@ -1031,6 +1035,7 @@ fn orders() -> EditTarget {
         table: "orders".into(),
         columns: vec![Some("id".into()), Some("payload".into())],
         key: vec![0],
+        meta: Default::default(),
     }
 }
 
@@ -1092,7 +1097,10 @@ fn cells_are_edited_in_place_and_wait_for_submit_or_revert(cx: &mut TestAppConte
                 view.notice.as_deref(),
                 Some("Submit or revert 2 changes first")
             );
-            assert!(view.holds_edits(0, cx), "switching results is refused too");
+            assert!(
+                view.holds_edits(0, cx),
+                "closing the console is refused too"
+            );
             view.revert_edits(cx);
             assert!(view.consoles[0].edits.is_empty());
             assert_eq!(view.cell_value(0, 0, 1).as_deref(), Some("{\"a\":[1,2]}"));

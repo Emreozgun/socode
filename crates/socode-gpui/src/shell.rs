@@ -306,6 +306,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
     crate::settings::bind(cx);
     session_folders::bind(cx);
     crate::browser::bind(cx);
+    crate::database::bind(cx);
     let modifier = if cfg!(target_os = "macos") {
         "cmd"
     } else {
