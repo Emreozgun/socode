@@ -472,6 +472,8 @@ struct Protocol {
     /// Messages Claude Code has queued and not read yet, by their uuid. It
     /// answers one left at the end of a turn in a turn of its own.
     claude_unread: std::collections::HashSet<String>,
+    /// Tool calls asked to go on in the background to let those through.
+    claude_moved: std::collections::HashSet<String>,
     /// How long a finished turn waits for Claude to start on those.
     claude_read_by: Option<Instant>,
     request: Request,
@@ -526,6 +528,7 @@ impl Protocol {
             follow_up_ready: false,
             steering: HashMap::new(),
             claude_unread: Default::default(),
+            claude_moved: Default::default(),
             claude_read_by: None,
             emitted: HashMap::new(),
             claude_message: 0,
@@ -657,7 +660,13 @@ impl Protocol {
             }
         }
         let mut activity_events = Vec::new();
-        if self.activity(&v, &mut activity_events) {
+        let consumed = self.activity(&v, &mut activity_events);
+        // A command can move only once Claude Code made it a task, a few
+        // seconds in, which may be after the message was sent.
+        if v["subtype"] == "task_started" {
+            self.make_way(stdin)?;
+        }
+        if consumed {
             return Ok(activity_events);
         }
         if let Some(events) = self.steer_response(&v) {

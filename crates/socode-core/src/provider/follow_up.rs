@@ -6,6 +6,7 @@ use crate::follow_up::Message;
 /// it has queued. It takes about a second; prompt hooks can add to that.
 pub(super) const READ_GRACE: Duration = Duration::from_secs(20);
 const WITHDRAW: &str = "native-withdraw-";
+const MOVE: &str = "native-move-";
 
 static STEER_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -101,6 +102,7 @@ impl Protocol {
                     json!({"type":"user","uuid":uuid,"session_id":"","parent_tool_use_id":null,"message":{"role":"user","content":request.claude_content(&prompt)?}}),
                 )?;
                 self.claude_unread.insert(uuid.clone());
+                self.make_way(stdin)?;
                 // A Mono's outbox sends one message at a time and settles
                 // each once it is handed over.
                 if self.request.settings.mono.is_some() {
@@ -191,6 +193,37 @@ impl Protocol {
                 .into_iter()
                 .collect(),
         )
+    }
+    /// Lets Claude read a waiting message now, as its terminal does: the
+    /// commands and subagents its turn waits on go on in the background.
+    /// (`interrupt` with `send_now` would kill them instead.)
+    pub(super) fn make_way(&mut self, stdin: &mut impl Write) -> Result<(), String> {
+        if self.request.kind != Kind::Claude || self.claude_unread.is_empty() {
+            return Ok(());
+        }
+        let waited_on: Vec<String> = self
+            .activities
+            .claude_tasks
+            .iter()
+            .filter(|task| task.parent.is_none())
+            .filter_map(|task| task.tool_use_id.clone())
+            // A background call has its result already.
+            .filter(|id| {
+                self.tools
+                    .get(id)
+                    .is_some_and(|tool| tool.state == ToolState::Running)
+            })
+            .collect();
+        for id in waited_on {
+            if self.claude_moved.insert(id.clone()) {
+                write_json(
+                    stdin,
+                    json!({"type":"control_request","request_id":format!("{MOVE}{id}"),
+                        "request":{"subtype":"background_tasks","tool_use_id":id}}),
+                )?;
+            }
+        }
+        Ok(())
     }
     /// Asks Claude Code to give back a message it has not read.
     pub(super) fn withdraw(&mut self, id: &str, stdin: &mut impl Write) -> Result<(), String> {
@@ -476,6 +509,45 @@ mod tests {
             "the turn's end reports it as uncertain"
         );
         assert_eq!(withdrawals(&out)[0]["request"]["message_uuid"], uuid);
+    }
+
+    #[test]
+    fn an_unread_message_moves_what_claude_waits_on_to_the_background() {
+        let mut p = protocol(Kind::Claude);
+        p.claude_prompt_sent = true;
+        let call = |id: &str| {
+            json!({"type":"assistant","parent_tool_use_id":null,"message":{"id":format!("m-{id}"),
+                "content":[{"type":"tool_use","id":id,"name":"Bash","input":{"command":"sleep 100"}}]}})
+        };
+        let task = |id: &str| {
+            json!({"type":"system","subtype":"task_started","task_id":format!("t-{id}"),
+                "tool_use_id":id,"task_type":"local_bash","description":"Sleep"})
+        };
+        let moved = |out: &[u8]| {
+            withdrawals(out)
+                .iter()
+                .filter(|wire| wire["request"]["subtype"] == "background_tasks")
+                .map(|wire| wire["request"]["tool_use_id"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let mut out = Vec::new();
+        p.frame(call("one"), &mut out).unwrap();
+        p.frame(task("one"), &mut out).unwrap();
+        assert!(moved(&out).is_empty(), "nobody is waiting");
+        p.steer(sent("a"), &mut out).unwrap();
+        assert_eq!(moved(&out), ["one"]);
+        p.steer(sent("b"), &mut out).unwrap();
+        assert_eq!(moved(&out), ["one"], "asked once");
+        // Sent before the command became a task: it moves when it does.
+        p.frame(call("two"), &mut out).unwrap();
+        p.frame(task("two"), &mut out).unwrap();
+        assert_eq!(moved(&out), ["one", "two"]);
+        for uuid in p.claude_unread.clone() {
+            p.frame(echo(&uuid), &mut out).unwrap();
+        }
+        p.frame(call("three"), &mut out).unwrap();
+        p.frame(task("three"), &mut out).unwrap();
+        assert_eq!(moved(&out), ["one", "two"], "the messages were read");
     }
 
     #[test]
