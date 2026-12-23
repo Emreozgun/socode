@@ -157,7 +157,12 @@ pub struct Request {
 pub enum Event {
     Ready,
     Commands(Vec<NativeCommand>),
+    /// The provider took the message in; what it writes next answers it.
     FollowUp(crate::follow_up::Message),
+    /// The provider holds the message and reads it after its current step.
+    FollowUpWaiting(String),
+    /// A waiting message was taken back before the provider read it.
+    FollowUpWithdrawn(String),
     FollowUpRefused {
         id: String,
         error: String,
@@ -464,6 +469,11 @@ struct Protocol {
     claude_resume_at: Option<Instant>,
     follow_up_ready: bool,
     steering: HashMap<String, (crate::follow_up::Message, Instant)>,
+    /// Messages Claude Code has queued and not read yet, by their uuid. It
+    /// answers one left at the end of a turn in a turn of its own.
+    claude_unread: std::collections::HashSet<String>,
+    /// How long a finished turn waits for Claude to start on those.
+    claude_read_by: Option<Instant>,
     request: Request,
     emitted: HashMap<String, String>,
     claude_message: usize,
@@ -515,6 +525,8 @@ impl Protocol {
             claude_resume_at: None,
             follow_up_ready: false,
             steering: HashMap::new(),
+            claude_unread: Default::default(),
+            claude_read_by: None,
             emitted: HashMap::new(),
             claude_message: 0,
             begun: false,
@@ -601,6 +613,9 @@ impl Protocol {
             }
         }
         if self.request.kind == Kind::Claude {
+            if let Some(events) = self.claude_read(&v) {
+                return Ok(events);
+            }
             if let Some(events) = self.remote_response(&v) {
                 return Ok(events);
             }
@@ -1244,7 +1259,12 @@ impl Protocol {
                             );
                         }
                         self.claude_result_seen = true;
-                        if self.activities.claude_background.is_empty()
+                        let unread = !self.claude_unread.is_empty();
+                        self.claude_read_by =
+                            unread.then(|| Instant::now() + follow_up::READ_GRACE);
+                        if unread {
+                            events.push(Event::Status("Working…".into()));
+                        } else if self.activities.claude_background.is_empty()
                             && self.activities.claude_pending.is_empty()
                             && self.claude_resume_at.is_none()
                         {
@@ -2184,6 +2204,8 @@ fn run_operation(
                             }
                         } else if matches!(control.decision, Decision::StopTask) {
                             protocol.stop_task(&control.id, &mut stdin)?;
+                        } else if matches!(control.decision, Decision::Withdraw) {
+                            protocol.withdraw(&control.id, &mut stdin)?;
                         } else {
                             protocol.respond(control, &mut stdin)?;
                         }

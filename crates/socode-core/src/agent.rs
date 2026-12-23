@@ -262,6 +262,9 @@ pub struct Approval {
 #[derive(Clone, Debug)]
 pub enum Decision {
     Steer(crate::follow_up::Message),
+    /// Take back the message named by `Control::id`, which the provider was
+    /// given but has not read yet.
+    Withdraw,
     Allow,
     Session,
     Deny,

@@ -23,8 +23,10 @@ pub(crate) mod tasks;
 mod tools;
 mod user_links;
 mod visuals;
+mod waiting;
 #[cfg(test)]
 pub(crate) use visuals::placements;
+pub(crate) use waiting::WaitingMessage;
 
 use crate::markdown_model::MarkdownParser;
 use crate::popover::{Anchor, AnchorSlot, Side, popover};
@@ -722,6 +724,8 @@ pub(crate) struct TranscriptView {
     /// and Thinking header are already painted in the source transcript.
     submitted_mono_message: Option<String>,
     saved_draft: Option<socode_core::follow_up::Message>,
+    /// Messages the agent has and reads after its current step.
+    waiting: Vec<WaitingMessage>,
     /// Pending messages just taken, including any entrance still in flight.
     taken: Vec<TakenMessage>,
     pending_entrances: HashMap<String, Instant>,
@@ -2561,6 +2565,7 @@ impl TranscriptView {
             pending: Vec::new(),
             submitted_mono_message: None,
             saved_draft: None,
+            waiting: Vec::new(),
             taken: Vec::new(),
             pending_entrances: HashMap::new(),
             launches: HashMap::new(),
@@ -3071,6 +3076,7 @@ impl TranscriptView {
         // snapshots must not move the anchor or resume following the tail.
         if self.streaming
             && !self.mono
+            && !self.read_out_of_sight()
             && let Some(prompt) = (known..self.source.len())
                 .rfind(|&ix| self.source[ix].first && self.source[ix].is_prompt())
         {
@@ -4901,6 +4907,7 @@ impl TranscriptView {
             .and_then(|m| self.source.get(m.start))
             .map(|row| row.text.clone())
             .or_else(|| self.pending.first().map(|p| p.text.to_string()))
+            .or_else(|| self.waiting.first().map(|m| m.text.to_string()))
     }
     fn row_body(
         &mut self,
@@ -5928,12 +5935,14 @@ impl TranscriptView {
                 remaining -= f32::from(self.measure_row_height(ix, window, cx));
             }
         }
-        px(BOTTOM_INSET + remaining.max(0.))
+        // Waiting messages take the blank space first, so nothing moves.
+        px(BOTTOM_INSET + remaining.max(self.waiting_height(window, cx)))
     }
     fn footer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         div()
             .h(self.footer_height(window, cx))
             .w_full()
+            .children(self.waiting_stack(cx))
             .into_any_element()
     }
     fn update_jump(&mut self, cx: &mut Context<Self>) {

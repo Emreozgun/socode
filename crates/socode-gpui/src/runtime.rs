@@ -34,6 +34,10 @@ pub(crate) struct Update {
     pub(crate) provider_turn_id: Option<String>,
     pub(crate) turn_ready: bool,
     pub(crate) follow_up_delivered: Vec<String>,
+    /// Messages the provider holds and has not read yet.
+    pub(crate) follow_up_waiting: Vec<String>,
+    /// Waiting messages the provider gave back unread.
+    pub(crate) follow_up_withdrawn: Vec<String>,
     pub(crate) follow_up_refused: Vec<String>,
     pub(crate) follow_up_errors: Vec<(String, String)>,
     pub(crate) delivered: Option<String>,
@@ -400,6 +404,8 @@ fn run_turn_using(
                 turn_ready: false,
                 follow_up_delivered: Vec::new(),
                 follow_up_refused: Vec::new(),
+                follow_up_waiting: Vec::new(),
+                follow_up_withdrawn: Vec::new(),
                 follow_up_errors: Vec::new(),
                 delivered: settings.mono_message_id.clone(),
                 start,
@@ -466,6 +472,8 @@ fn run_turn_using(
                     turn_ready: false,
                     follow_up_delivered: Vec::new(),
                     follow_up_refused: Vec::new(),
+                    follow_up_waiting: Vec::new(),
+                    follow_up_withdrawn: Vec::new(),
                     follow_up_errors: Vec::new(),
                     delivered: None,
                     start: transcript.rows.len(),
@@ -516,6 +524,8 @@ fn run_turn_using(
                     turn_ready: false,
                     follow_up_delivered: Vec::new(),
                     follow_up_refused: Vec::new(),
+                    follow_up_waiting: Vec::new(),
+                    follow_up_withdrawn: Vec::new(),
                     follow_up_errors: Vec::new(),
                     delivered: None,
                     start: transfer_row,
@@ -580,6 +590,8 @@ fn run_turn_using(
                     turn_ready: false,
                     follow_up_delivered: Vec::new(),
                     follow_up_refused: Vec::new(),
+                    follow_up_waiting: Vec::new(),
+                    follow_up_withdrawn: Vec::new(),
                     follow_up_errors: Vec::new(),
                     delivered: None,
                     start: transfer_row,
@@ -830,6 +842,8 @@ fn run_turn_using(
                 let mut turn_ready = false;
                 let mut follow_up_delivered = Vec::new();
                 let mut follow_up_refused = Vec::new();
+                let mut follow_up_waiting = Vec::new();
+                let mut follow_up_withdrawn = Vec::new();
                 let mut follow_up_errors = Vec::new();
                 let mut boundary = false;
                 let mut commands = None;
@@ -895,6 +909,8 @@ fn run_turn_using(
                             accepted_messages.push(message.id.clone());
                             follow_up_delivered.push(message.id);
                         }
+                        Event::FollowUpWaiting(id) => follow_up_waiting.push(id),
+                        Event::FollowUpWithdrawn(id) => follow_up_withdrawn.push(id),
                         Event::FollowUpRefused { id, .. } => follow_up_refused.push(id),
                         Event::FollowUpFailed { id, error } => follow_up_errors.push((id, error)),
                         Event::BeginAssistant => {
@@ -1137,6 +1153,8 @@ fn run_turn_using(
                             turn_ready,
                             follow_up_delivered,
                             follow_up_refused,
+                            follow_up_waiting,
+                            follow_up_withdrawn,
                             follow_up_errors,
                             delivered: None,
                             start,
@@ -1341,6 +1359,8 @@ fn run_turn_using(
         turn_ready: false,
         follow_up_delivered: accepted_messages,
         follow_up_refused: Vec::new(),
+        follow_up_waiting: Vec::new(),
+        follow_up_withdrawn: Vec::new(),
         follow_up_errors: Vec::new(),
         delivered: initial_delivery,
         start,

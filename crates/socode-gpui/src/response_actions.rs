@@ -13,6 +13,10 @@ pub(crate) enum Request {
     EditLastTurn {
         turn: usize,
     },
+    /// Ask the agent for a message it has not read yet.
+    TakeBack {
+        id: String,
+    },
     Draft {
         send: bool,
     },

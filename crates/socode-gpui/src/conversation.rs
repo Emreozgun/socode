@@ -1513,12 +1513,18 @@ impl Conversation {
                         if update.turn_ready && !stopping {
                             this.follow_ups.ready = true;
                         }
+                        for id in update.follow_up_waiting {
+                            this.follow_up_waiting(&id);
+                        }
                         for id in update.follow_up_delivered {
                             if this.settings.mono.is_some() {
                                 this.mono_message_delivered(id, cx);
                             } else {
                                 this.follow_up_delivered(&id, cx);
                             }
+                        }
+                        for id in update.follow_up_withdrawn {
+                            this.follow_up_withdrawn(&id, cx);
                         }
                         for id in update.follow_up_refused {
                             this.follow_up_refused(&id, cx);
@@ -1687,6 +1693,7 @@ impl Conversation {
                             cx.emit(SessionChanged);
                         }
                         this.pump_follow_ups(cx);
+                        this.sync_waiting(cx);
                         if finished {
                             // A turn that replaced the process, or ran while
                             // Remote Control was switched, leaves it to ask.
@@ -1805,6 +1812,7 @@ impl Conversation {
             ResponseRequest::QuoteSelection { text } => self.mono_quote(text, window, cx),
             ResponseRequest::EditLastTurn { turn } => self.begin_edit_last_turn(*turn, window, cx),
             ResponseRequest::Draft { send } => self.draft_action(*send, cx),
+            ResponseRequest::TakeBack { id } => self.take_back(id),
             ResponseRequest::OpenSubagent { id } => self.open_subagent(Some(id.clone()), cx),
             ResponseRequest::SaveNote {
                 turn,
@@ -3048,6 +3056,8 @@ impl Conversation {
             self.save_follow_ups(cx);
         }
         self.follow_ups.ready = false;
+        self.follow_ups.waiting.clear();
+        self.sync_waiting(cx);
         self.clear_background();
         self.approvals.clear();
         self.questions.clear();

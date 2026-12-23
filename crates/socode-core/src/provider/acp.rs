@@ -1840,7 +1840,8 @@ pub(super) fn respond(
         | Decision::KeepOpen
         | Decision::Answer(_)
         | Decision::Steer(_)
-        | Decision::StopTask => ["reject_once", "reject_always"],
+        | Decision::StopTask
+        | Decision::Withdraw => ["reject_once", "reject_always"],
     };
     let options: Vec<_> = request["options"]
         .as_array()
