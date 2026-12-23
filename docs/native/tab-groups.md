@@ -58,8 +58,10 @@ commits) decide dedup and placement:
 2. **Target group** (`spot`). An explicit group (a strip's `+`, a drop,
    Reopen) wins. Otherwise the focused group, except that files never cover a
    chat or terminal: they go to the group showing an editor, else one holding
-   one, else a new group split to the right of the focused one. The scope's
-   first tab starts its title tab.
+   one, else a new group split to the right of the focused one. In Dev mode a
+   new browser page splits to the right while the title tab has a single pane,
+   and joins the focused group once it has more; a page's popups stay in their
+   opener's group. The scope's first tab starts its title tab.
 3. **Preview.** A single click in the explorer, Changes, search results or
    history opens a *preview* (`OpenIn::PREVIEW`, italic title). The group's
    next preview replaces it in place unless it has unsaved edits. Opening it
