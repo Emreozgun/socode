@@ -41,6 +41,10 @@ impl Shell {
         self.settings = None;
         self.settings_events = None;
         self.settings_overlay_watch = None;
+        if self.settings_dialog.take().is_some() {
+            // Cached views paint again: native ones come back into view.
+            cx.refresh_windows();
+        }
         self.close_menu(cx);
         self.close_preview(cx);
         let saved = self.onboarding_saved();

@@ -160,7 +160,7 @@ impl Shell {
     /// controls float in the corner like the project's panel tabs, over the
     /// details panel's header.
     pub(super) fn strips_are_titlebar(&self, _: &App) -> bool {
-        self.settings.is_none()
+        !self.settings_fill_window()
             && self.workspace.active_tab().is_some()
             && !self.project_asleep(&self.workspace.project)
             && (self.workspace.docks.get(&self.workspace.project))

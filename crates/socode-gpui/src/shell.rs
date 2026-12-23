@@ -104,6 +104,7 @@ mod session_loading;
 mod session_preview;
 mod session_shortcuts;
 mod settings;
+mod settings_dialog;
 mod shortcuts;
 mod sidebar_list;
 mod sidebar_peek;
@@ -924,6 +925,8 @@ pub(crate) struct Shell {
     settings: Option<Entity<crate::settings::SettingsView>>,
     settings_events: Option<Subscription>,
     settings_overlay_watch: Option<Subscription>,
+    /// Settings opened as a dialog over the workspace, rather than in its place.
+    settings_dialog: Option<settings_dialog::SettingsDialog>,
     /// The floating Search panel; Search tabs keep theirs in `search_panes`.
     app_search: Option<search::Open>,
     search_panes: HashMap<i64, search::Open>,
@@ -1373,6 +1376,7 @@ impl Shell {
             settings: None,
             settings_events: None,
             settings_overlay_watch: None,
+            settings_dialog: None,
             app_search: None,
             search_panes: HashMap::new(),
             whats_new_page: None,
@@ -1622,13 +1626,14 @@ impl Shell {
     fn update_chat_visibility(&mut self, cx: &mut Context<Self>) {
         if let Some(inbox) = &self.inbox {
             let active = self.active_app_view() == Some(app_views::AppView::Inbox)
-                && self.settings.is_none();
+                && !self.settings_fill_window();
             inbox.update(cx, |inbox, cx| inbox.set_active(active, cx));
         }
         // Every pane of the active tab is on screen, not just the focused one.
         let mut shown: HashSet<i64> = match self.workspace.active_tab() {
             Some(tab)
-                if self.settings.is_none() && !self.project_asleep(&self.workspace.project) =>
+                if !self.settings_fill_window()
+                    && !self.project_asleep(&self.workspace.project) =>
             {
                 self.workspace.layout(tab).leaf_ids().into_iter().collect()
             }
@@ -1636,7 +1641,7 @@ impl Shell {
         };
         // A session opened in the Mono details panel is on screen too. Left
         // out, it was trimmed as inactive and the panel showed it empty.
-        if self.mono_active(cx) && self.workspace.right_panel_open && self.settings.is_none() {
+        if self.mono_active(cx) && self.workspace.right_panel_open && !self.settings_fill_window() {
             shown.extend(
                 self.monos
                     .as_ref()
@@ -2015,7 +2020,7 @@ impl Shell {
             && (!self.workspace.classic_layout
                 || self.project_rail_tree_on()
                 || self.mono_active(cx))
-            && self.settings.is_none()
+            && !self.settings_fill_window()
             && (self.mono_active(cx)
                 || (self.git.read(cx).available() && !self.workspace.in_chats()))
     }
@@ -2025,13 +2030,13 @@ impl Shell {
         let shown = !self.mono_active(cx)
             && (!self.workspace.classic_layout || self.project_rail_tree_on())
             && self.workspace.right_panel_open
-            && self.settings.is_none()
+            && !self.settings_fill_window()
             && !opening;
         if let Some(panel) = &self.right_panel {
             let sidebar_tab = (self.workspace.classic_layout
                 && self.session_sidebar_available(cx)
                 && self.workspace.sidebar_visible
-                && self.settings.is_none())
+                && !self.settings_fill_window())
             .then(|| self.classic_sidebar_tab.tool_tab())
             .flatten();
             panel.update(cx, |p, cx| {
@@ -4719,6 +4724,11 @@ impl Shell {
         }
     }
     pub(crate) fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The workspace stays drawn behind the Settings dialog; what finishes
+        // there meanwhile must not take the keyboard from it.
+        if self.settings_dialog_keeps_focus(window, cx) {
+            return;
+        }
         if self.browser_mode() {
             self.focus_browse_page(window, cx);
             return;
@@ -5037,7 +5047,7 @@ impl Shell {
     fn visit(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         // Settings sit over the history: Back leaves them, and Forward
         // leaves them on its way to the next visit.
-        if self.settings.is_some() {
+        if self.settings_in_front() {
             self.close_settings(window, cx);
             if step < 0 {
                 return;
@@ -5093,7 +5103,7 @@ impl Shell {
         if self.workspace.sidebar_visible && self.sidebar_focus.contains_focused(window, cx) {
             self.focus_workspace(window, cx);
         }
-        if self.settings.is_some() {
+        if self.settings_fill_window() {
             let visible = !self.settings_nav_visible;
             self.slide_sidebar(visible, cx);
             self.settings_nav_visible = visible;
@@ -5413,7 +5423,7 @@ impl Shell {
                             || this.worktree_focus.get(&cwd).map(|f| &f.path)
                                 != focus.as_ref().map(|f| &f.path)
                             || if only_if_empty {
-                                this.workspace.active.is_some() || this.settings.is_some()
+                                this.workspace.active.is_some() || this.settings_in_front()
                             } else {
                                 this.navigation_revision != navigation_revision
                             }
@@ -5452,7 +5462,7 @@ impl Shell {
     fn navigation_width(&self) -> f32 {
         let closed = self.traffic_lights() + 3. * 24.;
         if self.workspace.classic_layout {
-            return if self.workspace.project_rail_open || self.settings.is_some() {
+            return if self.workspace.project_rail_open || self.settings_fill_window() {
                 self.project_rail_drawn_width().max(closed + 6.)
             } else {
                 closed
@@ -5484,7 +5494,7 @@ impl Shell {
             // `pr-1.5` only beside the open sidebar; closed, the tab
             // strip's own inset is gap enough after the arrows.
             .pr(px(if self.workspace.classic_layout {
-                if self.workspace.project_rail_open || self.settings.is_some() {
+                if self.workspace.project_rail_open || self.settings_fill_window() {
                     6.
                 } else {
                     0.
@@ -5506,7 +5516,7 @@ impl Shell {
                     "visit-back",
                     BACK_LABEL,
                     "chevron-left",
-                    self.settings.is_some() || !self.history.back.is_empty(),
+                    self.settings_fill_window() || !self.history.back.is_empty(),
                 )
                 .debug_selector(|| "visit-back".into())
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -5533,7 +5543,7 @@ impl Shell {
     /// The classic layout's settings fill the project rail, so its toggle
     /// steps aside. Its slot stays, so nothing beside it moves.
     fn sidebar_toggle(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        if self.settings.is_some() && self.workspace.classic_layout {
+        if self.settings_fill_window() && self.workspace.classic_layout {
             return div()
                 .id("toggle-sidebar")
                 .debug_selector(|| "toggle-sidebar".into())
@@ -5752,7 +5762,11 @@ impl Shell {
         // bottom rule still runs beneath them. Session bars leave them to the
         // corner (`toggle_room`, `corner_room`).
         let controls = px(self.window_controls);
-        if let Some(settings) = self.settings.clone() {
+        if let Some(settings) = self
+            .settings
+            .clone()
+            .filter(|_| self.settings_fill_window())
+        {
             let classic = self.workspace.boxy_layout();
             let lead = if classic {
                 self.strip_lead(cx)
@@ -7760,28 +7774,12 @@ impl Shell {
         }
     }
     fn sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(settings) = self.settings.clone() {
-            let section = settings.read(cx).section;
-            let search = settings.update(cx, |v, cx| v.search_field(true, cx));
-            let select = cx.weak_entity();
-            let back = select.clone();
-            return crate::settings::nav(
-                section,
-                search,
-                move |section, window, cx| {
-                    let _ = select.update(cx, |this, cx| {
-                        this.select_settings(section, cx);
-                        // The nav sits outside Settings: its keys (⌘F) stay
-                        // with it.
-                        if let Some(settings) = &this.settings {
-                            window.focus(&settings.focus_handle(cx), cx);
-                        }
-                    });
-                },
-                move |window, cx| {
-                    let _ = back.update(cx, |this, cx| this.close_settings(window, cx));
-                },
-            );
+        if let Some(settings) = self
+            .settings
+            .clone()
+            .filter(|_| self.settings_fill_window())
+        {
+            return self.settings_nav(&settings, cx);
         }
         if self.workspace.classic_layout {
             return self.classic_sidebar(cx);
@@ -8481,7 +8479,8 @@ impl Render for Shell {
         {
             self.open(id, window, cx);
         }
-        if let Some(id) = self.pending_composer_focus.take()
+        if !self.settings_dialog_open()
+            && let Some(id) = self.pending_composer_focus.take()
             && self
                 .workspace
                 .active
@@ -8637,7 +8636,7 @@ impl Render for Shell {
                 fraction
             }
             None => {
-                let visible = if self.settings.is_some() {
+                let visible = if self.settings_fill_window() {
                     self.settings_nav_visible
                 } else {
                     self.workspace.sidebar_visible
@@ -8646,7 +8645,7 @@ impl Render for Shell {
             }
         };
         // The classic layout's settings nav is the project rail, which stays.
-        if self.settings.is_some() && self.workspace.classic_layout {
+        if self.settings_fill_window() && self.workspace.classic_layout {
             self.sidebar_fraction = 1.;
         }
         let sidebar_width = self.workspace.sidebar_width * self.sidebar_fraction;
@@ -8660,6 +8659,8 @@ impl Render for Shell {
                     // close paths without a Window in their original event.
                     let target = window
                         .focus_lost_restore_target(cx)
+                        .filter(|target| !this.settings_dialog_open() || *target != this.focus)
+                        .or_else(|| this.settings_dialog_focus(cx))
                         .unwrap_or_else(|| this.focus.clone());
                     window.focus(&target, cx);
                 }));
@@ -8789,6 +8790,7 @@ impl Render for Shell {
             self.projects_frame.update(cx, |_, cx| cx.notify());
         }
         let browser_mode = self.browser_mode();
+        crate::modal::hide_native_views(window, self.settings_dialog_open());
         div()
             .id("monocode-workspace")
             .relative()
@@ -9279,7 +9281,7 @@ impl Render for Shell {
                 this.open_replace_in_files(window, cx);
             }))
             .on_action(cx.listener(|this, _: &SearchFiles, window, cx| {
-                if this.settings.is_some() {
+                if this.settings_in_front() {
                     return;
                 }
                 this.close_app_search(window, cx);
@@ -9417,11 +9419,12 @@ impl Render for Shell {
                     .flatten(),
             )
             .children(
-                (!self.browse_overlay_wanted())
+                (!self.browse_overlay_wanted() && !self.settings_dialog_open())
                     .then(|| self.browse_user_form_layer(window, cx))
                     .flatten(),
             )
             .children(self.drag_ghost(cx))
+            .children(self.settings_dialog_modal(window, cx))
             .children(self.background_modal(window, cx))
             .children((self.file_history.as_ref()).map(|(dialog, _)| {
                 crate::modal::window_overlay(window, dialog.clone()).into_any_element()
@@ -9440,20 +9443,35 @@ impl Render for Shell {
             .children(self.git_overlays(window, cx))
             .children(self.pr_conflict_overlay(window))
             .children(self.search_modal(window, cx))
-            .children(self.close_session_modal(window, cx))
+            .children(
+                self.close_session_modal(window, cx)
+                    .map(|modal| self.over_settings(modal)),
+            )
             // An agent's call waits on it: over every other dialog.
-            .children(self.database_ask_modal(window, cx))
-            .children(self.worktree_modals(window, cx))
-            .children(self.clone_modal(window, cx))
-            .children(self.feature_tour_modal(window, cx))
-            .children(self.start_card_modal(window, cx))
+            .children((self.database_ask_modal(window, cx)).map(|ask| self.over_settings(ask)))
+            .children(
+                (self.worktree_modals(window, cx).into_iter())
+                    .map(|modal| self.over_settings(modal)),
+            )
+            .children(
+                self.clone_modal(window, cx)
+                    .map(|modal| self.over_settings(modal)),
+            )
+            .children(
+                self.feature_tour_modal(window, cx)
+                    .map(|modal| self.over_settings(modal)),
+            )
+            .children(
+                self.start_card_modal(window, cx)
+                    .map(|modal| self.over_settings(modal)),
+            )
             .children(self.send_kanban_overlay(cx))
             .children(self.folder_picker_popover(window, cx))
-            .children(crate::accounts::get(cx))
+            .children(crate::accounts::get(cx).map(|accounts| self.over_settings(accounts)))
             .children(
                 self.image_lightbox
                     .as_ref()
-                    .map(|(view, _)| crate::image_lightbox::overlay(view)),
+                    .map(|(view, _)| self.over_settings(crate::image_lightbox::overlay(view))),
             )
             // Hides the browser pages not painted in this frame or under an
             // overlay; Chromium's views sit above everything GPUI draws.

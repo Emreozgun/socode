@@ -66,7 +66,7 @@ impl Shell {
     /// whose page is a native view drawn over the window's own content, nor
     /// over Settings.
     pub(super) fn code_overlays(&self, cx: &App) -> Vec<gpui::AnyView> {
-        if self.browser_mode() || self.settings.is_some() {
+        if self.browser_mode() || self.settings_in_front() {
             return Vec::new();
         }
         crate::code_shell::overlays::views(cx)

@@ -9,7 +9,7 @@ impl Shell {
         if self.archive_shortcut_held {
             return;
         }
-        if self.settings.is_some()
+        if self.settings_in_front()
             || self.app_search.is_some()
             || self.palette.is_some()
             || self.everywhere.is_some()

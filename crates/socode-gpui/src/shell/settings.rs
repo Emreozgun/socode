@@ -1,5 +1,6 @@
 //! The settings surface replaces the rail body and the workspace, preserving
-//! open conversations. Its breadcrumb/actions occupy the inset title bar.
+//! open conversations. Its breadcrumb/actions occupy the inset title bar. It can
+//! float over the workspace instead: `settings_dialog.rs`.
 use super::*;
 use crate::modes::BrowseUserError;
 use crate::settings::{BrowserUserAction, Section, SettingsContext, SettingsEvent, SettingsView};
@@ -294,11 +295,17 @@ impl Shell {
                 cx.notify();
             }
         }));
+        let dialog = self.workspace.preferences.settings_in_dialog();
+        if dialog {
+            self.begin_settings_dialog(window, cx);
+        }
         self.settings = Some(view.clone());
-        // Settings has its own complete rail, even when the project rail was hidden.
-        self.settings_nav_visible = true;
-        self.sidebar_slide = None;
-        self.sidebar_fraction = 1.;
+        if !dialog {
+            // Settings has its own complete rail, even when the project rail was hidden.
+            self.settings_nav_visible = true;
+            self.sidebar_slide = None;
+            self.sidebar_fraction = 1.;
+        }
         window.focus(&view.focus_handle(cx), cx);
         this_update(self, cx);
     }
@@ -421,7 +428,7 @@ impl Shell {
         } else {
             0.
         };
-        self.focus_active(window, cx);
+        self.end_settings_dialog(window, cx);
         this_update(self, cx);
     }
     pub(super) fn apply_preferences(&mut self, cx: &mut Context<Self>) {
@@ -791,6 +798,7 @@ mod tests {
         let (window, _, _) = window(cx);
         window
             .update(cx, |shell, w, cx| {
+                shell.workspace.preferences.settings_placement = "window".into();
                 shell.open_settings(Section::General, w, cx)
             })
             .unwrap();
@@ -822,7 +830,10 @@ mod tests {
         cx.update(super::super::bind_keys);
         let (window, _, active) = window(cx);
         window
-            .update(cx, |shell, w, cx| shell.focus_active(w, cx))
+            .update(cx, |shell, w, cx| {
+                shell.workspace.preferences.settings_placement = "window".into();
+                shell.focus_active(w, cx)
+            })
             .unwrap();
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         visual.simulate_keystrokes("cmd-,");
@@ -894,7 +905,10 @@ mod tests {
         cx.update(|cx| cx.set_reduce_motion(true));
         let (window, _, _) = window(cx);
         window
-            .update(cx, |shell, w, cx| shell.focus_active(w, cx))
+            .update(cx, |shell, w, cx| {
+                shell.workspace.preferences.settings_placement = "window".into();
+                shell.focus_active(w, cx)
+            })
             .unwrap();
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         visual.simulate_keystrokes("cmd-,");

@@ -441,6 +441,12 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "close tab archive keep sidebar ask confirm session remove",
     ),
     (
+        "settings-placement",
+        Section::General,
+        "Settings open in",
+        "settings placement full window dialog modal popup overlay",
+    ),
+    (
         "branch-click",
         Section::General,
         "Clicking a branch",

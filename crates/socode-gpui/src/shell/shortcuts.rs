@@ -252,7 +252,9 @@ pub(super) fn install(owner: WeakEntity<Shell>, window: &Window, cx: &mut App) -
                 owner.update(cx, |shell, cx| shell.focus_workspace(window, cx));
             }
             owner.update(cx, |shell, _| shell.native_shortcut = native);
-            root.dispatch_action(action.as_ref(), window, cx);
+            // The Settings dialog keeps the workspace's shortcuts to itself.
+            let target = (owner.read(cx).settings_dialog_focus(cx)).unwrap_or_else(|| root.clone());
+            target.dispatch_action(action.as_ref(), window, cx);
             owner.update(cx, |shell, _| shell.native_shortcut = false);
             forwarding.handled.set(true);
             cx.stop_propagation();

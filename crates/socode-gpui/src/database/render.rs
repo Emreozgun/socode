@@ -1933,7 +1933,7 @@ impl DatabaseView {
             .on_dismiss(move |_, cx| {
                 let _ = weak.update(cx, |this, cx| this.close_preview(true, cx));
             })
-            .when(editing, |p| p.allow_outside_press())
+            .when(editing, |p| p.allow_outside_press().holds_text())
             .child(header)
             .when_some(preview.reason, |p, reason| {
                 p.child(

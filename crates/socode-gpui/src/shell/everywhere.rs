@@ -130,7 +130,7 @@ impl Shell {
     fn double_shift(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.everywhere.is_some() {
             self.close_everywhere(window, cx);
-        } else {
+        } else if !self.settings_dialog_open() {
             self.open_everywhere(None, None, window, cx);
         }
     }

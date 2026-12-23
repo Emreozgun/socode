@@ -220,7 +220,7 @@ impl Shell {
     /// In Sprint mode, with Settings closed, the board takes the keys (its
     /// search, arrows, Enter, Esc, ⌘R). False when it is not on screen.
     pub(super) fn focus_sprint_board(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.workspace.mode != AppMode::Sprint || self.settings.is_some() {
+        if self.workspace.mode != AppMode::Sprint || self.settings_in_front() {
             return false;
         }
         let Some(mode) = &self.sprint_board else {
@@ -342,7 +342,7 @@ impl Shell {
     /// Whether the My sprint tab is the right panel's open tab on screen.
     fn my_sprint_in_front(&self, cx: &App) -> bool {
         self.workspace.mode == AppMode::Dev
-            && self.settings.is_none()
+            && !self.settings_fill_window()
             && self.workspace.right_panel_open
             && (self.right_panel.as_ref())
                 .is_some_and(|p| p.read(cx).tab() == RightTab::Extra(ExtraTab(my_sprint::TAB)))

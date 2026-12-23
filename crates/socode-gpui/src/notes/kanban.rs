@@ -1292,6 +1292,7 @@ impl KanbanBoard {
             .child(crate::modal::scrim("kanban-task-scrim"))
             .child(
                 popover("kanban-task-dialog", Anchor::Center)
+                    .holds_text()
                     .modal_surface(false)
                     .width(width)
                     .gap(0.)

@@ -973,6 +973,21 @@ impl Changes {
         true
     }
 
+    #[cfg(test)]
+    pub(crate) fn branch_picker_open(&self) -> bool {
+        self.branch_picker.is_some()
+    }
+
+    /// Closes the branch switcher, wherever it is open. True if it was.
+    pub(crate) fn close_branch_picker(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = self.branch_picker.take().is_some();
+        if open {
+            cx.emit(ChangesEvent::Overlays);
+            cx.notify();
+        }
+        open
+    }
+
     /// The branch switcher: search, check out, create, or merge into this one.
     pub(crate) fn toggle_branch_picker(
         &mut self,
@@ -980,9 +995,7 @@ impl Changes {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.branch_picker.take().is_some() {
-            cx.emit(ChangesEvent::Overlays);
-            cx.notify();
+        if self.close_branch_picker(cx) {
             return;
         }
         if self.busy.is_some() || self.cwd.is_empty() {

@@ -296,6 +296,11 @@ PowerShell (`powershell.exe`), with `COMSPEC`/`cmd.exe` as the fallback. A `SHEL
 environment variable pointing to an installed native executable overrides this
 order. Missing executables and Unix-only shell paths are ignored.
 
+Settings open in a dialog over the workspace, so the chat, terminal or diff
+stays in view. Settings → General → Settings open in → Full window opens them in
+its place instead; the choice (`settings_placement`: `dialog` or `window`)
+applies the next time Settings open.
+
 Provider CLI paths can be changed in Settings → Providers. CLI authentication
 continues to use each provider's existing sign-in.
 

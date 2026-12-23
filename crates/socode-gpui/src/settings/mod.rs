@@ -794,36 +794,40 @@ impl SettingsView {
                     .items_center()
                     .gap(px(6.))
                     .map(|d| if in_title_bar { d.pr_4() } else { d.pr_2() })
-                    .when(self.section == Section::Appearance, |d| {
-                        d.child(
-                            div()
-                                .id("restore-defaults")
-                                .role(Role::Button)
-                                .aria_label("Restore defaults")
-                                .flex()
-                                .flex_shrink_0()
-                                .items_center()
-                                .gap(px(6.))
-                                .rounded_md()
-                                .px_2()
-                                .py_1()
-                                .text_size(px(12.))
-                                .line_height(px(16.))
-                                .text_color(content(0.5))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
-                                .child(
-                                    icon("rotate-ccw", 14.)
-                                        .text_color(gpui::transparent_black())
-                                        .map(|i| i.text_color(content(0.5))),
-                                )
-                                .child("Restore defaults")
-                                .on_click(cx.listener(|this, _, _, cx| this.restore_defaults(cx))),
-                        )
-                    })
+                    .children(self.restore_button(cx))
                     .children(search),
             )
             .into_any_element()
+    }
+
+    /// Appearance's Restore defaults, for the header of the page on screen.
+    pub(crate) fn restore_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        (self.section == Section::Appearance).then(|| {
+            div()
+                .id("restore-defaults")
+                .role(Role::Button)
+                .aria_label("Restore defaults")
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(6.))
+                .rounded_md()
+                .px_2()
+                .py_1()
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .text_color(content(0.5))
+                .cursor_pointer()
+                .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
+                .child(
+                    icon("rotate-ccw", 14.)
+                        .text_color(gpui::transparent_black())
+                        .map(|i| i.text_color(content(0.5))),
+                )
+                .child("Restore defaults")
+                .on_click(cx.listener(|this, _, _, cx| this.restore_defaults(cx)))
+                .into_any_element()
+        })
     }
 
     /// Moves the highlighted search result; false while no results show.
@@ -1047,13 +1051,17 @@ impl SettingsView {
     }
 }
 
+/// What the nav's Back to app does.
+pub(crate) type NavBack = Box<dyn Fn(&mut Window, &mut App)>;
+
 /// SettingsNav: the rail body while Settings is open. The search heads it,
-/// the pages scroll beneath, and Back to app sits at the bottom.
+/// the pages scroll beneath, and Back to app sits at the bottom, unless there
+/// is no `back` (the Settings dialog, which has a close button).
 pub(crate) fn nav(
     section: Section,
     search: AnyElement,
     select: impl Fn(Section, &mut Window, &mut App) + Clone + 'static,
-    back: impl Fn(&mut Window, &mut App) + 'static,
+    back: Option<NavBack>,
 ) -> AnyElement {
     let row = |id: SharedString, label: &'static str, path: &'static str, active: bool| {
         div()
@@ -1155,7 +1163,7 @@ pub(crate) fn nav(
                 }))
                 .into_any_element(),
         )
-        .child(
+        .children(back.map(|back| {
             div()
                 .flex_shrink_0()
                 .flex()
@@ -1206,8 +1214,8 @@ pub(crate) fn nav(
                                 .child("Back to app"),
                         )
                         .on_click(move |_, window, cx| back(window, cx)),
-                ),
-        )
+                )
+        }))
         .into_any_element()
 }
 

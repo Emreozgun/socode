@@ -148,7 +148,7 @@ impl Shell {
         if self.browser_mode() {
             return self.browse_split_panes().0.contains(&pane);
         }
-        self.settings.is_none()
+        !self.settings_fill_window()
             && (self.workspace.active_tab())
                 .is_some_and(|tab| self.workspace.layout(tab).contains(pane))
     }

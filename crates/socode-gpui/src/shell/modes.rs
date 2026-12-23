@@ -171,9 +171,10 @@ impl Shell {
         cx.notify();
     }
 
-    /// Browser mode is on screen: it is the mode, and Settings are closed.
+    /// Browser mode is on screen: it is the mode, and Settings do not stand
+    /// in its place (it stays drawn behind their dialog).
     pub(super) fn browser_mode(&self) -> bool {
-        self.workspace.mode == AppMode::Browser && self.settings.is_none()
+        self.workspace.mode == AppMode::Browser && !self.settings_fill_window()
     }
 
     /// The places the rail rests at: the bar's modes, Browser once as the
@@ -241,7 +242,7 @@ impl Shell {
 
     /// How far into Browser mode the window is, 0 to 1, for its tint.
     pub(super) fn browser_presence(&self) -> f32 {
-        if self.settings.is_some() {
+        if self.settings_fill_window() {
             return 0.;
         }
         self.mode_stops().browser(self.mode_position())
@@ -277,7 +278,7 @@ impl Shell {
         };
         let to = to as f32;
         // Settings cover every mode: picking one closes them.
-        if self.settings.is_some() {
+        if self.settings_in_front() {
             self.close_settings(window, cx);
         }
         self.mode_slide = (!cx.reduce_motion() && (from - to).abs() > 0.001)
@@ -390,6 +391,9 @@ impl Shell {
 
     /// The keyboard goes to the page on screen, or the workspace without one.
     pub(super) fn focus_browse_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_dialog_keeps_focus(window, cx) {
+            return;
+        }
         match (self.workspace.browse.active).and_then(|pane| self.browser_page(pane, cx)) {
             Some(page) => page.update(cx, |page, cx| page.focus(window, cx)),
             None => window.focus(&self.focus, cx),
@@ -409,7 +413,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> bool {
         let stops = self.mode_stops();
-        if self.settings.is_some() || stops.len() < 2 {
+        if self.settings_in_front() || stops.len() < 2 {
             self.mode_swipe = None;
             return false;
         }

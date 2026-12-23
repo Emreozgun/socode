@@ -1403,6 +1403,21 @@ impl Explorer {
         );
     }
 
+    #[cfg(test)]
+    pub(crate) fn open_root_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = Target {
+            path: String::new(),
+            is_dir: true,
+            root: true,
+        };
+        self.open_menu(target, gpui::point(px(700.), px(400.)), window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn menu_open(&self) -> bool {
+        self.menu.is_some()
+    }
+
     fn open_menu(
         &mut self,
         target: Target,

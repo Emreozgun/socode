@@ -148,7 +148,7 @@ impl Shell {
         cfg!(target_os = "macos")
             && self.workspace.classic_layout
             && !self.workspace.project_rail_open
-            && self.settings.is_none()
+            && !self.settings_fill_window()
     }
     /// Tests switch the layout fields directly, then apply them.
     #[cfg(test)]
@@ -182,12 +182,12 @@ impl Shell {
             return vec![self.browse_body(window, cx)];
         }
         // Sprint mode: the monday.com sprint board, with the mode bar.
-        if self.workspace.mode == crate::modes::AppMode::Sprint && self.settings.is_none() {
+        if self.workspace.mode == crate::modes::AppMode::Sprint && !self.settings_fill_window() {
             return vec![self.sprint_body(window, cx)];
         }
         // A plugin's mode: its view, with the mode bar (plugin_views::surfaces).
         if let crate::modes::AppMode::Plugin(id) = self.workspace.mode
-            && self.settings.is_none()
+            && !self.settings_fill_window()
         {
             let bar = self.mode_bar(false, cx);
             let width = self.workspace.sidebar_width;
@@ -422,7 +422,7 @@ impl Shell {
         let panel = self
             .right_panel
             .clone()
-            .filter(|_| right_shown && self.settings.is_none())
+            .filter(|_| right_shown && !self.settings_fill_window())
             .map(|panel| self.right_panel_frame(panel, right_width, full, cx));
         let footer = (!self.classic_surface_open(cx)).then(|| self.footer_row(cx));
         // The strips along the top are the title bar: no row above them, and
@@ -433,7 +433,7 @@ impl Shell {
         let compact_surface = cfg!(target_os = "macos")
             && original
             && !self.workspace.project_rail_open
-            && self.settings.is_none()
+            && !self.settings_fill_window()
             && self.classic_surface_open(cx);
         let tab_bar = if strips || spans_window {
             None
@@ -444,7 +444,7 @@ impl Shell {
         let navigation = show_navigation.then(|| self.navigation(cx));
         // The original layout's corner holds the toggle of a Mono tab's
         // overview, which it once kept in the Mono's own header.
-        let corner = (self.settings.is_none()
+        let corner = (!self.settings_fill_window()
             && (!original || self.project_rail_tree_on() || self.mono_active(cx)))
         .then(|| self.panel_toggle(window, cx));
         // A swipe toward Browser mode brings its colour in under the rail.
@@ -615,7 +615,7 @@ impl Shell {
         6. + tabs + self.diff_stat_room(cx) + CORNER_BUTTONS_WIDTH + 12. + controls
     }
     fn corner_tabs_shown(&self) -> bool {
-        self.workspace.right_panel_open && self.settings.is_none()
+        self.workspace.right_panel_open && !self.settings_fill_window()
     }
     /// Classic: the panel toggle holds the corner while Explorer, Terminal (when
     /// it lives in the panel) and History start at the panel's left edge. The
@@ -813,7 +813,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        if let Some(settings) = &self.settings {
+        if let Some(settings) = (self.settings.as_ref()).filter(|_| self.settings_fill_window()) {
             return div()
                 .flex_1()
                 .min_h_0()
@@ -825,7 +825,7 @@ impl Shell {
         let panel: Option<Entity<RightPanel>> = self
             .right_panel
             .clone()
-            .filter(|_| right_shown && self.settings.is_none());
+            .filter(|_| right_shown && !self.settings_fill_window());
         div()
             .flex_1()
             .min_h_0()
@@ -854,7 +854,7 @@ impl Shell {
     /// body draws none (see `layout_body` and `classic_body`).
     pub(super) fn footer_height(&self, cx: &gpui::App) -> f32 {
         let classic = self.workspace.boxy_layout();
-        let own_body = self.settings.is_none()
+        let own_body = !self.settings_fill_window()
             && matches!(
                 self.workspace.mode,
                 crate::modes::AppMode::Sprint | crate::modes::AppMode::Plugin(_)

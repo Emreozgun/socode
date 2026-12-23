@@ -72,6 +72,20 @@ impl SettingsView {
                 )],
             ),
             self.row(
+                Some("settings-placement"),
+                false,
+                "Settings open in",
+                Some("Dialog keeps your workspace in view behind Settings. Applies the next time Settings open.".into()),
+                vec![self.segmented(
+                    "settings-placement",
+                    "Settings open in",
+                    &p.settings_placement,
+                    &[("dialog", "Dialog"), ("window", "Full window")],
+                    cx,
+                    |this, v, cx| this.update(cx, |p| p.settings_placement = v.into()),
+                )],
+            ),
+            self.row(
                 Some("branch-click"),
                 false,
                 "Clicking a branch",
