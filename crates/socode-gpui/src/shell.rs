@@ -3216,13 +3216,15 @@ impl Shell {
             .child(self.pane_bounds.layout_probe())
             .on_drag_move::<crate::explorer::DraggedFile>(cx.listener(
                 |this, event: &gpui::DragMoveEvent<crate::explorer::DraggedFile>, _, cx| {
-                    let inside = event.bounds.contains(&event.event.position);
+                    // A folder has no tab to open; only chats take it.
+                    let inside =
+                        !event.drag(cx).is_dir && event.bounds.contains(&event.event.position);
                     this.drag_file_over(event.event.position, inside, cx);
                 },
             ))
             .on_drop(
                 cx.listener(|this, file: &crate::explorer::DraggedFile, window, cx| {
-                    let path = file.0.to_string_lossy().into_owned();
+                    let path = file.path.to_string_lossy().into_owned();
                     this.drop_file(path, window, cx);
                 }),
             )
