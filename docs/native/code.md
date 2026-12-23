@@ -678,9 +678,11 @@ tab of the agent's, shown without taking the keyboard, which the user keeps afte
 With no window (or no answer in 15 s) it runs headless instead, and a late tab is never opened.
 A shell command an agent backgrounded on its own (Claude's `run_in_background`) shows the ports
 it listens on (`run::ports_of_commands`: `lsof` listeners whose process tree runs the command
-under an agent CLI of this app) in the chat's background card. A command that listens on a
-port, or one the user moves with the row's terminal button, is stopped as a task and started
-again with the user's login shell in a dock tab of the agent's, so the turn no longer waits on it.
+under an agent CLI of this app) in the chat's background card, and stays the agent's task. Only
+the row's terminal button moves it: the task is stopped and the command started again with the
+user's login shell in a dock tab of the agent's, so the turn no longer waits on it. It never
+moves by itself, since a test run that opens a port for a moment would be restarted and the
+agent would not hear of its end.
 
 **Groups** (`groups.rs`, `dialog.rs`). Pressing a group (footer, quick open)
 builds a core `Sequence` for the project's group and carries it out: each start goes through
