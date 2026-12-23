@@ -177,7 +177,7 @@ impl Shell {
 
     /// Whether `id` is a browser page that opens beside `visible` rather
     /// than over it: in Dev mode, while `visible` is its tab's only pane.
-    fn page_splits(&self, id: i64, visible: i64) -> bool {
+    pub(super) fn page_splits(&self, id: i64, visible: i64) -> bool {
         self.workspace.browser_panes.contains_key(&id)
             && !self.browser_mode()
             && (self.workspace.tab_of(visible))

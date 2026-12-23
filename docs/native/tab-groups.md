@@ -61,7 +61,8 @@ commits) decide dedup and placement:
    one, else a new group split to the right of the focused one. In Dev mode a
    new browser page splits to the right while the title tab has a single pane,
    and joins the focused group once it has more; a page's popups stay in their
-   opener's group. The scope's first tab starts its title tab.
+   opener's group. A page an agent opens waits hidden in its chat's group and
+   follows the same rule once the agent shows it. The scope's first tab starts its title tab.
 3. **Preview.** A single click in the explorer, Changes, search results or
    history opens a *preview* (`OpenIn::PREVIEW`, italic title). The group's
    next preview replaces it in place unless it has unsaved edits. Opening it
