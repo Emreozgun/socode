@@ -818,6 +818,11 @@ impl Protocol {
                             // provider context without serializing its history.
                             params["excludeTurns"] = true.into();
                             "thread/resume"
+                        } else if let Some(fork) = &self.request.settings.fork {
+                            params["threadId"] = fork.session.clone().into();
+                            params["lastTurnId"] = fork.turn.clone().into();
+                            params["excludeTurns"] = true.into();
+                            "thread/fork"
                         } else {
                             "thread/start"
                         };
@@ -1112,6 +1117,11 @@ impl Protocol {
                             return Err(self.claude_error(error, &v));
                         }
                         if v["parent_tool_use_id"].is_null() {
+                            // The turn's last message is where a fork of the
+                            // conversation after it ends.
+                            if let Some(id) = v["uuid"].as_str() {
+                                events.push(Event::TurnId(id.into()));
+                            }
                             if let Some(used) = crate::context::claude_used(&v["message"]["usage"])
                             {
                                 self.compacted_used = None;
@@ -1997,8 +2007,14 @@ fn launch_command(
             }
             if let Some(id) = &request.provider_id {
                 command.args(["--resume", id]);
-            } else if let Some(id) = claude_new_session {
-                command.args(["--session-id", id]);
+            } else {
+                if let Some(fork) = &settings.fork {
+                    command.args(["--resume", &fork.session, "--fork-session"]);
+                    command.args(["--resume-session-at", &fork.turn]);
+                }
+                if let Some(id) = claude_new_session {
+                    command.args(["--session-id", id]);
+                }
             }
             if let Some(model) = claude_model(request) {
                 command.args(["--model", &model]);
@@ -2072,6 +2088,9 @@ fn run_operation(
         // The turn runs in the process that announced it, whatever the
         // conversation's settings are by now.
         Some(parked::take_remote().ok_or("The Remote Control turn is no longer running")?)
+    } else if request.settings.fork.is_some() {
+        // A process that waits for a new conversation has none to fork.
+        None
     } else {
         parked::take(&request)
     };
@@ -2631,6 +2650,80 @@ mod tests {
         let fresh = args(None);
         assert!(fresh.windows(2).any(|w| w == ["--session-id", "new"]));
         assert!(!fresh.iter().any(|arg| arg == "--resume"));
+    }
+    fn fork_point(provider: &str) -> crate::store::ForkPoint {
+        crate::store::ForkPoint {
+            provider: provider.into(),
+            account_id: crate::accounts::DEFAULT.into(),
+            cwd: "/tmp".into(),
+            session: "source".into(),
+            turn: "last".into(),
+        }
+    }
+    #[test]
+    fn claude_forks_a_session_at_a_message_into_a_new_one() {
+        let request = Request {
+            kind: Kind::Claude,
+            binary: "unused".into(),
+            cwd: "/tmp".into(),
+            prompt: "Hello".into(),
+            provider_id: None,
+            model: None,
+            settings: Settings {
+                fork: Some(fork_point("claude")),
+                ..Default::default()
+            },
+        };
+        let args: Vec<_> = launch_command(&request, Some("new"), false, false)
+            .unwrap()
+            .0
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let fork = [
+            "--resume",
+            "source",
+            "--fork-session",
+            "--resume-session-at",
+            "last",
+        ];
+        assert!(args.windows(5).any(|w| w == fork));
+        assert!(args.windows(2).any(|w| w == ["--session-id", "new"]));
+    }
+    #[test]
+    fn codex_forks_a_thread_through_a_turn() {
+        let mut codex = protocol(Kind::Codex);
+        codex.request.settings.fork = Some(fork_point("codex"));
+        let mut out = Vec::new();
+        codex.frame(json!({"id":1,"result":{}}), &mut out).unwrap();
+        let sent = String::from_utf8(out).unwrap();
+        let fork: Value = serde_json::from_str(sent.lines().last().unwrap()).unwrap();
+        assert_eq!(fork["method"], "thread/fork");
+        assert_eq!(fork["params"]["threadId"], "source");
+        assert_eq!(fork["params"]["lastTurnId"], "last");
+        let events = codex
+            .frame(
+                json!({"id":2,"result":{"thread":{"id":"forked"}}}),
+                &mut Vec::new(),
+            )
+            .unwrap();
+        assert!(events.contains(&Event::SessionId("forked".into())));
+    }
+    #[test]
+    fn claude_names_the_message_a_turn_ends_with() {
+        let mut claude = protocol(Kind::Claude);
+        let message = |parent: Value| {
+            json!({"type":"assistant","uuid":"message","parent_tool_use_id":parent,
+                "message":{"content":[{"type":"text","text":"Done"}]}})
+        };
+        let own = claude.frame(message(Value::Null), &mut Vec::new()).unwrap();
+        assert!(own.contains(&Event::TurnId("message".into())));
+        let subagent = claude
+            .frame(message("call".into()), &mut Vec::new())
+            .unwrap();
+        assert!(!subagent
+            .iter()
+            .any(|event| matches!(event, Event::TurnId(_))));
     }
     #[test]
     fn claude_session_that_cannot_be_resumed_fails_the_turn_in_plain_words() {

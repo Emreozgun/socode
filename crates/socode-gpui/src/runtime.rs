@@ -1,7 +1,7 @@
 use socode_core::agent::{Approval, Control, Settings};
 use socode_core::{
     provider::{self, Event, Kind, Request},
-    store::{Session, Store},
+    store::{PendingFork, Session, Store},
     transcript::{Row, Transcript},
 };
 use std::sync::{
@@ -12,6 +12,8 @@ use std::time::Duration;
 pub(crate) mod contributions;
 #[cfg(all(test, unix))]
 mod follow_up_tests;
+#[cfg(all(test, unix))]
+mod fork_tests;
 mod handoff;
 #[cfg(all(test, unix))]
 mod handoff_tests;
@@ -292,6 +294,8 @@ fn run_turn_using(
     let mut visual_introduction = None;
     let mut prepared_handoff = None;
     let mut handoff_accepted = false;
+    // A forked conversation whose session has not been opened yet.
+    let mut fork_pending = false;
     // SessionReview's recorded turn: its project and id, once the baseline is taken.
     let mut checkpoint: Option<(String, String)> = None;
     let mut created_worktree = None;
@@ -626,6 +630,28 @@ fn run_turn_using(
                 kind.id().to_uppercase()
             )
         })?;
+        if let Some(fork) = locked(&store)?.pending_fork(summary.id)? {
+            fork_pending = true;
+            // An attempt that never started may have left an id behind.
+            provider_id = None;
+            let cwd = settings.worktree_cwd.as_deref().unwrap_or(&summary.cwd);
+            settings.fork = match fork {
+                PendingFork::Point(point)
+                    if settings.handoff.is_none()
+                        && settings.mono.is_none()
+                        && point.provider == summary.provider
+                        && point.account_id == settings.account.id
+                        // Claude Code finds a session only from its folder.
+                        && (kind != Kind::Claude
+                            || socode_core::files::path_key(&point.cwd)
+                                == socode_core::files::path_key(cwd)) =>
+                {
+                    Some(point)
+                }
+                _ => None,
+            };
+        }
+        let forking = settings.fork.is_some();
         // These providers parse slash arguments themselves. App context before
         // the command would turn it into an ordinary message instead.
         let prompt = settings.prepared_prompt.take().unwrap_or(prompt);
@@ -687,7 +713,7 @@ fn run_turn_using(
             format!("{intro}\n\n{brief}\n\n<local_time>{now}</local_time>\n{prompt}")
         } else if let Some(handoff) = &settings.handoff {
             socode_core::response::wrap_handoff_prompt(&handoff.from, &handoff.brief, &prompt)
-        } else if provider_id.is_none() && turn_start > 0 {
+        } else if provider_id.is_none() && turn_start > 0 && !forking {
             let mut history = String::new();
             for row in transcript.rows[..turn_start]
                 .iter()
@@ -860,6 +886,9 @@ fn run_turn_using(
                         Event::Ready => {
                             turn_ready = true;
                             boundary = true;
+                            if std::mem::take(&mut fork_pending) {
+                                locked(&store)?.clear_pending_fork(summary.id)?;
+                            }
                             if prepared_handoff.is_some() && !handoff_accepted {
                                 handoff_accepted = true;
                                 handoff = Some(None);
@@ -1191,6 +1220,21 @@ fn run_turn_using(
                 publication_result
             })
         });
+        let result = match result {
+            Err(error)
+                if forking
+                    && fork_pending
+                    && error != "Stopped"
+                    && !cancel.load(Ordering::Relaxed)
+                    && !socode_core::process::shutting_down() =>
+            {
+                locked(&store)?.save_pending_fork(summary.id, &PendingFork::Text)?;
+                Err(format!(
+                    "The session could not be forked: {error}\nSend the message again to continue from the text of this conversation."
+                ))
+            }
+            result => result,
+        };
         if result.is_ok()
             && let Some((fingerprint, rules)) = &mono_fingerprint
         {

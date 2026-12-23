@@ -126,6 +126,9 @@ pub struct Settings {
     /// message remains the transcript and queue label.
     #[serde(skip)]
     pub prepared_prompt: Option<String>,
+    /// The turn opens its session as a fork of this one.
+    #[serde(skip)]
+    pub fork: Option<crate::store::ForkPoint>,
     /// Immutable identity captured for this newly submitted turn.
     #[serde(skip)]
     pub turn_model: Option<TurnInfo>,

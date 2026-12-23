@@ -36,7 +36,7 @@ use crate::{
         Align, Anchor, AnchorSlot, Flyout, Menu, MenuAction, MenuEvent, MenuItem, MenuStyle, Side,
         menu_popover, popover,
     },
-    response_actions::{Request as ResponseRequest, Transfer},
+    response_actions::{ForkTurn, Request as ResponseRequest, Transfer},
     runtime::{Database, locked, run_turn},
     theme::*,
     transcript::TranscriptView,
@@ -1149,8 +1149,15 @@ impl Conversation {
             settings.operator = false;
         }
         let summary = self.summary.clone();
+        let store = self.store.clone();
         cx.background_executor()
-            .spawn(async move { crate::runtime::prewarm(summary, settings) })
+            .spawn(async move {
+                // The first turn of a fork opens its session itself.
+                let forks = locked(&store).and_then(|store| store.pending_fork(summary.id));
+                if matches!(forks, Ok(None)) {
+                    crate::runtime::prewarm(summary, settings)
+                }
+            })
             .detach();
     }
     /// Starts a turn with `prompt`, first through plugins'
@@ -1741,6 +1748,7 @@ impl EventEmitter<ChooseFolder> for Conversation {}
 impl EventEmitter<ConnectSession> for Conversation {}
 impl EventEmitter<OpenSessionChanges> for Conversation {}
 impl EventEmitter<Transfer> for Conversation {}
+impl EventEmitter<ForkTurn> for Conversation {}
 impl EventEmitter<composer_features::StartOrchestration> for Conversation {}
 impl EventEmitter<composer_features::StopOrchestration> for Conversation {}
 
@@ -1813,6 +1821,10 @@ impl Conversation {
             ResponseRequest::EditLastTurn { turn } => self.begin_edit_last_turn(*turn, window, cx),
             ResponseRequest::Draft { send } => self.draft_action(*send, cx),
             ResponseRequest::TakeBack { id } => self.take_back(id),
+            ResponseRequest::Fork { turn } => cx.emit(ForkTurn {
+                turn: *turn,
+                running: self.busy,
+            }),
             ResponseRequest::OpenSubagent { id } => self.open_subagent(Some(id.clone()), cx),
             ResponseRequest::SaveNote {
                 turn,

@@ -51,6 +51,7 @@ mod emulator_panes;
 mod emulator_selftest;
 mod everywhere;
 mod file_panes;
+mod fork_session;
 mod group_strip;
 mod harness_footer;
 mod idle_agents;
@@ -852,6 +853,8 @@ pub(crate) struct Shell {
     folder_dialog: Option<chats::FolderDialog>,
     /// Provider session ids whose resumed chat is still being created.
     resuming: HashSet<String>,
+    /// Forks being created, by source and turn (`shell/fork_session.rs`).
+    forking: HashSet<(i64, usize)>,
     /// The provider session being looked for.
     resume_lookup: Option<resume_session::ResumeLookup>,
     action_dialog: Option<actions::ActionDialog>,
@@ -1310,6 +1313,7 @@ impl Shell {
             link_dialog: None,
             folder_dialog: None,
             resuming: HashSet::new(),
+            forking: HashSet::new(),
             resume_lookup: None,
             action_dialog: None,
             onboarding: None,
@@ -1722,6 +1726,7 @@ impl Shell {
             .push(cx.subscribe(&view, |this, _, transfer: &Transfer, cx| {
                 this.transfer_response(transfer.clone(), cx)
             }));
+        self.observe_fork(&view, id, cx);
         self.observations.push(cx.subscribe(
             &view,
             |this, view, event: &crate::conversation::MergeWorktree, cx| {
