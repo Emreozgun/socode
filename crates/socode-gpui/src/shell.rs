@@ -1665,7 +1665,11 @@ impl Shell {
             view.update(cx, |v, cx| {
                 if shown.contains(&id) {
                     v.load(cx);
+                    if !v.transcript.read(cx).is_visible() {
+                        v.catch_up(cx);
+                    }
                 }
+                v.follow_session(shown.contains(&id), cx);
                 v.transcript
                     .update(cx, |t, cx| t.visible(shown.contains(&id), cx))
             });
@@ -3542,12 +3546,23 @@ impl Shell {
         // Worktrees may have been added or removed outside the app meanwhile.
         if active {
             self.invalidate_rail_worktrees(cx);
+            self.catch_up_shown_chats(cx);
         } else {
             // The modifier may be let go where this window cannot see it.
             self.cancel_tab_switcher(cx);
         }
         self.refresh_notification_permission();
         cx.notify();
+    }
+    /// Chats on screen may have gone on in another app meanwhile.
+    fn catch_up_shown_chats(&mut self, cx: &mut Context<Self>) {
+        for view in self.sessions.values() {
+            view.update(cx, |chat, cx| {
+                if chat.transcript.read(cx).is_visible() {
+                    chat.catch_up(cx);
+                }
+            });
+        }
     }
     fn spawn_terminal(&mut self, cwd: String, cx: &mut Context<Self>) -> Entity<Terminal> {
         let project = self.workspace.project.clone();
@@ -5003,7 +5018,10 @@ impl Shell {
         // A chat opened in a sleeping project waits behind its sleep screen;
         // Wake shows it and loads its history then.
         if !self.project_asleep(&self.workspace.project) {
-            view.update(cx, |v, cx| v.load(cx));
+            view.update(cx, |v, cx| {
+                v.load(cx);
+                v.catch_up(cx);
+            });
         }
         if self.in_archived_worktree(id, cx) {
             let copy = self.session_working_copy(id, cx).to_owned();
