@@ -853,6 +853,7 @@ pub(crate) struct Shell {
     /// on its way (`shell/overlay_window.rs`).
     browse_overlay: Option<overlay_window::BrowseOverlay>,
     browse_overlay_opening: bool,
+    after_browse_overlay: Option<overlay_window::AfterOverlay>,
     /// A Browser mode page's popover or Capture is open, as the last frame
     /// found: it draws in the child window too.
     browse_page_popover: bool,
@@ -1323,6 +1324,7 @@ impl Shell {
             main_window: None,
             browse_overlay: None,
             browse_overlay_opening: false,
+            after_browse_overlay: None,
             browse_page_popover: false,
             browse_live: Default::default(),
             // The project tree lists the sessions; open_menu updates this.
