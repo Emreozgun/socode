@@ -29,6 +29,11 @@ scripts/perf/frame-run.sh crates/socode-gpui/target/release/socode-gpui 20
 PROFILE=1 scripts/perf/frame-run.sh crates/socode-gpui/target/release/socode-gpui 15
 ```
 
+`MODE=idle` measures after a short reply has ended and nothing happens, and
+`MODE=scroll` while a finished reply scrolls. `SOCODE_PERF_DETACH=1` moves the
+chat into a window of its own first; a second window should cost at most one
+percentage point of `main` at idle.
+
 A frame log line reads:
 
 ```

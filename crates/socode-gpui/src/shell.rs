@@ -8493,6 +8493,7 @@ impl Render for Shell {
             crate::browser::passwords::init(self.browser_passwords_dir(), cx);
             crate::browser::extensions::init(self.browser_data_dir(), cx);
             self.start_database_footer(window, cx);
+            self.perf_detach(window, cx);
             #[cfg(feature = "selftest")]
             self.start_code_selftest(window, cx);
             #[cfg(feature = "selftest")]

@@ -1080,6 +1080,25 @@ impl Shell {
         });
     }
 
+    /// For profiling without clicking: with `SOCODE_PERF_DETACH=1`, the tab
+    /// shown a moment after launch moves to a window of its own.
+    /// scripts/perf/frame-run.sh passes it on.
+    pub(super) fn perf_detach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::env::var("SOCODE_PERF_DETACH").as_deref() != Ok("1") {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let wait = std::time::Duration::from_millis(1500);
+            cx.background_executor().timer(wait).await;
+            let _ = this.update_in(cx, |shell, window, cx| {
+                if let Some(id) = shell.workspace.active {
+                    shell.move_to_new_window(id, None, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Runs `leave`, which takes `id` out of the main window, and lets the
     /// tab that takes its place come on screen.
     fn leave_main(

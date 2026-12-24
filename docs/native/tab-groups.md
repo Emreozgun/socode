@@ -146,6 +146,39 @@ session marks with their working animation, `tab_label`).
   stay attachments.
 - A group left empty disappears and its neighbour grows.
 
+## Windows (`shell/detached_window.rs`)
+
+A chat, terminal, file, diff, commit or browser tab can live in a window of
+its own: drop it outside the window, or pick "Move to New Window" from its
+menu. The window has a tab strip and the content, nothing else. App views,
+Monos, plugin tabs and the emulator stay in the main window.
+
+- The tab keeps its view, so a running agent, shell, unsaved text and a page's
+  state go with it. It leaves the main window's groups: `Workspace::tab_of`
+  answers only for the main window, `window_of` for detached ones and
+  `is_open` for both.
+- Tabs drag between the windows both ways and within a strip. The pointer is
+  compared in one space for every display (`screens.rs`), because GPUI's
+  window bounds are relative to the window's own display. Wayland does not
+  let an application place its windows, so the compositor picks the spot.
+- Closing the window, or "Move Back to Main Window", returns the tabs to
+  their project. A tab's × and ⌘W close the tab, as in the main window; the
+  window closes with its last tab. A detached chat closes without the archive
+  question and follows the saved answer, if there is one.
+- Opening something that is already detached brings its window forward. What a
+  detached tab opens (a file from a chat, a popup from a page) opens in the
+  main window. Switching projects leaves detached windows alone.
+- `windows` is saved with the workspace: tabs, the visible one and the bounds.
+  A window whose display is gone opens on the primary one. Detached windows
+  do not keep the app open; they close with the main window and come back at
+  the next start.
+
+The shell stays the owner of every tab. `sync_detached` hands each window a
+`DetachedSnapshot` (the strip's faces and the visible tab's view) and only
+when it differs. `DetachedRoot` must never read `Shell` while drawing: GPUI
+would then redraw every window whenever the shell changes. Only the visible tab
+is drawn, and only on change (`scripts/perf/README.md`, `SOCODE_PERF_DETACH`).
+
 ## Closing and keys
 
 | Key | Action |

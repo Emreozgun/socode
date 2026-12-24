@@ -3,6 +3,8 @@
 #
 #   scripts/perf/frame-run.sh [path/to/socode-gpui] [seconds]
 #   MODE=scroll scripts/perf/frame-run.sh ...   # scroll a finished reply instead
+#   MODE=idle scripts/perf/frame-run.sh ...     # nothing happens after a short reply
+#   SOCODE_PERF_DETACH=1 scripts/perf/frame-run.sh ...  # the chat in a window of its own
 #
 # Like stream-profile.sh, but nobody has to click: SOCODE_PERF_PROMPT makes
 # the first chat send a message by itself, and SOCODE_FRAME_LOG records one
@@ -26,6 +28,8 @@ log="$work/frames.log"
 mode=${MODE:-stream}
 if [ "$mode" = scroll ]; then
     export REPLAY_SECONDS=${SCROLL_REPLY_SECONDS:-25} SOCODE_PERF_SCROLL=${SCROLL_SPEED:-1500}
+elif [ "$mode" = idle ]; then
+    export REPLAY_SECONDS=3
 else
     export REPLAY_SECONDS=$((seconds + 15))
 fi
@@ -46,6 +50,9 @@ done
 if [ "$mode" = scroll ]; then
     # Let the reply finish and the scroll get going.
     sleep $((REPLAY_SECONDS + 4))
+elif [ "$mode" = idle ]; then
+    # Past the reply, the launch work and the end of its animations.
+    sleep $((REPLAY_SECONDS + ${IDLE_SETTLE:-12}))
 else
     sleep "${PROFILE_DELAY:-3}"
 fi
