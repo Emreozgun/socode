@@ -469,7 +469,7 @@ impl Shell {
         let project = socode_core::files::path_key(&self.workspace.project);
         let mut panes: Vec<i64> = (self.workspace.browser_panes.iter())
             .filter(|(pane, _)| {
-                self.workspace.tab_of(**pane).is_some() || self.workspace.browse.owns(**pane)
+                self.workspace.is_open(**pane) || self.workspace.browse.owns(**pane)
             })
             .filter(|(_, state)| {
                 (self.session_summaries.get(&state.owner))

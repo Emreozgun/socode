@@ -187,7 +187,7 @@ impl Shell {
     /// Put `id`, which no tab holds, where the router says. False when its
     /// scope has no title tab yet, for the caller to open one.
     pub(super) fn place_new_tab(&mut self, id: i64, how: OpenIn, cx: &mut Context<Self>) -> bool {
-        if self.workspace.tab_of(id).is_some() {
+        if self.workspace.is_open(id) {
             return true;
         }
         let Some(scope) = self.pane_scope(id, cx) else {
@@ -240,6 +240,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.reveal_detached(id, cx) {
+            return;
+        }
         if self.workspace.tab_of(id).is_some() {
             if !how.preview {
                 self.keep_preview(id, cx);
@@ -280,7 +283,7 @@ impl Shell {
     fn review_pane_showing(&self, tab: &ReviewTab, scope: &str, cx: &App) -> Option<i64> {
         let mut panes: Vec<i64> = self.workspace.review_owners.keys().copied().collect();
         // Open ones first, then the newest (pane ids count down).
-        panes.sort_unstable_by_key(|pane| (self.workspace.tab_of(*pane).is_none(), *pane));
+        panes.sort_unstable_by_key(|pane| (!self.workspace.is_open(*pane), *pane));
         panes.into_iter().find(|pane| {
             let shows = match self.reviews.get(pane) {
                 Some(review) => (review.read(cx).state.tabs.iter()).any(|t| t.same_tab(tab)),
@@ -325,6 +328,9 @@ impl Shell {
             }
             if !how.preview {
                 self.keep_preview(pane, cx);
+            }
+            if self.reveal_detached(pane, cx) {
+                return;
             }
             if self.workspace.tab_of(pane).is_some() {
                 self.flash_tab(pane);

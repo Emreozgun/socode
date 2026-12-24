@@ -2062,13 +2062,6 @@ impl Workspace {
         }
         true
     }
-    /// Forgets `window`, answering its tabs in order.
-    pub fn take_window(&mut self, window: u64) -> Vec<i64> {
-        match self.windows.iter().position(|w| w.id == window) {
-            Some(ix) => self.windows.remove(ix).tabs,
-            None => Vec::new(),
-        }
-    }
     /// Out of the main window's layout or its detached window.
     fn leave_place(&mut self, id: i64) {
         if !self.remove_detached(id) {

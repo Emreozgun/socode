@@ -43,6 +43,10 @@ mod connect_session;
 mod database_ask;
 mod database_footer;
 mod database_send;
+mod detached_window;
+pub(crate) use detached_window::DetachedRoot;
+#[cfg(test)]
+mod detached_window_tests;
 mod empty_workspace;
 // The mobile emulator's hub and tool jobs (P2), and its panes (P5).
 pub(crate) mod emulator_agent;
@@ -678,7 +682,7 @@ struct PaneMotion {
     leaving_bodies: HashMap<i64, gpui::AnyView>,
     slide: PaneSlide,
 }
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum PaneMark {
     /// The provider, with the session id when its mark is lit.
     Session(String, Option<i64>),
@@ -1055,6 +1059,8 @@ pub(crate) struct Shell {
     mode_slide: Option<crate::modes::ModeSlide>,
     /// The window's one-time services (database footer, selftests) started.
     window_services_started: bool,
+    /// Tabs in windows of their own (docs/native/tab-groups.md).
+    detached: detached_window::DetachedWindows,
     /// What sleeping projects gave back, and the pages to reopen on waking.
     project_sleep: project_sleep::ProjectSleep,
     /// A project's dock sliding open (toward 1) or shut (toward 0).
@@ -1465,6 +1471,7 @@ impl Shell {
             mode_swipe_at: None,
             mode_slide: None,
             window_services_started: false,
+            detached: Default::default(),
             project_sleep: Default::default(),
             dock_slide: None,
             dock_resize: None,
@@ -1588,6 +1595,9 @@ impl Shell {
             this.order.push(summary.id);
             this.session_summaries.insert(summary.id, summary);
         }
+        // A detached tab's title or mark changes with the shell's own state.
+        this.observations
+            .push(cx.observe_self(|this, cx| this.schedule_detached_sync(cx)));
         this.migrate_tab_groups(cx);
         this.migrate_view_tabs(cx);
         // A Mono tab restored in front shows its page.
@@ -1650,6 +1660,7 @@ impl Shell {
         }
         // The Copilot's chat, in its panel beside Browser mode's page.
         shown.extend(self.browse_copilot_shown());
+        shown.extend(self.detached_visible());
         // Hidden tabs keep their prepared image and any in-flight load. Only
         // closing a tab/pane should discard its background.
         let open: HashSet<i64> = self.workspace.open_sessions().into_iter().collect();
@@ -1810,7 +1821,10 @@ impl Shell {
         };
         let session = view.read(cx);
         let busy = session.responding();
-        let focused = self.workspace.active == Some(id);
+        let focused = self.workspace.active == Some(id)
+            || (self.detached.active)
+                .and_then(|window| self.workspace.detached(window))
+                .is_some_and(|window| window.visible == id);
         if busy {
             self.busy_sessions.insert(id);
             self.unseen_finished.remove(&id);
@@ -1882,7 +1896,7 @@ impl Shell {
                         // Archiving hides the session without a render here, and
                         // the badge would keep counting it until the next event.
                         this.reconcile_dock_badge(cx);
-                        if archived && this.workspace.tab_of(id).is_some() {
+                        if archived && this.workspace.is_open(id) {
                             this.close_pane(id, window, cx);
                         } else {
                             this.invalidate_chrome(cx);
@@ -2934,9 +2948,10 @@ impl Shell {
         let Some(review) = self.reviews.get(&id).cloned() else {
             return;
         };
-        if self.workspace.tab_of(id).is_some() {
+        if self.workspace.is_open(id) {
             self.remember_closed_tab(id, cx);
         }
+        self.workspace.remove_detached(id);
         self.reviews.remove(&id);
         review.update(cx, |r, cx| r.cache_closed(cx));
         self.workspace.reviews.remove(&id);
@@ -4078,6 +4093,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.workspace.window_of(id).is_some() {
+            self.close_detached_pane(id, archive, window, cx);
+            return;
+        }
         if !self.closes_inside_its_tab(id) {
             if !self.tab_can_close(id, cx) {
                 return;
@@ -4584,6 +4603,7 @@ impl Shell {
         self.update_usage_provider(cx);
         self.sync_right_panel(cx);
         self.invalidate_chrome(cx);
+        self.schedule_detached_sync(cx);
         self.save_state(cx);
     }
     fn save_window_state(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -4867,6 +4887,9 @@ impl Shell {
     }
 
     pub(crate) fn open(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reveal_detached(id, cx) {
+            return;
+        }
         // A page shows in Browser mode while it is on screen; anything else
         // is Dev mode's.
         if self.browser_mode() {
@@ -4924,9 +4947,7 @@ impl Shell {
     /// Opening a conversation that has no tab takes over a blank pane in the
     /// active tab instead of adding a tab, as in the desktop app.
     fn replace_blank_pane(&mut self, id: i64, cx: &mut Context<Self>) {
-        if self.workspace.tab_of(id).is_some()
-            || !self.session_metadata(id, cx).summary.has_messages
-        {
+        if self.workspace.is_open(id) || !self.session_metadata(id, cx).summary.has_messages {
             return;
         }
         let Some(tab) = self.workspace.active_tab() else {
@@ -4958,6 +4979,9 @@ impl Shell {
         }
     }
     fn activate_session(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reveal_detached(id, cx) {
+            return;
+        }
         if self.workspace.review_owners.contains_key(&id) {
             self.open_file_pane(id, window, cx);
             return;
@@ -5253,7 +5277,7 @@ impl Shell {
                     == socode_core::files::path_key(self.working_copy())
                 && !s.summary.archived
                 && self.blank_chat(*id, cx)
-                && self.workspace.tab_of(*id).is_none()
+                && !self.workspace.is_open(*id)
                 && self
                     .workspace
                     .reviews
@@ -7676,7 +7700,7 @@ impl Shell {
             return;
         }
         if in_tab
-            && self.workspace.tab_of(next).is_none()
+            && !self.workspace.is_open(next)
             && let Some(active) = current
         {
             let previous_tab = self.workspace.tab_of(active);
@@ -8243,52 +8267,16 @@ impl Shell {
             .child(mark)
             .into_any_element()
     }
-    /// A pane's tile: a session on its provider's colour with a white mark,
-    /// or, while it works or waits to be seen, its live mark on a neutral
-    /// tile; files and Monos neutral.
+    /// A pane's tile: see [`group_strip::face_tile`]. A Mono keeps its
+    /// mascot's own colours.
     fn pane_tile(&self, mark: &PaneMark, live: bool) -> (Face, AnyElement) {
         match mark {
-            PaneMark::Session(provider, lit) => {
-                match lit.filter(|_| live).and_then(|id| self.tab_marks.get(&id)) {
-                    Some(view) => (
-                        Face::Neutral,
-                        view.clone()
-                            .cached(StyleRefinement::default().size(px(14.)))
-                            .into_any_element(),
-                    ),
-                    None => (Face::provider(provider), provider_glyph(provider, 14.)),
-                }
+            PaneMark::Mono(..) => (Face::Neutral, self.pane_mark(mark, true)),
+            PaneMark::Session(_, lit) => {
+                let view = lit.filter(|_| live).and_then(|id| self.tab_marks.get(&id));
+                group_strip::face_tile(mark, view)
             }
-            PaneMark::File(Some(name)) => (
-                Face::Neutral,
-                crate::file_icons::file_type_glyph(name, 14., crate::tab_tile::tile_ink()),
-            ),
-            PaneMark::File(None) => (
-                Face::Neutral,
-                icon("git-compare", 14.)
-                    .text_color(crate::tab_tile::tile_ink())
-                    .into_any_element(),
-            ),
-            PaneMark::Terminal => (
-                Face::Neutral,
-                icon("terminal", 14.)
-                    .text_color(crate::tab_tile::tile_ink())
-                    .into_any_element(),
-            ),
-            PaneMark::Browser => (
-                Face::Neutral,
-                icon("globe", 14.)
-                    .text_color(crate::tab_tile::tile_ink())
-                    .into_any_element(),
-            ),
-            PaneMark::View(glyph) => (
-                Face::Neutral,
-                icon(glyph, 14.)
-                    .text_color(crate::tab_tile::tile_ink())
-                    .into_any_element(),
-            ),
-            // A Mono keeps its mascot's own colours.
-            mark => (Face::Neutral, self.pane_mark(mark, true)),
+            mark => group_strip::face_tile(mark, None),
         }
     }
     /// The dragged tab's mark and title, following the pointer.
@@ -8481,6 +8469,12 @@ impl Render for Shell {
         {
             self.open(id, window, cx);
         }
+        if let Some(id) = self.pending_composer_focus
+            && self.workspace.window_of(id).is_some()
+        {
+            self.pending_composer_focus = None;
+            self.reveal_detached(id, cx);
+        }
         if !self.settings_dialog_open()
             && let Some(id) = self.pending_composer_focus.take()
             && self
@@ -8531,6 +8525,8 @@ impl Render for Shell {
             // Browser mode's model may hold tabs without panes (a sidebar
             // saved before it, or panes the restore dropped).
             self.browse_reconcile(cx);
+            // The windows the last run left open.
+            self.schedule_detached_sync(cx);
         }
         if let Some(m) = &self.monos {
             m.read(cx).hide_html(cx);
@@ -8542,6 +8538,14 @@ impl Render for Shell {
             cx.defer_in(window, |this, window, cx| {
                 this.confirm_connect_sessions(window, cx)
             });
+        }
+        if let Some((id, _)) = &self.pending_review
+            && self.workspace.window_of(*id).is_some()
+            && let Some((id, tab)) = self.pending_review.take()
+        {
+            window.activate_window();
+            self.show_project_of(id, window, cx);
+            self.open_review(tab, window, cx);
         }
         if let Some((id, tab)) = self.pending_review.take()
             && self.workspace.tab_of(id).is_some()
@@ -9426,6 +9430,7 @@ impl Render for Shell {
                     .flatten(),
             )
             .children(self.drag_ghost(cx))
+            .children(self.drag_out_watch(cx))
             .children(self.settings_dialog_modal(window, cx))
             .children(self.background_modal(window, cx))
             .children((self.file_history.as_ref()).map(|(dialog, _)| {

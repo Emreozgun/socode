@@ -181,6 +181,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.reveal_detached(pane, cx) {
+            return;
+        }
         let Some(owner) = self.workspace.browser_panes.get(&pane).map(|b| b.owner) else {
             return;
         };

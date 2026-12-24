@@ -4,6 +4,9 @@ use super::*;
 
 impl Shell {
     pub(super) fn open_file_pane(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reveal_detached(id, cx) {
+            return;
+        }
         let owner = self.workspace.session_for_pane(id);
         if self.deleting.contains(&owner) {
             return;
