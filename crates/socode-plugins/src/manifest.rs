@@ -37,6 +37,48 @@ pub const CATEGORIES: &[&str] = &[
     "other",
 ];
 
+/// The SOCode version that first reads each top-level key of the manifest.
+/// Derived from the release tags on 2026-12-20 (the first tag whose
+/// `Manifest` had the field); a new field gets the version of the next
+/// release.
+pub const FIELD_SINCE: &[(&str, &str)] = &[
+    ("$schema", "0.1.0"),
+    ("manifestVersion", "0.1.0"),
+    ("id", "0.1.0"),
+    ("name", "0.1.0"),
+    ("version", "0.1.0"),
+    ("description", "0.1.0"),
+    ("author", "0.1.0"),
+    ("repository", "0.1.0"),
+    ("license", "0.1.0"),
+    ("homepage", "0.1.0"),
+    ("keywords", "0.1.0"),
+    ("categories", "0.1.0"),
+    ("icon", "0.1.0"),
+    ("cover", "0.1.0"),
+    ("screenshots", "0.1.0"),
+    ("engines", "0.1.0"),
+    ("execution", "0.1.0"),
+    ("pluginApi", "0.1.0"),
+    ("main", "0.1.0"),
+    ("runtime", "0.1.0"),
+    ("artifacts", "0.1.0"),
+    ("env", "0.1.0"),
+    ("limits", "0.1.0"),
+    ("isolate", "0.1.0"),
+    ("contributes", "0.1.0"),
+    ("capabilities", "0.1.0"),
+    ("requires", "0.1.16"),
+];
+
+/// The SOCode version that first reads the top-level key `field`.
+pub fn field_since(field: &str) -> Option<&'static str> {
+    FIELD_SINCE
+        .iter()
+        .find(|(name, _)| *name == field)
+        .map(|(_, since)| *since)
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Manifest {
@@ -487,9 +529,17 @@ impl Manifest {
                 if targets.is_empty() {
                     return Err(Error::invalid("main lists no targets"));
                 }
+                let artifacts = self.artifact_paths();
                 for (target, path) in targets {
                     check_target(target)?;
                     check_relative_path(path)?;
+                    // The content hash skips artifact paths, so a binary
+                    // shipped in the tree must not share one.
+                    if artifacts.contains(path.as_str()) && !self.artifacts.contains_key(target) {
+                        return Err(Error::invalid(format!(
+                            "main for {target} is also the path of a downloaded artifact; give it its own path"
+                        )));
+                    }
                 }
                 Ok(())
             }
@@ -558,8 +608,17 @@ impl Manifest {
         }
         match &self.main {
             Some(Main::Path(path)) => files.push((path, false)),
+            // Binaries that are release assets are not in the tree until
+            // an install downloads them (packaging.md §7).
             Some(Main::Targets(targets)) => {
-                files.extend(targets.values().map(|p| (p.as_str(), false)))
+                let artifacts = self.artifact_paths();
+                files.extend(
+                    targets
+                        .values()
+                        .map(String::as_str)
+                        .filter(|path| !artifacts.contains(path))
+                        .map(|path| (path, false)),
+                )
             }
             None => {}
         }
@@ -584,6 +643,24 @@ impl Manifest {
             }
         }
         Ok(())
+    }
+
+    /// The release asset `target` runs, with the path in the tree it goes to.
+    pub fn artifact_for(&self, target: &str) -> Option<(&str, &Artifact)> {
+        let artifact = self.artifacts.get(target)?;
+        match self.main.as_ref()? {
+            Main::Targets(targets) => Some((targets.get(target)?, artifact)),
+            Main::Path(_) => None,
+        }
+    }
+
+    /// Paths `main` gives to binaries that are release assets. They are left
+    /// out of the content hash; their SHA-256 in `artifacts` pins them.
+    pub fn artifact_paths(&self) -> std::collections::BTreeSet<&str> {
+        self.artifacts
+            .keys()
+            .filter_map(|target| self.artifact_for(target).map(|(path, _)| path))
+            .collect()
     }
 
     /// The binary or entry file to start on this machine, if any.
@@ -676,6 +753,59 @@ mod tests {
         "themes": [{ "id": "dracula", "title": "Dracula", "path": "themes/dracula.json" }]
       }
     }"##;
+
+    /// A manifest with every top-level field set, for tables that must
+    /// cover them all.
+    pub(crate) const EVERY_FIELD: &str = r##"{
+      "$schema": "https://socode.dev/schema/plugin.json",
+      "manifestVersion": 1,
+      "id": "all",
+      "name": "All",
+      "version": "1.0.0",
+      "description": "Every field.",
+      "author": { "name": "A" },
+      "repository": "https://example.com/r",
+      "license": "MIT",
+      "homepage": "https://example.com",
+      "keywords": ["k"],
+      "categories": ["other"],
+      "icon": "icon.png",
+      "cover": { "path": "cover.png", "alt": "Cover" },
+      "screenshots": [{ "path": "s.png", "alt": "S" }],
+      "engines": { "socode": ">=0.1.0" },
+      "execution": "native",
+      "pluginApi": 1,
+      "main": "main.js",
+      "runtime": "node",
+      "artifacts": { "darwin-arm64": { "url": "https://example.com/a", "sha256": "00", "size": 1 } },
+      "env": ["KUBECONFIG"],
+      "limits": { "memoryMiB": 256 },
+      "isolate": true,
+      "contributes": {},
+      "capabilities": [{ "kind": "storage:own" }],
+      "requires": ["acme.base"]
+    }"##;
+
+    #[test]
+    fn every_top_level_field_has_its_since() {
+        let manifest = Manifest::parse(EVERY_FIELD).unwrap();
+        let value = serde_json::to_value(&manifest).unwrap();
+        let keys: std::collections::BTreeSet<&str> = value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let table: std::collections::BTreeSet<&str> =
+            FIELD_SINCE.iter().map(|(name, _)| *name).collect();
+        assert_eq!(keys, table);
+        assert_eq!(table.len(), FIELD_SINCE.len());
+        for (_, since) in FIELD_SINCE {
+            Version::parse(since).unwrap();
+        }
+        assert_eq!(field_since("requires"), Some("0.1.16"));
+        assert_eq!(field_since("made-up"), None);
+    }
 
     const LAUNCHPAD: &str = r##"{
       "manifestVersion": 1,

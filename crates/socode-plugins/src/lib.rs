@@ -7,6 +7,8 @@
 //! and `socode-gpui`.
 
 pub mod capabilities;
+pub mod catalog;
+pub mod compat;
 pub mod consent;
 pub mod contributions;
 pub mod discovery;
@@ -19,7 +21,9 @@ pub mod install;
 pub mod lockfile;
 pub mod manifest;
 pub mod orca;
+pub mod package;
 pub mod protocol;
+pub mod store;
 pub mod theme;
 pub mod tier;
 pub mod ui;

@@ -160,6 +160,58 @@ pub enum Growth {
     Source { from: String, to: String },
 }
 
+/// The plugin's access in the words the consent screen shows: the tier, each
+/// capability with its scopes, and the environment it receives.
+pub fn access_lines(manifest: &Manifest) -> Vec<String> {
+    let mut lines = vec![manifest.execution.consent_text().to_owned()];
+    lines.extend(manifest.capabilities.iter().map(|c| {
+        let scopes: Vec<&str> = c
+            .paths
+            .iter()
+            .chain(&c.hosts)
+            .chain(&c.programs)
+            .chain(&c.plugins)
+            .map(String::as_str)
+            .collect();
+        if scopes.is_empty() {
+            c.kind.consent_text().to_owned()
+        } else {
+            format!("{}: {}", c.kind.consent_text(), scopes.join(", "))
+        }
+    }));
+    if !manifest.env.is_empty() {
+        lines.push(format!(
+            "Receives the environment variables {}",
+            manifest.env.join(", ")
+        ));
+    }
+    lines
+}
+
+/// What an update adds to the access users approved, in words: the new
+/// access lines, then new contributions that carry authority (hooks, agent
+/// tools, modes, …). Empty exactly when [`access_growth`] is.
+pub fn access_change(approved: &Manifest, updated: &Manifest) -> Vec<String> {
+    let growth = access_growth(approved, updated);
+    if growth.is_empty() {
+        return Vec::new();
+    }
+    let old = access_lines(approved);
+    let mut change: Vec<String> = access_lines(updated)
+        .into_iter()
+        .filter(|line| !old.contains(line))
+        .collect();
+    change.extend(growth.iter().filter_map(|g| match g {
+        // `hooks:agent.tool.before|deny` reads "Adds hooks: agent.tool.before".
+        Growth::Contribution { line } => {
+            let what = line.split('|').next().unwrap_or(line);
+            Some(format!("Adds {}", what.replacen(':', ": ", 1)))
+        }
+        _ => None,
+    }));
+    change
+}
+
 /// What the new version asks for beyond the approved one. Removals never
 /// count; code changes alone never count (they are covered by the approved
 /// tier and capabilities). An empty result means the update is quiet.
@@ -321,6 +373,28 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(fingerprint(&one, &context), fingerprint(&two, &context));
+    }
+
+    #[test]
+    fn reasons_are_not_part_of_the_fingerprint() {
+        let bare = script(
+            r#"{"kind":"storage:own"},{"kind":"net","hosts":["a.com"]}"#,
+            "",
+        );
+        let explained = script(
+            r#"{"kind":"storage:own","reason":"Keeps your drafts."},
+               {"kind":"net","hosts":["a.com"],"reason":"Reads your issues."}"#,
+            "",
+        );
+        let context = Context {
+            content_hash: Some("x"),
+            ..Default::default()
+        };
+        assert_eq!(
+            fingerprint(&bare, &context),
+            fingerprint(&explained, &context)
+        );
+        assert!(access_growth(&bare, &explained).is_empty());
     }
 
     #[test]

@@ -148,9 +148,9 @@ from. It holds no consent and no enabled state.
 
 | Field | Meaning |
 |---|---|
-| `source.kind` | `folder`, `git`, `catalog` (later), `bundled` |
+| `source.kind` | `folder`, `git`, `catalog`, `bundled` |
 | `source.path` (git) | a sub-folder for repositories that hold several plugins |
-| `source.catalog` (catalog) | `{ url, commit }` of the catalog the release came from |
+| `catalog`, `serial`, `publisher` (catalog) | the catalog's URL, the serial of the plugin entry installed from, and the publisher it gave ([marketplace.md](marketplace.md) §5.2) |
 | `artifacts` | SHA-256 of downloaded native binaries, per target |
 | `installedAt` | first install; kept across updates, used to order conflicts (first installed wins a keybinding) |
 
@@ -331,11 +331,11 @@ root, read at a pinned commit:
   differ from the release entry.
 - One bad entry is skipped, not the whole catalog. A newer `catalogVersion` is
   refused with "Update SOCode to read this catalog".
-- `socode-gpui plugin release-entry <dir>` prints the entry for the current
-  commit.
+- The store's CI computes the entry (`socode-catalog build`, marketplace.md
+  §5.3).
 
 **Kill list.** A signed JSON list of keys and content hashes, fetched every
-6 hours and cached. A killed plugin is stopped, excluded from every registry,
+hour and cached. A killed plugin is stopped, excluded from every registry,
 and cannot be installed or rolled back to.
 
 **Auto-update.** Off by default for the first catalog release, then
