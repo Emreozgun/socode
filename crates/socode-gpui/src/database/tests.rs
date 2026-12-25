@@ -2390,3 +2390,37 @@ fn escape_closes_a_read_only_preview_before_the_view(cx: &mut TestAppContext) {
         .unwrap();
     assert_eq!(closed.get(), 1);
 }
+
+#[gpui::test]
+fn results_keep_room_in_a_window_smaller_than_the_editor(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open(cx, dir.path());
+    window
+        .update(cx, |view, _, cx| {
+            view.save_source(local_source("a"), None, cx);
+            // As a large window left it.
+            view.editor_height = 690.;
+            let mut result = sample();
+            result.rows = vec![result.rows[0].clone(); 200];
+            let console = &mut view.consoles[0];
+            console.all = vec![Arc::new(result)];
+            console.forget_tabs();
+            console.select_result(0);
+        })
+        .unwrap();
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    // Every height a window can be dragged through draws.
+    for height in (300..=1000).rev().step_by(10) {
+        visual.simulate_resize(gpui::size(px(700.), px(height as f32)));
+        visual.run_until_parked();
+        window
+            .update(visual, |view, _, _| {
+                let (_, shown) = view.grid_viewport.get();
+                if height >= 480 {
+                    assert!(shown >= 100., "{shown} of {height} left for the rows");
+                }
+                assert_eq!(view.editor_height, 690., "a larger window gets it back");
+            })
+            .unwrap();
+    }
+}
