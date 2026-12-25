@@ -2,6 +2,7 @@
 //! the UPDATEs that write changed cells back.
 
 use super::conn::{DbError, PgConnection, QueryResult};
+use super::export::ColumnKind;
 use super::introspect::literal;
 use tokio_postgres::types::Type;
 
@@ -104,6 +105,22 @@ impl ColumnMeta {
                 self.base_type.as_str(),
                 "text" | "varchar" | "bpchar" | "citext" | "name"
             )
+    }
+
+    /// What the column's values are in JSON.
+    pub fn kind(&self) -> ColumnKind {
+        if self.array {
+            return ColumnKind::Text;
+        }
+        match self.base_type.as_str() {
+            "" => ColumnKind::Unknown,
+            "bool" => ColumnKind::Bool,
+            "json" | "jsonb" => ColumnKind::Json,
+            "int2" | "int4" | "int8" | "float4" | "float8" | "numeric" | "oid" => {
+                ColumnKind::Number
+            }
+            _ => ColumnKind::Text,
+        }
     }
 
     /// The server fills the column when a row leaves it out.
@@ -1411,6 +1428,26 @@ mod tests {
                  OVERRIDING SYSTEM VALUE VALUES ('7', '3', NULL, 't') RETURNING {returning}"
             )
         );
+    }
+
+    #[test]
+    fn a_columns_type_tells_what_it_is_in_json() {
+        for (base_type, kind) in [
+            ("text", ColumnKind::Text),
+            ("uuid", ColumnKind::Text),
+            ("int8", ColumnKind::Number),
+            ("numeric", ColumnKind::Number),
+            ("bool", ColumnKind::Bool),
+            ("jsonb", ColumnKind::Json),
+            ("", ColumnKind::Unknown),
+        ] {
+            assert_eq!(column("c", base_type).kind(), kind, "{base_type}");
+        }
+        let array = ColumnMeta {
+            array: true,
+            ..column("c", "int4")
+        };
+        assert_eq!(array.kind(), ColumnKind::Text, "{{}} is no JSON object");
     }
 
     #[test]

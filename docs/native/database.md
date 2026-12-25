@@ -114,8 +114,13 @@ is refused while any result tab holds some.
   When the table has no primary key or one of several columns, it asks for
   the column to match. An error, such as text looked for in a number column,
   is shown as a notice and leaves an open transaction as it was.
-- **Copy as INSERT / UPDATE** in the cell menu puts the selected rows on the
-  clipboard as statements. Both work on read-only sources as well.
+- **Copy row as** in the cell menu puts every row the selection touches on
+  the clipboard as **SQL INSERT**, **SQL UPDATE**, **JSON**, **CSV**, **TSV**
+  or **Markdown**, with staged values as the grid shows them. The statements
+  need a result that comes from one table and name the columns that can be
+  written; the other formats work for any result and hold all its columns.
+  One row as JSON is an object, several are an array. CSV, TSV and Markdown
+  start with the column names. All of it works on read-only sources as well.
 
 | Shortcut (grid focused) | Action |
 |---|---|
