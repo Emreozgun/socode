@@ -205,8 +205,8 @@ open "crates/socode-gpui/target/release/SOCode.app"
 
 The application ID is `dev.socode.desktop` (`dev.usemono.gpui` until
 2026-12-06; the app moves the earlier data directories and keychain items on
-its first start). Builds are signed locally, without Apple notarization, and
-the app does not update itself. Release disk images are made with
+its first start). These builds are signed locally, without Apple notarization.
+Release disk images, signed with a Developer ID and notarized, are made with
 `scripts/release-macos.sh` ([release.md](release.md)). Linux and Windows builds
 produce a standalone executable
 under `crates/socode-gpui/target/release/`. `CARGO_TARGET_DIR` and

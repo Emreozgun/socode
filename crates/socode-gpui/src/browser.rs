@@ -45,6 +45,7 @@ pub(crate) mod extensions;
 #[cfg(not(target_os = "macos"))]
 #[path = "browser/extensions_stub.rs"]
 pub(crate) mod extensions;
+mod extensions_menu;
 mod grab;
 /// The user's Layers in every page.
 pub(crate) mod layers;
@@ -61,6 +62,7 @@ pub(crate) mod passwords;
 /// Signing in as the browser user: Google's bar, and its email to fill.
 mod sign_in;
 mod suggest;
+mod tone;
 /// Protected media sites in WebKit instead of Chromium.
 pub(crate) mod webkit;
 
@@ -273,6 +275,31 @@ fn find_helper(frameworks: &Path) -> Option<PathBuf> {
     })
 }
 
+/// The file in the profiles folder that says which key Chromium encrypts
+/// cookies with there: `fixed` or `keychain`.
+const STORAGE_KEY_FILE: &str = "socode-storage-key";
+
+/// Whether Chromium encrypts the cookies in `profiles` with its fixed key
+/// rather than the keychain's. A folder keeps the key it began with: under
+/// the other one Chromium cannot read its cookies and drops them, which signs
+/// the user out of every site. Releases before the Developer ID signature had
+/// no team identity and used the fixed key, so a folder that Chromium already
+/// used and that has no file is one of theirs.
+fn fixed_storage_key(profiles: &Path, keychain_usable: bool) -> bool {
+    let file = profiles.join(STORAGE_KEY_FILE);
+    match std::fs::read_to_string(&file).as_deref().map(str::trim) {
+        Ok("keychain") => return false,
+        Ok("fixed") => return true,
+        _ => {}
+    }
+    let used = profiles.join("Local State").exists();
+    let fixed = used || !keychain_usable;
+    let _ = std::fs::create_dir_all(profiles);
+    let written = std::fs::write(&file, if fixed { "fixed\n" } else { "keychain\n" });
+    // Unrecorded, the next start would take the folder for an old one.
+    fixed || written.is_err()
+}
+
 fn start(profiles: &Path) -> Result<(), String> {
     if socode_cef::runtime::is_started() {
         return Ok(());
@@ -290,7 +317,8 @@ fn start(profiles: &Path) -> Result<(), String> {
         // A development or ad-hoc signed build's signature changes with
         // every build, which would ask for the keychain password each time
         // (and hold the page up until it is answered).
-        mock_keychain: cfg!(debug_assertions) || !socode_cef::runtime::keychain_usable(),
+        mock_keychain: cfg!(debug_assertions)
+            || fixed_storage_key(profiles, socode_cef::runtime::keychain_usable()),
         locale: String::new(),
         log_file: Some(profiles.join("chromium.log")),
     };
@@ -653,6 +681,7 @@ pub(crate) struct BrowserPage {
     downloads: Vec<socode_cef::Download>,
     downloads_open: bool,
     downloads_anchor: AnchorSlot,
+    extensions_menu: extensions_menu::ExtensionsMenu,
     /// The first one shows; the rest wait their turn.
     prompts: VecDeque<PagePrompt>,
     /// The shown prompt's fields: user name and password, or a prompt's text.
@@ -691,9 +720,13 @@ pub(crate) struct BrowserPage {
     /// A blank tab's page.
     new_tab: new_tab::NewTab,
     suggest: suggest::Suggestions,
-    /// Back, forward and reload live in Browser mode's sidebar while the
-    /// page shows there: the toolbar leaves them out. The shell sets it.
+    /// The page shows in Browser mode, whose own chrome has the toolbar's
+    /// buttons: the page leaves its toolbar out. The shell sets it.
     pub(crate) nav_in_sidebar: bool,
+    /// The colour at the page's top, as 0xRRGGBB, and the address and theme
+    /// (light or not) it was last asked at (`browser/tone.rs`).
+    pub(crate) tone: Option<u32>,
+    tone_read: Option<(String, bool)>,
     /// The shell draws the page's popovers (Browser mode's child window):
     /// the page leaves them out. The shell sets it.
     pub(crate) popovers_elsewhere: bool,
@@ -796,6 +829,7 @@ impl BrowserPage {
             downloads: Vec::new(),
             downloads_open: false,
             downloads_anchor: AnchorSlot::default(),
+            extensions_menu: Default::default(),
             prompts: VecDeque::new(),
             prompt_fields: Vec::new(),
             prompt_focus: cx.focus_handle(),
@@ -817,6 +851,8 @@ impl BrowserPage {
             new_tab: Default::default(),
             suggest: Default::default(),
             nav_in_sidebar: false,
+            tone: None,
+            tone_read: None,
             popovers_elsewhere: false,
             site_controls: Default::default(),
             capture: None,
@@ -1033,6 +1069,7 @@ impl BrowserPage {
                     self.snapshot_when_settled(cx);
                     self.restore_scroll();
                     self.load_ended(cx);
+                    self.read_tone(cx);
                     self.check_sign_in(cx);
                 }
             }
@@ -1513,10 +1550,8 @@ impl BrowserPage {
                             .on_click(cx.listener(|this, _, _, cx| this.set_zoom(100, cx))),
                     )
                 })
-                .children(extensions::toolbar::buttons(
-                    &self.host.options.borrow().profile,
-                    self.host.shared.tab_id.0,
-                ))
+                .children(self.pinned_extensions(None))
+                .children(self.extensions_button(None, cx))
                 .child(self.grab_button(ready, cx))
                 .child(
                     icon_button_enabled("browser-devtools", "DevTools", "code", ready)
@@ -1528,23 +1563,10 @@ impl BrowserPage {
         ]
     }
 
-    /// Browser mode draws no toolbar: under the pointer the sidebar's
-    /// address field shows Copy URL (the shell's) and the Site Controls
-    /// button, as SOCode's; the toolbar's other buttons are in the Site
-    /// Control Center (`browser/site_controls.rs`).
-    pub(crate) fn address_actions(&self, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .child(self.site_controls_button(cx))
-            .into_any_element()
-    }
-
-    /// What the sidebar's address field always shows: the agent using the
-    /// page, "Not secure", the picker while it is up, and the downloads
-    /// while one is coming. "Fill as …" is not among them: it shows under
-    /// the focused sign-in field, in the page (`browser_passwords.rs`).
+    /// What Browser mode's bar shows beside the address: the agent using the
+    /// page, "Not secure" and the picker while it is up. "Fill as …" is not
+    /// among them: it shows under the focused sign-in field, in the page
+    /// (`browser_passwords.rs`).
     pub(crate) fn address_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let presence = self.presence_bar(cx);
         let unsafe_ = matches!(
@@ -1557,10 +1579,7 @@ impl BrowserPage {
         let grab = self
             .picking()
             .then(|| self.grab_button(ready, cx).into_any_element());
-        let downloads = (self.downloads_shown_in_field())
-            .then(|| self.downloads_button(cx))
-            .flatten();
-        if presence.is_none() && unsafe_.is_none() && grab.is_none() && downloads.is_none() {
+        if presence.is_none() && unsafe_.is_none() && grab.is_none() {
             return None;
         }
         Some(
@@ -1570,10 +1589,25 @@ impl BrowserPage {
                 .gap(px(2.))
                 .children(unsafe_)
                 .children(grab)
-                .children(downloads)
                 .children(presence)
                 .into_any_element(),
         )
+    }
+
+    /// For a button of the shell's that opens the page's downloads: where
+    /// the list hangs, and whether it is open. `None` with nothing to list.
+    pub(crate) fn downloads_place(&self) -> Option<(AnyElement, bool)> {
+        (!self.downloads.is_empty()).then(|| {
+            (
+                self.downloads_anchor.probe().into_any_element(),
+                self.downloads_open,
+            )
+        })
+    }
+
+    pub(crate) fn toggle_downloads(&mut self, cx: &mut Context<Self>) {
+        self.downloads_open = !self.downloads_open;
+        cx.notify();
     }
 
     /// ⌥⌘U: the page's source in a new tab beside it, which takes the
@@ -2401,8 +2435,8 @@ impl Render for BrowserPage {
             .size_full()
             .flex()
             .flex_col()
-            // In Browser mode the sidebar holds the toolbar's address and
-            // buttons (`address_actions`).
+            // In Browser mode the shell's bar over the page has the toolbar's
+            // address and buttons (`shell/browse_layout.rs`).
             .when(!self.nav_in_sidebar, |d| d.child(self.toolbar(cx)))
             .children(self.developer_bar(cx))
             .children(self.find_bar(cx))
@@ -4948,6 +4982,27 @@ mod overlay_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_profiles_folder_keeps_the_key_its_cookies_have() {
+        let root = tempfile::tempdir().unwrap();
+        // New, under a team's signature: the keychain, also for later builds.
+        let new = root.path().join("new");
+        assert!(!fixed_storage_key(&new, true));
+        std::fs::write(new.join("Local State"), "{}").unwrap();
+        assert!(!fixed_storage_key(&new, true));
+        assert!(!fixed_storage_key(&new, false));
+        // Used by a release without a team: the fixed key, also once signed.
+        let old = root.path().join("old");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("Local State"), "{}").unwrap();
+        assert!(fixed_storage_key(&old, true));
+        assert!(fixed_storage_key(&old, true));
+        // New, without a team.
+        let local = root.path().join("local");
+        assert!(fixed_storage_key(&local, false));
+        assert!(fixed_storage_key(&local, true));
+    }
 
     /// The startup migration moves the item Chromium will look for.
     #[cfg(target_os = "macos")]

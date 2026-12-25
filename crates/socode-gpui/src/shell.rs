@@ -5,6 +5,7 @@ mod app_views;
 mod archive;
 mod automation_runs;
 mod browse_copilot;
+mod browse_layout;
 mod browse_little;
 mod browse_media;
 mod browse_organize;
@@ -660,6 +661,8 @@ enum ResizeTarget {
     Sidebar,
     Projects,
     RightPanel,
+    ActionsMenuWidth,
+    ActionsMenuHeight,
     Dock(String),
     /// A pane sash, with its group's length in pixels.
     Sash {
@@ -858,6 +861,7 @@ pub(crate) struct Shell {
     /// on its way (`shell/overlay_window.rs`).
     browse_overlay: Option<overlay_window::BrowseOverlay>,
     browse_overlay_opening: bool,
+    after_browse_overlay: Option<overlay_window::AfterOverlay>,
     /// A Browser mode page's popover or Capture is open, as the last frame
     /// found: it draws in the child window too.
     browse_page_popover: bool,
@@ -1007,6 +1011,7 @@ pub(crate) struct Shell {
     right_resize: Option<(Pixels, f32)>,
     /// Either right-panel handle is hovered; both of its hairlines light up.
     right_resize_hovered: bool,
+    actions_menu_resize: Option<actions::ActionsMenuResize>,
     right_slide: Option<PaneSlide>,
     reviews: HashMap<i64, Entity<crate::review::ReviewPane>>,
     /// A tab an open found already open, for its strip to flash.
@@ -1215,15 +1220,14 @@ impl Shell {
             }
             cx.notify();
         });
-        // A real change, such as a discard from the Changes panel: chats in
-        // this checkout reread their recorded changes, which drops reverted
-        // files from the changes pill and its card.
+        // A real change, such as a discard from the Changes panel, invalidates
+        // recorded changes for chats in this checkout.
         let git_changes = cx.subscribe(&git, |this, git, _: &crate::git_status::GitChanged, cx| {
             let cwd = git.read(cx).root.clone();
             for view in this.sessions.values() {
                 if view.read(cx).review.read(cx).session().1 == cwd {
                     view.update(cx, |view, cx| {
-                        view.review.update(cx, |review, cx| review.refresh(cx))
+                        view.review.update(cx, |review, cx| review.git_changed(cx))
                     });
                 }
             }
@@ -1332,6 +1336,7 @@ impl Shell {
             main_window: None,
             browse_overlay: None,
             browse_overlay_opening: false,
+            after_browse_overlay: None,
             browse_page_popover: false,
             browse_live: Default::default(),
             // The project tree lists the sessions; open_menu updates this.
@@ -1443,6 +1448,7 @@ impl Shell {
             right_panel: None,
             right_resize: None,
             right_resize_hovered: false,
+            actions_menu_resize: None,
             right_slide: None,
             reviews: HashMap::new(),
             tab_flash: None,
@@ -1678,11 +1684,17 @@ impl Shell {
         }
         for (&id, view) in &self.sessions {
             view.update(cx, |v, cx| {
-                if shown.contains(&id) {
+                let visible = shown.contains(&id);
+                if visible {
                     v.load(cx);
+                    if !v.transcript.read(cx).is_visible() {
+                        v.catch_up(cx);
+                    }
                 }
-                v.transcript
-                    .update(cx, |t, cx| t.visible(shown.contains(&id), cx))
+                v.follow_session(visible, cx);
+                v.review
+                    .update(cx, |review, cx| review.set_visible(visible, cx));
+                v.transcript.update(cx, |t, cx| t.visible(visible, cx))
             });
         }
         self.trim_session_histories(&shown, cx);
@@ -3565,12 +3577,23 @@ impl Shell {
         // Worktrees may have been added or removed outside the app meanwhile.
         if active {
             self.invalidate_rail_worktrees(cx);
+            self.catch_up_shown_chats(cx);
         } else {
             // The modifier may be let go where this window cannot see it.
             self.cancel_tab_switcher(cx);
         }
         self.refresh_notification_permission();
         cx.notify();
+    }
+    /// Chats on screen may have gone on in another app meanwhile.
+    fn catch_up_shown_chats(&mut self, cx: &mut Context<Self>) {
+        for view in self.sessions.values() {
+            view.update(cx, |chat, cx| {
+                if chat.transcript.read(cx).is_visible() {
+                    chat.catch_up(cx);
+                }
+            });
+        }
     }
     fn spawn_terminal(&mut self, cwd: String, cx: &mut Context<Self>) -> Entity<Terminal> {
         let project = self.workspace.project.clone();
@@ -4515,6 +4538,17 @@ impl Shell {
                 let max = max.min((self.viewport_width * 0.5).floor()).max(min);
                 (self.right_panel_width(), min, max, 1.)
             }
+            ResizeTarget::ActionsMenuHeight => {
+                let max = self.actions_menu_max_height();
+                let min = crate::workspace::ACTIONS_MENU_MIN_HEIGHT.min(max);
+                let height = self.actions_menu_drawn_height().unwrap_or(max);
+                (height, min, max, 1.)
+            }
+            ResizeTarget::ActionsMenuWidth => {
+                let max = self.actions_menu_max_width();
+                let min = crate::workspace::ACTIONS_MENU_MIN_WIDTH.min(max);
+                (self.actions_menu_drawn_width(), min, max, 1.)
+            }
             ResizeTarget::Dock(project) => {
                 let dock = self.workspace.docks.get(project)?;
                 let (min, max) = dock.side.limits(self.viewport());
@@ -4536,6 +4570,8 @@ impl Shell {
             ResizeTarget::Projects => self.workspace.project_rail_width = value,
             ResizeTarget::Sidebar => self.workspace.sidebar_width = value,
             ResizeTarget::RightPanel => self.workspace.right_panel_width = value,
+            ResizeTarget::ActionsMenuWidth => self.workspace.actions_menu_width = value,
+            ResizeTarget::ActionsMenuHeight => self.workspace.actions_menu_height = Some(value),
             ResizeTarget::Dock(project) => {
                 if let Some(dock) = self.workspace.docks.get_mut(project) {
                     dock.size = value;
@@ -4567,6 +4603,7 @@ impl Shell {
             self.resize.take().is_some(),
             self.project_resize.take().is_some(),
             self.right_resize.take().is_some(),
+            self.actions_menu_resize.take().is_some(),
             self.dock_resize.take().is_some(),
         ]
         .contains(&true);
@@ -5039,7 +5076,10 @@ impl Shell {
         // A chat opened in a sleeping project waits behind its sleep screen;
         // Wake shows it and loads its history then.
         if !self.project_asleep(&self.workspace.project) {
-            view.update(cx, |v, cx| v.load(cx));
+            view.update(cx, |v, cx| {
+                v.load(cx);
+                v.catch_up(cx);
+            });
         }
         if self.in_archived_worktree(id, cx) {
             let copy = self.session_working_copy(id, cx).to_owned();
@@ -5937,6 +5977,11 @@ impl Shell {
                 } else {
                     content(0.5)
                 };
+                let toggle_label = if dot {
+                    TOGGLE_RIGHT_PANEL_DOT_LABEL
+                } else {
+                    TOGGLE_RIGHT_PANEL_LABEL
+                };
                 d.child(
                     div()
                         .h_full()
@@ -5972,11 +6017,8 @@ impl Shell {
                                 .debug_selector(|| "toggle-right-panel".into())
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .role(Role::Button)
-                                .aria_label(if dot {
-                                    TOGGLE_RIGHT_PANEL_DOT_LABEL
-                                } else {
-                                    TOGGLE_RIGHT_PANEL_LABEL
-                                })
+                                .aria_label(toggle_label)
+                                .tooltip(tip(toggle_label))
                                 .aria_toggled(if panel_active {
                                     gpui::Toggled::True
                                 } else {
@@ -6211,6 +6253,7 @@ impl Shell {
     }
     fn close_menu(&mut self, cx: &mut Context<Self>) {
         if self.menu.take().is_some() {
+            self.end_actions_menu_resize(cx);
             self.clear_context_selection();
             self.invalidate_chrome(cx);
             cx.notify();
@@ -6239,7 +6282,21 @@ impl Shell {
                         p.align(Align::Start)
                     })
                     .when(open.target == MenuTarget::Actions, |p| {
-                        p.side(Side::Top).align(crate::popover::Align::End)
+                        let width = self.actions_menu_drawn_width();
+                        // The window's size changes the width too, not only a drag.
+                        let value_max = actions::actions_menu_value_max_width(width);
+                        open.menu
+                            .update(cx, |menu, cx| menu.set_value_max_width(value_max, cx));
+                        p.side(Side::Top)
+                            .align(crate::popover::Align::End)
+                            .max_width(width)
+                            .min_width(width)
+                            .when_some(
+                                self.actions_menu_drawn_height(),
+                                crate::popover::Popover::height,
+                            )
+                            .children(self.actions_menu_resize_handles(cx))
+                            .child(self.actions_menu_resize_watch(cx))
                     })
                     .when(
                         matches!(
@@ -6280,6 +6337,7 @@ impl Shell {
         // Close the previous menu first, so the new one remembers the focus
         // that was there before either opened.
         self.menu = None;
+        self.end_actions_menu_resize(cx);
         let mut events = Vec::new();
         let (label, items, width, style) = self.menu_items(&target, &mut events, window, cx);
         let menu = cx.new(|cx| {
@@ -6348,9 +6406,17 @@ impl Shell {
                     menu.update(cx, |menu, cx| menu.replace_items(items, cx));
                     return;
                 }
+                if let MenuEvent::Picked(id, _) = event
+                    && this.menu_open(&MenuTarget::Actions)
+                    && crate::run_ui::footer::is_stop(id)
+                {
+                    this.run_actions_menu(id, window, cx);
+                    return;
+                }
                 let Some(open) = this.menu.take() else {
                     return;
                 };
+                this.end_actions_menu_resize(cx);
                 let target = open.target.clone();
                 if let MenuEvent::Picked(id, row) = event {
                     this.run_menu(target, id, *row, window, cx);
@@ -6399,7 +6465,7 @@ impl Shell {
             MenuTarget::Actions => (
                 "Actions".into(),
                 self.actions_menu(cx),
-                240.,
+                self.actions_menu_drawn_width(),
                 MenuStyle::Explorer,
             ),
             MenuTarget::Databases => (

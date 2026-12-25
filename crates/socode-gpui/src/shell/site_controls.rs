@@ -56,6 +56,22 @@ impl Shell {
             SiteAsk::BrowserSettings => {
                 self.open_settings(crate::settings::Section::Browser, window, cx)
             }
+            SiteAsk::ManageExtensions => {
+                self.open_settings(crate::settings::Section::Browser, window, cx);
+                if let Some(settings) = self.settings.clone() {
+                    settings.update(cx, |view, cx| {
+                        view.reveal_setting("browser-extensions-installed", cx)
+                    });
+                }
+            }
+            SiteAsk::OpenExtension(id) => {
+                let Some(page) = self.browser_page(pane, cx) else {
+                    return;
+                };
+                self.after_browse_overlay(window, cx, move |window, cx| {
+                    page.read(cx).open_extension(&id, window)
+                });
+            }
         }
     }
 
@@ -156,7 +172,7 @@ impl Shell {
         }
     }
 
-    /// The Command Bar's Site Controls: the panel under the address field.
+    /// The Command Bar's Site Controls: the panel under the page's bar.
     pub(super) fn browse_site_controls(&mut self, cx: &mut Context<Self>) {
         if let Some(page) =
             (self.workspace.browse.active).and_then(|pane| self.browser_page(pane, cx))
