@@ -1087,7 +1087,10 @@ impl DatabaseView {
     /// the row form or the preview, a cell's editor without keeping what was
     /// typed, a cell's popover). False when nothing was open.
     pub(super) fn dismiss_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.grid_menu.take().is_some() || self.close_edit_dialogs() {
+        if self.grid_menu.take().is_some()
+            || self.row_lookup.take().is_some()
+            || self.close_edit_dialogs()
+        {
             self.focus_grid = true;
         } else if self.cell_edit.take().is_some() {
             window.focus(&self.grid_focus, cx);
@@ -1247,6 +1250,7 @@ impl DatabaseView {
                 "delete" => ("Delete row", "⌘⌫"),
                 "restore" => ("Keep row", "⌘⌫"),
                 "go" => ("Go to referenced row", ""),
+                "go-table" => ("Go to row in table…", ""),
                 "copy" => ("Copy", "⌘C"),
                 "copy-row" => ("Copy row", "⇧⌘C"),
                 "copy-insert" => ("Copy as INSERT", ""),
@@ -1307,6 +1311,11 @@ impl DatabaseView {
         if referenced {
             ids.push("go");
         }
+        if self.kind_of(&console.source) == DbKind::Postgres
+            && self.cell_value(ix, row, col).is_some()
+        {
+            ids.push("go-table");
+        }
         ids.push("-");
         ids.extend(["copy", "copy-row"]);
         if self.table_target(ix).is_some() {
@@ -1348,6 +1357,7 @@ impl DatabaseView {
             "clone" => self.clone_rows(ix, cx),
             "delete" | "restore" => self.toggle_delete_rows(ix, cx),
             "go" => self.go_to_referenced(ix, row, col, cx),
+            "go-table" => self.open_row_lookup((ix, row, col), open.anchor, window, cx),
             "copy" => {
                 let value = self.cell_value(ix, row, col);
                 self.copy_cells(value.clone().unwrap_or_default(), vec![vec![value]], cx);
@@ -1454,6 +1464,37 @@ impl DatabaseView {
             cx.notify();
             return;
         };
+        self.open_rows(ix, sql, "The referenced row could not be read", cx);
+    }
+
+    /// The console's connection, when a statement can go over it now; says
+    /// why not otherwise.
+    pub(super) fn idle_connection(
+        &mut self,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<Arc<Connection>> {
+        if self.busy(ix, cx) {
+            return None;
+        }
+        let conn = (self.consoles[ix].conn.clone()).filter(|c| !c.is_closed());
+        if conn.is_none() {
+            self.notice = Some("The console's connection is closed".into());
+            cx.notify();
+        }
+        conn
+    }
+
+    /// Opens what `sql` reads as another result tab of the console (the tab
+    /// it already has, when it was opened before). `lost` is said when no
+    /// answer comes.
+    pub(super) fn open_rows(
+        &mut self,
+        ix: usize,
+        sql: String,
+        lost: &'static str,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy(ix, cx) {
             return;
         }
@@ -1463,15 +1504,17 @@ impl DatabaseView {
             cx.notify();
             return;
         }
-        let Some(conn) = console.conn.clone().filter(|c| !c.is_closed()) else {
-            self.notice = Some("The console's connection is closed".into());
-            cx.notify();
+        let Some(conn) = self.idle_connection(ix, cx) else {
             return;
         };
+        let console = &self.consoles[ix];
         let limit = self.limit;
         let key = (console.source.clone(), console.id);
         let work = async move {
-            let mut result = conn.execute(&sql, limit).await?;
+            let mut result = match conn.postgres() {
+                Some(pg) => pg.look_up(&sql, limit).await?,
+                None => conn.execute(&sql, limit).await?,
+            };
             let (bools, target) = match conn.postgres() {
                 Some(pg) => {
                     let (bools, target) = pg.describe_result(&sql, true).await;
@@ -1494,7 +1537,7 @@ impl DatabaseView {
             match out {
                 Some(Ok((result, bools, target))) => this.add_tab(ix, result, bools, target),
                 Some(Err(error)) => this.notice = Some(error.message),
-                None => this.notice = Some("The referenced row could not be read".into()),
+                None => this.notice = Some(lost.into()),
             }
             cx.notify();
         });
@@ -1526,7 +1569,7 @@ impl DatabaseView {
         self.consoles[ix].switch_result(before);
     }
 
-    /// Closes a tab a foreign key opened. One with staged changes stays.
+    /// Closes a tab opened from a cell. One with staged changes stays.
     pub(super) fn close_tab(&mut self, ix: usize, tab: usize, cx: &mut Context<Self>) {
         self.commit_cell_edit(cx);
         self.close_preview(true, cx);

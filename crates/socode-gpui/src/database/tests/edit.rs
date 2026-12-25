@@ -307,6 +307,8 @@ fn a_cell_takes_its_default_and_goes_back_to_what_was_loaded(cx: &mut TestAppCon
                 !view.grid_menu_ids(0, 1, 4).contains(&"go"),
                 "NULL leads nowhere"
             );
+            assert!(view.grid_menu_ids(0, 0, 1).contains(&"go-table"));
+            assert!(!view.grid_menu_ids(0, 1, 4).contains(&"go-table"));
 
             view.revert_cells(0, cx);
             assert_eq!(view.consoles[0].pending(), 0);
@@ -332,6 +334,7 @@ fn a_cell_takes_its_default_and_goes_back_to_what_was_loaded(cx: &mut TestAppCon
                 assert!(!ids.contains(&id), "{id} needs a source that can write");
             }
             assert!(ids.contains(&"go") && ids.contains(&"copy-update"));
+            assert!(ids.contains(&"go-table"));
             view.grid_key(&cmd("n", false), window, cx);
             assert_eq!(shown_rows(view).len(), 3, "the key is not the grid's there");
             view.add_row(0, Vec::new(), cx);

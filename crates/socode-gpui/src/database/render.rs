@@ -2834,6 +2834,7 @@ impl Render for DatabaseView {
             .children(self.row_form_overlay(cx))
             .children(self.change_preview_overlay(cx))
             .children(self.grid_menu_popover(cx))
+            .children(self.row_lookup_popover(cx))
             .children(self.remove_overlay(cx))
             .children(self.tunnel_overlay(cx))
             .children(self.history_overlay(cx))

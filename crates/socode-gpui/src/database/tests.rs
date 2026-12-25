@@ -4,6 +4,7 @@ use socode_core::db::{ResultColumn, edit::EditTarget};
 
 mod definition;
 mod edit;
+mod lookup;
 
 fn open(cx: &mut TestAppContext, dir: &std::path::Path) -> WindowHandle<DatabaseView> {
     cx.update(input::bind);
