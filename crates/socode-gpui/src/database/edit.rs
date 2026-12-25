@@ -9,6 +9,7 @@
 
 use super::*;
 use socode_core::db::edit::{Applied, Editor, WriteError};
+use socode_core::db::{ColumnKind, ExportFormat, ExportOptions};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) type Cells = HashMap<(usize, usize), Option<String>>;
@@ -181,6 +182,45 @@ struct UndoStep {
     restores: bool,
     /// The undo removes an added row.
     removes: bool,
+}
+
+/// A format **Copy row as** offers.
+#[derive(Clone, Copy)]
+enum RowFormat {
+    Insert,
+    Update,
+    Export(ExportFormat),
+}
+
+impl RowFormat {
+    const ALL: [Self; 6] = [
+        Self::Insert,
+        Self::Update,
+        Self::Export(ExportFormat::Json),
+        Self::Export(ExportFormat::Csv),
+        Self::Export(ExportFormat::Tsv),
+        Self::Export(ExportFormat::Markdown),
+    ];
+
+    /// Its entry in the cell menu.
+    fn id(self) -> &'static str {
+        match self {
+            Self::Insert | Self::Export(ExportFormat::SqlInserts) => "copy-insert",
+            Self::Update => "copy-update",
+            Self::Export(ExportFormat::Json) => "copy-json",
+            Self::Export(ExportFormat::Csv) => "copy-csv",
+            Self::Export(ExportFormat::Tsv) => "copy-tsv",
+            Self::Export(ExportFormat::Markdown) => "copy-markdown",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Insert => "SQL INSERT",
+            Self::Update => "SQL UPDATE",
+            Self::Export(format) => format.label(),
+        }
+    }
 }
 
 /// What undoes a console's last submit.
@@ -1249,10 +1289,15 @@ impl DatabaseView {
                 "go" => ("Go to referenced row", ""),
                 "copy" => ("Copy", "⌘C"),
                 "copy-row" => ("Copy row", "⇧⌘C"),
-                "copy-insert" => ("Copy as INSERT", ""),
-                _ => ("Copy as UPDATE", ""),
+                _ => ("Copy row as", ""),
             };
             let item = MenuAction::new(id, label);
+            if id == "copy-as" {
+                let formats = (self.row_formats(ix).into_iter())
+                    .map(|format| MenuAction::new(format.id(), format.label()))
+                    .collect();
+                return item.submenu(formats).into();
+            }
             let item = if id == "delete" { item.danger() } else { item };
             if shortcut.is_empty() {
                 item.into()
@@ -1308,10 +1353,7 @@ impl DatabaseView {
             ids.push("go");
         }
         ids.push("-");
-        ids.extend(["copy", "copy-row"]);
-        if self.table_target(ix).is_some() {
-            ids.extend(["copy-insert", "copy-update"]);
-        }
+        ids.extend(["copy", "copy-row", "copy-as"]);
         ids
     }
 
@@ -1328,6 +1370,10 @@ impl DatabaseView {
         let (row, col) = (open.row, open.col);
         if let Some(label) = id.strip_prefix("value:") {
             self.pick_value(ix, row, col, Some(label.to_owned()), cx);
+            return;
+        }
+        if let Some(format) = RowFormat::ALL.into_iter().find(|f| f.id() == id) {
+            self.copy_rows_as(ix, format, cx);
             return;
         }
         match id {
@@ -1361,8 +1407,6 @@ impl DatabaseView {
                     self.copy_cells(text.join("\n"), cells, cx);
                 }
             }
-            "copy-insert" => self.copy_as_sql(ix, false, cx),
-            "copy-update" => self.copy_as_sql(ix, true, cx),
             _ => {}
         }
     }
@@ -1396,7 +1440,71 @@ impl DatabaseView {
         )
     }
 
-    // ---- rows as SQL, and referenced rows ----
+    // ---- rows in other formats, and referenced rows ----
+
+    /// What **Copy row as** offers: statements only for a table's rows.
+    fn row_formats(&self, ix: usize) -> Vec<RowFormat> {
+        let table = self.table_target(ix).is_some();
+        (RowFormat::ALL.into_iter())
+            .filter(|format| table || matches!(format, RowFormat::Export(_)))
+            .collect()
+    }
+
+    fn copy_rows_as(&mut self, ix: usize, format: RowFormat, cx: &mut Context<Self>) {
+        match format {
+            RowFormat::Insert => self.copy_as_sql(ix, false, cx),
+            RowFormat::Update => self.copy_as_sql(ix, true, cx),
+            RowFormat::Export(format) => self.copy_as_text(ix, format, cx),
+        }
+    }
+
+    /// What each column of the shown result holds, as far as it is known:
+    /// booleans in any result, the other types in one table's.
+    pub(super) fn column_kinds(&self, ix: usize) -> Vec<ColumnKind> {
+        let Some(console) = self.consoles.get(ix) else {
+            return Vec::new();
+        };
+        let bools = console.bools.get(console.current);
+        let target = self.table_target(ix);
+        (0..console.result.as_ref().map_or(0, |r| r.columns.len()))
+            .map(|col| {
+                if bools.is_some_and(|bools| bools.contains(&col)) {
+                    return ColumnKind::Bool;
+                }
+                (target.and_then(|t| t.column_meta(col)))
+                    .map_or(ColumnKind::Unknown, |column| column.kind())
+            })
+            .collect()
+    }
+
+    /// Puts the selected rows, with every column of the result, on the
+    /// clipboard.
+    fn copy_as_text(&mut self, ix: usize, format: ExportFormat, cx: &mut Context<Self>) {
+        self.commit_cell_edit(cx);
+        let Some(shown) = self.shown_result(ix) else {
+            return;
+        };
+        let rows: Vec<Vec<Option<String>>> = (self.selected_rows(ix).iter())
+            .filter_map(|row| shown.rows.get(*row).cloned())
+            .collect();
+        if rows.is_empty() {
+            return;
+        }
+        let columns: Vec<String> = shown.columns.iter().map(|c| c.name.clone()).collect();
+        let options = ExportOptions {
+            kinds: self.column_kinds(ix),
+            ..ExportOptions::default()
+        };
+        let text = socode_core::db::copy_rows(format, &columns, &rows, &options);
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.notice = Some(format!(
+            "Copied {} row{} as {}",
+            rows.len(),
+            if rows.len() == 1 { "" } else { "s" },
+            format.label()
+        ));
+        cx.notify();
+    }
 
     /// Puts the selected rows on the clipboard as INSERTs or UPDATEs.
     pub(super) fn copy_as_sql(&mut self, ix: usize, update: bool, cx: &mut Context<Self>) {

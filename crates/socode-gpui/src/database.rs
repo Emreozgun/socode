@@ -4106,6 +4106,7 @@ impl DatabaseView {
             } else {
                 table
             },
+            kinds: (self.active_index()).map_or_else(Vec::new, |ix| self.column_kinds(ix)),
         }
     }
 
