@@ -5921,6 +5921,11 @@ impl Shell {
                 } else {
                     content(0.5)
                 };
+                let toggle_label = if dot {
+                    TOGGLE_RIGHT_PANEL_DOT_LABEL
+                } else {
+                    TOGGLE_RIGHT_PANEL_LABEL
+                };
                 d.child(
                     div()
                         .h_full()
@@ -5956,11 +5961,8 @@ impl Shell {
                                 .debug_selector(|| "toggle-right-panel".into())
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .role(Role::Button)
-                                .aria_label(if dot {
-                                    TOGGLE_RIGHT_PANEL_DOT_LABEL
-                                } else {
-                                    TOGGLE_RIGHT_PANEL_LABEL
-                                })
+                                .aria_label(toggle_label)
+                                .tooltip(tip(toggle_label))
                                 .aria_toggled(if panel_active {
                                     gpui::Toggled::True
                                 } else {
