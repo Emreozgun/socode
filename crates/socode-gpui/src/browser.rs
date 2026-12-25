@@ -275,6 +275,31 @@ fn find_helper(frameworks: &Path) -> Option<PathBuf> {
     })
 }
 
+/// The file in the profiles folder that says which key Chromium encrypts
+/// cookies with there: `fixed` or `keychain`.
+const STORAGE_KEY_FILE: &str = "socode-storage-key";
+
+/// Whether Chromium encrypts the cookies in `profiles` with its fixed key
+/// rather than the keychain's. A folder keeps the key it began with: under
+/// the other one Chromium cannot read its cookies and drops them, which signs
+/// the user out of every site. Releases before the Developer ID signature had
+/// no team identity and used the fixed key, so a folder that Chromium already
+/// used and that has no file is one of theirs.
+fn fixed_storage_key(profiles: &Path, keychain_usable: bool) -> bool {
+    let file = profiles.join(STORAGE_KEY_FILE);
+    match std::fs::read_to_string(&file).as_deref().map(str::trim) {
+        Ok("keychain") => return false,
+        Ok("fixed") => return true,
+        _ => {}
+    }
+    let used = profiles.join("Local State").exists();
+    let fixed = used || !keychain_usable;
+    let _ = std::fs::create_dir_all(profiles);
+    let written = std::fs::write(&file, if fixed { "fixed\n" } else { "keychain\n" });
+    // Unrecorded, the next start would take the folder for an old one.
+    fixed || written.is_err()
+}
+
 fn start(profiles: &Path) -> Result<(), String> {
     if socode_cef::runtime::is_started() {
         return Ok(());
@@ -292,7 +317,8 @@ fn start(profiles: &Path) -> Result<(), String> {
         // A development or ad-hoc signed build's signature changes with
         // every build, which would ask for the keychain password each time
         // (and hold the page up until it is answered).
-        mock_keychain: cfg!(debug_assertions) || !socode_cef::runtime::keychain_usable(),
+        mock_keychain: cfg!(debug_assertions)
+            || fixed_storage_key(profiles, socode_cef::runtime::keychain_usable()),
         locale: String::new(),
         log_file: Some(profiles.join("chromium.log")),
     };
@@ -4893,6 +4919,27 @@ mod overlay_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_profiles_folder_keeps_the_key_its_cookies_have() {
+        let root = tempfile::tempdir().unwrap();
+        // New, under a team's signature: the keychain, also for later builds.
+        let new = root.path().join("new");
+        assert!(!fixed_storage_key(&new, true));
+        std::fs::write(new.join("Local State"), "{}").unwrap();
+        assert!(!fixed_storage_key(&new, true));
+        assert!(!fixed_storage_key(&new, false));
+        // Used by a release without a team: the fixed key, also once signed.
+        let old = root.path().join("old");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("Local State"), "{}").unwrap();
+        assert!(fixed_storage_key(&old, true));
+        assert!(fixed_storage_key(&old, true));
+        // New, without a team.
+        let local = root.path().join("local");
+        assert!(fixed_storage_key(&local, false));
+        assert!(fixed_storage_key(&local, true));
+    }
 
     /// The startup migration moves the item Chromium will look for.
     #[cfg(target_os = "macos")]
