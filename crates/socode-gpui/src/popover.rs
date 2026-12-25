@@ -304,7 +304,7 @@ type IgnoreOutsideClick = Rc<dyn Fn(&MouseDownEvent, &App) -> bool>;
 const MENU_IN: f32 = 0.17;
 const MENU_TRAVEL: f32 = 8.;
 const SUBMENU_GAP: f32 = 4.;
-const RADIUS: f32 = 12.;
+pub(crate) const RADIUS: f32 = 12.;
 // GlassBackdrop's backdrop-blur-xl.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 const BLUR: f32 = 24.;
@@ -1176,6 +1176,8 @@ pub(crate) struct MenuOpened(pub SharedString);
 const MENU_WIDTH: f32 = 228.;
 /// Content-sized menus never shrink below this.
 const MENU_MIN_WIDTH: f32 = 160.;
+/// Default cap on a row's trailing value text.
+pub(crate) const MENU_VALUE_MAX_WIDTH: f32 = 96.;
 // Tailwind v4 reds.
 const RED_300: u32 = 0xffa2a2;
 const RED_500: u32 = 0xfb2c36;
@@ -1193,6 +1195,7 @@ pub(crate) struct Menu {
     /// The first item is a field that stays above the scrolling rows.
     pinned_field: bool,
     submenu_width: Option<f32>,
+    value_max_width: f32,
     active: Option<usize>,
     submenu: Option<usize>,
     sub_active: Option<usize>,
@@ -1255,6 +1258,7 @@ impl Menu {
             search_navigation: false,
             pinned_field: false,
             submenu_width: None,
+            value_max_width: MENU_VALUE_MAX_WIDTH,
             active,
             submenu: None,
             sub_active: None,
@@ -1292,6 +1296,13 @@ impl Menu {
     pub(crate) fn submenu_width(mut self, width: f32) -> Self {
         self.submenu_width = Some(width);
         self
+    }
+    /// Override the cap on a top-level row's trailing value text.
+    pub(crate) fn set_value_max_width(&mut self, max: f32, cx: &mut Context<Self>) {
+        if self.value_max_width != max {
+            self.value_max_width = max;
+            cx.notify();
+        }
     }
     pub(crate) fn content_focus(&self) -> FocusHandle {
         self.items
@@ -1692,6 +1703,7 @@ impl Menu {
         let has_submenu = !action.submenu.is_empty() || action.flyout.is_some();
         let buttons_shown = !in_submenu && !action.buttons.is_empty() && !action.disabled;
         let selector = action.id.clone();
+        let value_selector = action.id.clone();
         div()
             .id((
                 if in_submenu {
@@ -1842,8 +1854,13 @@ impl Menu {
                             })
                             .child(div().min_w_0().truncate().child(value)),
                         _ => div()
+                            .debug_selector(move || format!("menu-value-{value_selector}"))
                             .flex_shrink_0()
-                            .max_w(px(96.))
+                            .max_w(px(if in_submenu {
+                                MENU_VALUE_MAX_WIDTH
+                            } else {
+                                self.value_max_width
+                            }))
                             .truncate()
                             .text_size(px(11.))
                             .text_color(content(0.4))
@@ -3070,6 +3087,124 @@ mod tests {
         assert_eq!(
             (pinned.side, pinned.top, pinned.bottom, pinned.max_height),
             (Side::Bottom, Some(306.), None, 286.)
+        );
+    }
+
+    #[gpui::test]
+    fn explorer_menus_default_to_96px_values_unless_widened(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            bind(cx);
+            cx.set_reduce_motion(true);
+        });
+        let long_command = "/opt/homebrew/bin/python3 -m uvicorn app.main:app --reload --port 8000";
+        // Default Explorer menu: caps a long value at 96 px and stays within its width.
+        let default_items = vec![MenuAction::new("short", "Run").value(long_command).into()];
+        let default_window = cx.update(|cx| {
+            cx.open_window(Default::default(), |window, cx| {
+                cx.new(|cx| {
+                    let menu =
+                        cx.new(|cx| Menu::new("Default", default_items, window, cx).width(240.));
+                    MenuHost {
+                        menu,
+                        anchor: point(px(40.), px(40.)),
+                        max_height: None,
+                    }
+                })
+            })
+            .unwrap()
+        });
+        let default_visual = &mut gpui::VisualTestContext::from_window(default_window.into(), cx);
+        default_visual.run_until_parked();
+        let default_row = default_visual.debug_bounds("menu-action-short").unwrap();
+        let default_value = default_visual.debug_bounds("menu-value-short").unwrap();
+        assert!(
+            default_row.size.width <= px(240.),
+            "default Explorer menu stays within its width: {:?}",
+            default_row.size.width
+        );
+        assert!(
+            default_value.size.width <= px(96.5),
+            "default Explorer menu caps value at 96 px: {:?}",
+            default_value.size.width
+        );
+
+        // An Explorer menu with only short rows still hugs its content below 240 px.
+        let snug_items = vec![MenuAction::new("snug", "Run").into()];
+        let snug_window = cx.update(|cx| {
+            cx.open_window(Default::default(), |window, cx| {
+                cx.new(|cx| {
+                    let menu = cx.new(|cx| Menu::new("Snug", snug_items, window, cx).width(240.));
+                    MenuHost {
+                        menu,
+                        anchor: point(px(40.), px(40.)),
+                        max_height: None,
+                    }
+                })
+            })
+            .unwrap()
+        });
+        let snug_visual = &mut gpui::VisualTestContext::from_window(snug_window.into(), cx);
+        snug_visual.run_until_parked();
+        let snug_card = snug_window
+            .update(snug_visual, |host, _, cx| {
+                host.menu.read(cx).surface_region().get().unwrap()
+            })
+            .unwrap();
+        assert!(
+            snug_card.size.width < px(240.),
+            "default Explorer menu still hugs short rows: {:?}",
+            snug_card.size.width
+        );
+
+        // Widened value cap: the value gets more room and stops at the cap.
+        let wide_items = vec![
+            MenuAction::new("wide", "Copilot Workers")
+                .value(long_command)
+                .into(),
+        ];
+        let wide_window = cx.update(|cx| {
+            cx.open_window(Default::default(), |window, cx| {
+                cx.new(|cx| {
+                    let menu = cx.new(|cx| {
+                        let mut menu = Menu::new("Wide", wide_items, window, cx).width(480.);
+                        menu.set_value_max_width(216., cx);
+                        menu
+                    });
+                    MenuHost {
+                        menu,
+                        anchor: point(px(40.), px(40.)),
+                        max_height: None,
+                    }
+                })
+            })
+            .unwrap()
+        });
+        let wide_visual = &mut gpui::VisualTestContext::from_window(wide_window.into(), cx);
+        wide_visual.run_until_parked();
+        let wide_value = wide_visual.debug_bounds("menu-value-wide").unwrap();
+        assert!(
+            wide_value.size.width > px(150.),
+            "a raised cap lets a long value grow past 96 px: {:?}",
+            wide_value.size.width
+        );
+        assert!(
+            wide_value.size.width <= px(216.5),
+            "a raised cap stops a value at 216 px: {:?}",
+            wide_value.size.width
+        );
+
+        // Updating live via set_value_max_width updates the rendered width.
+        wide_window
+            .update(wide_visual, |host, _, cx| {
+                host.menu.update(cx, |m, cx| m.set_value_max_width(96., cx));
+            })
+            .unwrap();
+        wide_visual.run_until_parked();
+        let shrunk_value = wide_visual.debug_bounds("menu-value-wide").unwrap();
+        assert!(
+            shrunk_value.size.width <= px(96.5),
+            "live update back to 96 px caps value: {:?}",
+            shrunk_value.size.width
         );
     }
 

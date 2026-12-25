@@ -656,6 +656,8 @@ enum ResizeTarget {
     Sidebar,
     Projects,
     RightPanel,
+    ActionsMenuWidth,
+    ActionsMenuHeight,
     Dock(String),
     /// A pane sash, with its group's length in pixels.
     Sash {
@@ -1004,6 +1006,7 @@ pub(crate) struct Shell {
     right_resize: Option<(Pixels, f32)>,
     /// Either right-panel handle is hovered; both of its hairlines light up.
     right_resize_hovered: bool,
+    actions_menu_resize: Option<actions::ActionsMenuResize>,
     right_slide: Option<PaneSlide>,
     reviews: HashMap<i64, Entity<crate::review::ReviewPane>>,
     /// A tab an open found already open, for its strip to flash.
@@ -1436,6 +1439,7 @@ impl Shell {
             right_panel: None,
             right_resize: None,
             right_resize_hovered: false,
+            actions_menu_resize: None,
             right_slide: None,
             reviews: HashMap::new(),
             tab_flash: None,
@@ -4502,6 +4506,17 @@ impl Shell {
                 let max = max.min((self.viewport_width * 0.5).floor()).max(min);
                 (self.right_panel_width(), min, max, 1.)
             }
+            ResizeTarget::ActionsMenuHeight => {
+                let max = self.actions_menu_max_height();
+                let min = crate::workspace::ACTIONS_MENU_MIN_HEIGHT.min(max);
+                let height = self.actions_menu_drawn_height().unwrap_or(max);
+                (height, min, max, 1.)
+            }
+            ResizeTarget::ActionsMenuWidth => {
+                let max = self.actions_menu_max_width();
+                let min = crate::workspace::ACTIONS_MENU_MIN_WIDTH.min(max);
+                (self.actions_menu_drawn_width(), min, max, 1.)
+            }
             ResizeTarget::Dock(project) => {
                 let dock = self.workspace.docks.get(project)?;
                 let (min, max) = dock.side.limits(self.viewport());
@@ -4523,6 +4538,8 @@ impl Shell {
             ResizeTarget::Projects => self.workspace.project_rail_width = value,
             ResizeTarget::Sidebar => self.workspace.sidebar_width = value,
             ResizeTarget::RightPanel => self.workspace.right_panel_width = value,
+            ResizeTarget::ActionsMenuWidth => self.workspace.actions_menu_width = value,
+            ResizeTarget::ActionsMenuHeight => self.workspace.actions_menu_height = Some(value),
             ResizeTarget::Dock(project) => {
                 if let Some(dock) = self.workspace.docks.get_mut(project) {
                     dock.size = value;
@@ -4554,6 +4571,7 @@ impl Shell {
             self.resize.take().is_some(),
             self.project_resize.take().is_some(),
             self.right_resize.take().is_some(),
+            self.actions_menu_resize.take().is_some(),
             self.dock_resize.take().is_some(),
         ]
         .contains(&true);
@@ -6197,6 +6215,7 @@ impl Shell {
     }
     fn close_menu(&mut self, cx: &mut Context<Self>) {
         if self.menu.take().is_some() {
+            self.end_actions_menu_resize(cx);
             self.clear_context_selection();
             self.invalidate_chrome(cx);
             cx.notify();
@@ -6225,7 +6244,21 @@ impl Shell {
                         p.align(Align::Start)
                     })
                     .when(open.target == MenuTarget::Actions, |p| {
-                        p.side(Side::Top).align(crate::popover::Align::End)
+                        let width = self.actions_menu_drawn_width();
+                        // The window's size changes the width too, not only a drag.
+                        let value_max = actions::actions_menu_value_max_width(width);
+                        open.menu
+                            .update(cx, |menu, cx| menu.set_value_max_width(value_max, cx));
+                        p.side(Side::Top)
+                            .align(crate::popover::Align::End)
+                            .max_width(width)
+                            .min_width(width)
+                            .when_some(
+                                self.actions_menu_drawn_height(),
+                                crate::popover::Popover::height,
+                            )
+                            .children(self.actions_menu_resize_handles(cx))
+                            .child(self.actions_menu_resize_watch(cx))
                     })
                     .when(
                         matches!(
@@ -6266,6 +6299,7 @@ impl Shell {
         // Close the previous menu first, so the new one remembers the focus
         // that was there before either opened.
         self.menu = None;
+        self.end_actions_menu_resize(cx);
         let mut events = Vec::new();
         let (label, items, width, style) = self.menu_items(&target, &mut events, window, cx);
         let menu = cx.new(|cx| {
@@ -6344,6 +6378,7 @@ impl Shell {
                 let Some(open) = this.menu.take() else {
                     return;
                 };
+                this.end_actions_menu_resize(cx);
                 let target = open.target.clone();
                 if let MenuEvent::Picked(id, row) = event {
                     this.run_menu(target, id, *row, window, cx);
@@ -6392,7 +6427,7 @@ impl Shell {
             MenuTarget::Actions => (
                 "Actions".into(),
                 self.actions_menu(cx),
-                240.,
+                self.actions_menu_drawn_width(),
                 MenuStyle::Explorer,
             ),
             MenuTarget::Databases => (

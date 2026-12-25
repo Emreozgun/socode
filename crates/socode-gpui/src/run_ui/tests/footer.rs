@@ -470,6 +470,496 @@ fn a_run_in_progress_has_its_buttons_and_the_button_its_count(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn actions_menu_resizes_by_its_left_edge_and_remembers_its_width(cx: &mut TestAppContext) {
+    cx.update(crate::popover::bind);
+    let mut fx = Fixture::new(&[], cx);
+    fx.visual
+        .simulate_resize(gpui::size(gpui::px(1200.), gpui::px(800.)));
+    fx.visual.run_until_parked();
+    fx.scanned(Scan::default(), false);
+    let ids = fx.configure(&[
+        ("First", "echo first"),
+        (
+            "Copilot Workers",
+            "/opt/homebrew/bin/python3 -m uvicorn app.main:app --reload --port 8000",
+        ),
+    ]);
+    let row_sel: &'static str = Box::leak(format!("menu-action-go:{}", ids[1]).into_boxed_str());
+    let val_sel: &'static str = Box::leak(format!("menu-value-go:{}", ids[1]).into_boxed_str());
+
+    fx.click("footer-action-menu");
+    let card_before = (fx.window)
+        .update(&mut fx.visual, |shell, _, cx| {
+            shell.actions_menu_surface_bounds(cx).unwrap()
+        })
+        .unwrap();
+    let handle = fx
+        .visual
+        .debug_bounds("actions-menu-resize")
+        .expect("Actions menu has a left-edge resize handle");
+    assert_eq!(handle.size.width, gpui::px(6.));
+    assert!(
+        (handle.left() - card_before.left()).abs() <= gpui::px(0.5),
+        "handle sits flush inside the card's left edge: handle={handle:?}, card={card_before:?}"
+    );
+    assert!(
+        (handle.top() - card_before.top()).abs() <= gpui::px(0.5)
+            && (handle.bottom() - card_before.bottom()).abs() <= gpui::px(0.5),
+        "handle spans the card's full height: handle={handle:?}, card={card_before:?}"
+    );
+    let line = fx.visual.debug_bounds("actions-menu-resize-line").unwrap();
+    let corner = gpui::px(crate::popover::RADIUS);
+    assert!(
+        line.top() >= card_before.top() + corner && line.bottom() <= card_before.bottom() - corner,
+        "the line stays between the card's rounded corners: line={line:?}, card={card_before:?}"
+    );
+    assert_eq!(card_before.size.width, gpui::px(240.));
+    let row_before = fx.visual.debug_bounds(row_sel).unwrap();
+    let val_before = fx.visual.debug_bounds(val_sel).unwrap();
+    assert!(
+        val_before.size.width <= gpui::px(96.5),
+        "default value width capped at 96 px: {:?}",
+        val_before.size.width
+    );
+
+    // Drag 100 px left: row widens by 100 px, right edge stays still, value gets more room.
+    let start = handle.center();
+    let left_100 = start - gpui::point(gpui::px(100.), gpui::px(0.));
+    fx.visual
+        .simulate_mouse_down(start, gpui::MouseButton::Left, Modifiers::default());
+    fx.visual
+        .simulate_mouse_move(left_100, gpui::MouseButton::Left, Modifiers::default());
+    fx.visual.run_until_parked();
+    let row_wide = fx.visual.debug_bounds(row_sel).unwrap();
+    let val_wide = fx.visual.debug_bounds(val_sel).unwrap();
+    assert!(
+        (row_wide.size.width - row_before.size.width - gpui::px(100.)).abs() <= gpui::px(1.),
+        "dragging 100 px left widens row by 100 px: before={:?}, after={:?}",
+        row_before.size.width,
+        row_wide.size.width
+    );
+    assert!(
+        (row_wide.right() - row_before.right()).abs() <= gpui::px(1.),
+        "right edge stays still: before={:?}, after={:?}",
+        row_before.right(),
+        row_wide.right()
+    );
+    assert!(
+        val_wide.size.width > val_before.size.width + gpui::px(40.),
+        "value uses part of the gained room: before={:?}, after={:?}",
+        val_before.size.width,
+        val_wide.size.width
+    );
+
+    // Drag back right over the inactive row: menu narrows, stays open,
+    // nothing starts, and the drag does not reveal that row's buttons.
+    let back_50 = left_100 + gpui::point(gpui::px(50.), gpui::px(0.));
+    let drag_over = gpui::point(back_50.x, row_wide.center().y);
+    fx.visual
+        .simulate_mouse_move(drag_over, gpui::MouseButton::Left, Modifiers::default());
+    fx.visual.run_until_parked();
+    let edit_button_during_drag = fx.visual.debug_bounds(Box::leak(
+        format!("menu-button-edit:{}", ids[1]).into_boxed_str(),
+    ));
+    assert!(
+        edit_button_during_drag.is_none(),
+        "dragging over a row should not reveal its buttons"
+    );
+    fx.visual
+        .simulate_mouse_up(drag_over, gpui::MouseButton::Left, Modifiers::default());
+    fx.visual.run_until_parked();
+    let row_mid = fx.visual.debug_bounds(row_sel).expect("menu stays open");
+    assert!(
+        (row_mid.size.width - row_before.size.width - gpui::px(50.)).abs() <= gpui::px(1.),
+        "dragging 50 px back right narrows row: before={:?}, mid={:?}",
+        row_before.size.width,
+        row_mid.size.width
+    );
+    assert!(fx.runs().is_empty(), "dragging must not start an action");
+
+    // Dragging past both limits clamps at 720 px and 240 px.
+    let handle = fx.visual.debug_bounds("actions-menu-resize").unwrap();
+    let far_left = handle.center() - gpui::point(gpui::px(900.), gpui::px(0.));
+    fx.visual.simulate_mouse_down(
+        handle.center(),
+        gpui::MouseButton::Left,
+        Modifiers::default(),
+    );
+    fx.visual
+        .simulate_mouse_move(far_left, gpui::MouseButton::Left, Modifiers::default());
+    fx.visual
+        .simulate_mouse_up(far_left, gpui::MouseButton::Left, Modifiers::default());
+    fx.visual.run_until_parked();
+    let card_max = (fx.window)
+        .update(&mut fx.visual, |shell, _, cx| {
+            assert_eq!(shell.actions_menu_saved_width(), 720.);
+            shell.actions_menu_surface_bounds(cx).unwrap()
+        })
+        .unwrap();
+    assert_eq!(card_max.size.width, gpui::px(720.));
+
+    let handle = fx.visual.debug_bounds("actions-menu-resize").unwrap();
+    let far_right = handle.center() + gpui::point(gpui::px(900.), gpui::px(0.));
+    fx.visual.simulate_mouse_down(
+        handle.center(),
+        gpui::MouseButton::Left,
+        Modifiers::default(),
+    );
+    fx.visual
+        .simulate_mouse_move(far_right, gpui::MouseButton::Left, Modifiers::default());
+    fx.visual
+        .simulate_mouse_up(far_right, gpui::MouseButton::Left, Modifiers::default());
+    fx.visual.run_until_parked();
+    let card_min = (fx.window)
+        .update(&mut fx.visual, |shell, _, cx| {
+            assert_eq!(shell.actions_menu_saved_width(), 240.);
+            shell.actions_menu_surface_bounds(cx).unwrap()
+        })
+        .unwrap();
+    assert_eq!(card_min.size.width, gpui::px(240.));
+
+    // Drag to 360 px, close and reopen: width is kept.
+    let handle = fx.visual.debug_bounds("actions-menu-resize").unwrap();
+    let to_360 = handle.center() - gpui::point(gpui::px(120.), gpui::px(0.));
+    fx.visual.simulate_mouse_down(
+        handle.center(),
+        gpui::MouseButton::Left,
+        Modifiers::default(),
+    );
+    fx.visual
+        .simulate_mouse_move(to_360, gpui::MouseButton::Left, Modifiers::default());
+    fx.visual
+        .simulate_mouse_up(to_360, gpui::MouseButton::Left, Modifiers::default());
+    fx.visual.run_until_parked();
+    fx.visual.simulate_keystrokes("escape");
+    fx.visual.run_until_parked();
+    assert!(fx.visual.debug_bounds("actions-menu-resize").is_none());
+    fx.click("footer-action-menu");
+    let card_reopened = (fx.window)
+        .update(&mut fx.visual, |shell, _, cx| {
+            assert_eq!(shell.actions_menu_saved_width(), 360.);
+            shell.actions_menu_surface_bounds(cx).unwrap()
+        })
+        .unwrap();
+    assert_eq!(card_reopened.size.width, gpui::px(360.));
+
+    // Double click resets to the default 240 px width.
+    let handle = fx.visual.debug_bounds("actions-menu-resize").unwrap();
+    fx.visual.simulate_event(gpui::MouseDownEvent {
+        position: handle.center(),
+        button: gpui::MouseButton::Left,
+        modifiers: Modifiers::default(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    fx.visual.simulate_event(gpui::MouseUpEvent {
+        position: handle.center(),
+        button: gpui::MouseButton::Left,
+        modifiers: Modifiers::default(),
+        click_count: 2,
+    });
+    fx.visual.run_until_parked();
+    let card_reset = (fx.window)
+        .update(&mut fx.visual, |shell, _, cx| {
+            assert_eq!(shell.actions_menu_saved_width(), 240.);
+            shell.actions_menu_surface_bounds(cx).unwrap()
+        })
+        .unwrap();
+    assert_eq!(card_reset.size.width, gpui::px(240.));
+}
+
+#[gpui::test]
+fn actions_menu_escape_ends_drag_and_narrow_window_keeps_saved_width(cx: &mut TestAppContext) {
+    cx.update(crate::popover::bind);
+    let mut fx = Fixture::new(&[], cx);
+    fx.visual
+        .simulate_resize(gpui::size(gpui::px(1200.), gpui::px(800.)));
+    fx.visual.run_until_parked();
+    fx.scanned(Scan::default(), false);
+    fx.configure(&[("Short", "true")]);
+
+    // A menu with only short rows still renders at exactly 240 px.
+    fx.click("footer-action-menu");
+    let card = (fx.window)
+        .update(&mut fx.visual, |shell, _, cx| {
+            shell.actions_menu_surface_bounds(cx).unwrap()
+        })
+        .unwrap();
+    assert_eq!(card.size.width, gpui::px(240.));
+
+    // Start dragging 200 px left (to 440 px), then press Escape before releasing.
+    let handle = fx.visual.debug_bounds("actions-menu-resize").unwrap();
+    let left_200 = handle.center() - gpui::point(gpui::px(200.), gpui::px(0.));
+    fx.visual.simulate_mouse_down(
+        handle.center(),
+        gpui::MouseButton::Left,
+        Modifiers::default(),
+    );
+    fx.visual
+        .simulate_mouse_move(left_200, gpui::MouseButton::Left, Modifiers::default());
+    fx.visual.run_until_parked();
+    fx.visual.simulate_keystrokes("escape");
+    fx.visual.run_until_parked();
+    (fx.window)
+        .update(&mut fx.visual, |shell, _, _| {
+            assert!(!shell.is_actions_menu_resizing());
+            assert_eq!(shell.actions_menu_saved_width(), 440.);
+        })
+        .unwrap();
+
+    // Reopening and moving the pointer does not resize the menu.
+    fx.click("footer-action-menu");
+    fx.visual.simulate_mouse_move(
+        left_200 - gpui::point(gpui::px(100.), gpui::px(0.)),
+        gpui::MouseButton::Left,
+        Modifiers::default(),
+    );
+    fx.visual.run_until_parked();
+    let card = (fx.window)
+        .update(&mut fx.visual, |shell, _, cx| {
+            assert!(!shell.is_actions_menu_resizing());
+            assert_eq!(shell.actions_menu_saved_width(), 440.);
+            shell.actions_menu_surface_bounds(cx).unwrap()
+        })
+        .unwrap();
+    assert_eq!(card.size.width, gpui::px(440.));
+
+    // Drag to 720 px, then shrink the window narrower than that with the menu
+    // open: it is drawn inside the window while the saved width stays 720 px.
+    let handle = fx.visual.debug_bounds("actions-menu-resize").unwrap();
+    let far_left = handle.center() - gpui::point(gpui::px(900.), gpui::px(0.));
+    fx.visual.simulate_mouse_down(
+        handle.center(),
+        gpui::MouseButton::Left,
+        Modifiers::default(),
+    );
+    fx.visual
+        .simulate_mouse_move(far_left, gpui::MouseButton::Left, Modifiers::default());
+    fx.visual
+        .simulate_mouse_up(far_left, gpui::MouseButton::Left, Modifiers::default());
+    fx.visual.run_until_parked();
+    fx.visual
+        .simulate_resize(gpui::size(gpui::px(680.), gpui::px(800.)));
+    fx.visual.run_until_parked();
+    let card_narrow = (fx.window)
+        .update(&mut fx.visual, |shell, _, cx| {
+            assert_eq!(shell.actions_menu_saved_width(), 720.);
+            shell.actions_menu_surface_bounds(cx).unwrap()
+        })
+        .unwrap();
+    assert!(
+        card_narrow.left() >= gpui::px(7.5),
+        "narrow window keeps left edge inside margin: {card_narrow:?}"
+    );
+    assert!(
+        card_narrow.right() <= gpui::px(672.5),
+        "narrow window keeps right edge inside margin: {card_narrow:?}"
+    );
+    assert!(
+        card_narrow.size.width < gpui::px(720.),
+        "narrow window draws narrower than saved width: {card_narrow:?}"
+    );
+}
+
+#[gpui::test]
+fn open_actions_menu_follows_the_window_size(cx: &mut TestAppContext) {
+    cx.update(crate::popover::bind);
+    let mut fx = Fixture::new(&[], cx);
+    let wide = gpui::size(gpui::px(1200.), gpui::px(800.));
+    fx.visual.simulate_resize(wide);
+    fx.visual.run_until_parked();
+    fx.scanned(Scan::default(), false);
+    let command =
+        "/opt/homebrew/bin/python3 -m uvicorn app.main:app --reload --port 8000 ".repeat(3);
+    // The first row is active and shows its buttons in place of its value.
+    let ids = fx.configure(&[("First", "true"), ("Copilot Workers", command.trim())]);
+    let value: &'static str = Box::leak(format!("menu-value-go:{}", ids[1]).into_boxed_str());
+
+    fx.click("footer-action-menu");
+    let handle = fx.visual.debug_bounds("actions-menu-resize").unwrap();
+    let far_left = handle.center() - gpui::point(gpui::px(900.), gpui::px(0.));
+    fx.visual.simulate_mouse_down(
+        handle.center(),
+        gpui::MouseButton::Left,
+        Modifiers::default(),
+    );
+    fx.visual
+        .simulate_mouse_move(far_left, gpui::MouseButton::Left, Modifiers::default());
+    fx.visual
+        .simulate_mouse_up(far_left, gpui::MouseButton::Left, Modifiers::default());
+    fx.visual.run_until_parked();
+
+    // The menu stays open while the window shrinks and grows back.
+    let narrow = gpui::size(gpui::px(500.), gpui::px(800.));
+    for window in [wide, narrow, wide] {
+        fx.visual.simulate_resize(window);
+        fx.visual.run_until_parked();
+        let card = (fx.window)
+            .update(&mut fx.visual, |shell, _, cx| {
+                assert_eq!(shell.actions_menu_saved_width(), 720.);
+                shell.actions_menu_surface_bounds(cx).unwrap()
+            })
+            .unwrap();
+        assert!(
+            card.left() >= gpui::px(7.5) && card.right() <= window.width - gpui::px(7.5),
+            "the card stays inside a window of {window:?}: {card:?}"
+        );
+        assert_eq!(card.size.width < gpui::px(720.), window == narrow);
+        let cap = gpui::px(96.) + (card.size.width - gpui::px(240.)) / 2.;
+        let drawn = fx.visual.debug_bounds(value).unwrap().size.width;
+        assert!(
+            (drawn - cap).abs() <= gpui::px(1.),
+            "a long value fills its share of a {:?} menu: {drawn:?} of {cap:?}",
+            card.size.width
+        );
+    }
+}
+
+#[gpui::test]
+fn actions_menu_resizes_by_its_top_edge_and_top_left_corner(cx: &mut TestAppContext) {
+    fn card(fx: &mut Fixture) -> gpui::Bounds<gpui::Pixels> {
+        (fx.window)
+            .update(&mut fx.visual, |shell, _, cx| {
+                shell.actions_menu_surface_bounds(cx).unwrap()
+            })
+            .unwrap()
+    }
+    /// Drags a handle by whole pixels to the left and up.
+    fn drag(fx: &mut Fixture, handle: &'static str, left: f32, up: f32) {
+        let from = fx.visual.debug_bounds(handle).unwrap().center();
+        let to = from - gpui::point(gpui::px(left), gpui::px(up));
+        let button = gpui::MouseButton::Left;
+        fx.visual
+            .simulate_mouse_down(from, button, Modifiers::default());
+        fx.visual
+            .simulate_mouse_move(to, button, Modifiers::default());
+        fx.visual
+            .simulate_mouse_up(to, button, Modifiers::default());
+        fx.visual.run_until_parked();
+    }
+    fn double_click(fx: &mut Fixture, handle: &'static str) {
+        let position = fx.visual.debug_bounds(handle).unwrap().center();
+        fx.visual.simulate_event(gpui::MouseDownEvent {
+            position,
+            button: gpui::MouseButton::Left,
+            modifiers: Modifiers::default(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        fx.visual.simulate_event(gpui::MouseUpEvent {
+            position,
+            button: gpui::MouseButton::Left,
+            modifiers: Modifiers::default(),
+            click_count: 2,
+        });
+        fx.visual.run_until_parked();
+    }
+    const TOP: &str = "actions-menu-resize-top";
+    const CORNER: &str = "actions-menu-resize-corner";
+
+    cx.update(crate::popover::bind);
+    let mut fx = Fixture::new(&[], cx);
+    let window = gpui::size(gpui::px(1200.), gpui::px(800.));
+    fx.visual.simulate_resize(window);
+    fx.visual.run_until_parked();
+    fx.scanned(Scan::default(), false);
+    let names: Vec<String> = (1..=8).map(|n| format!("Action {n}")).collect();
+    let configs: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), "true")).collect();
+    fx.configure(&configs);
+
+    fx.click("footer-action-menu");
+    let hugging = card(&mut fx);
+    let rows = hugging.size.height;
+    let handle = fx.visual.debug_bounds(TOP).unwrap();
+    assert_eq!(handle.size.height, gpui::px(6.));
+    assert_eq!(handle.top(), hugging.top());
+    let line = fx
+        .visual
+        .debug_bounds("actions-menu-resize-top-line")
+        .unwrap();
+    let corner = gpui::px(crate::popover::RADIUS);
+    assert!(
+        line.left() >= hugging.left() + corner && line.right() <= hugging.right() - corner,
+        "the line stays between the card's rounded corners: line={line:?}, card={hugging:?}"
+    );
+
+    // The top edge changes only the height; the bottom edge stays.
+    drag(&mut fx, TOP, 30., 100.);
+    let taller = card(&mut fx);
+    assert_eq!(taller.size.height, (rows + gpui::px(100.)).round());
+    assert_eq!(taller.size.width, hugging.size.width);
+    assert!((taller.bottom() - hugging.bottom()).abs() <= gpui::px(0.5));
+
+    // The corner changes both; the opposite corner stays.
+    drag(&mut fx, CORNER, 120., -60.);
+    let both = card(&mut fx);
+    assert_eq!(both.size.width, hugging.size.width + gpui::px(120.));
+    assert_eq!(both.size.height, taller.size.height - gpui::px(60.));
+    assert_eq!(both.right(), hugging.right());
+    assert!((both.bottom() - hugging.bottom()).abs() <= gpui::px(0.5));
+
+    // The left edge leaves the height alone.
+    drag(&mut fx, "actions-menu-resize", 40., 50.);
+    let wider = card(&mut fx);
+    assert_eq!(wider.size.width, both.size.width + gpui::px(40.));
+    assert_eq!(wider.size.height, both.size.height);
+
+    // At the lower limit the rows scroll inside the card.
+    drag(&mut fx, TOP, 0., -700.);
+    let lowest = card(&mut fx);
+    assert_eq!(lowest.size.height, gpui::px(80.));
+    let last: &'static str = "menu-action-new-action";
+    let before = fx.visual.debug_bounds(last).map(|row| row.top());
+    fx.visual.simulate_event(gpui::ScrollWheelEvent {
+        position: lowest.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-500.))),
+        ..Default::default()
+    });
+    fx.visual.run_until_parked();
+    let after = fx.visual.debug_bounds(last).map(|row| row.top());
+    assert!(after < before, "rows scroll: {before:?} to {after:?}");
+
+    // At the upper one the card stops at the window's margin, above its button.
+    drag(&mut fx, TOP, 0., 900.);
+    let highest = card(&mut fx);
+    let button = fx.visual.debug_bounds("footer-action-menu").unwrap();
+    assert!((highest.top() - gpui::px(8.)).abs() <= gpui::px(1.));
+    assert!(highest.bottom() <= button.top());
+
+    // The size survives closing, and a lower window only draws it smaller.
+    fx.visual.simulate_keystrokes("escape");
+    fx.visual.run_until_parked();
+    fx.visual
+        .simulate_resize(gpui::size(gpui::px(1200.), gpui::px(400.)));
+    fx.visual.run_until_parked();
+    fx.click("footer-action-menu");
+    let low_window = card(&mut fx);
+    assert!(low_window.top() >= gpui::px(7.));
+    assert!(low_window.size.height < gpui::px(400.));
+    fx.visual.simulate_resize(window);
+    fx.visual.run_until_parked();
+    assert_eq!(card(&mut fx).size, highest.size);
+
+    // A double click on the top edge follows the rows again and keeps the
+    // width; on the corner it resets both.
+    double_click(&mut fx, TOP);
+    assert_eq!(
+        card(&mut fx).size,
+        gpui::size(wider.size.width, rows),
+        "the top edge resets only the height"
+    );
+    drag(&mut fx, CORNER, 50., 50.);
+    double_click(&mut fx, CORNER);
+    assert_eq!(card(&mut fx).size, hugging.size);
+    (fx.window)
+        .update(&mut fx.visual, |shell, _, _| {
+            assert_eq!(shell.actions_menu_saved_height(), None);
+        })
+        .unwrap();
+    assert!(fx.runs().is_empty(), "dragging must not start an action");
+}
+
+#[gpui::test]
 fn the_button_opens_the_menu_and_new_action_its_dialog(cx: &mut TestAppContext) {
     let mut fx = Fixture::new(&[], cx);
     fx.scanned(Scan::default(), false);
