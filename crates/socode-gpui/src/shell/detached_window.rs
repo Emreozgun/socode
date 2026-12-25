@@ -27,7 +27,7 @@ const STRIP_HEIGHT: f32 = 36.;
 const MIN_SIZE: (f32, f32) = (420., 320.);
 /// How far a new window's corner is up and left of the drop, so its tab
 /// lands under the pointer.
-const DROP_OFFSET: (f32, f32) = (60., 16.);
+pub(super) const DROP_OFFSET: (f32, f32) = (if OWN_TITLE_BAR { 130. } else { 60. }, 16.);
 /// A window's place is saved once it has rested this long.
 const SAVE_DELAY: Duration = Duration::from_millis(500);
 /// A press turns into a drag after this much movement.
@@ -279,6 +279,9 @@ impl DetachedRoot {
 
     /// The shown tab takes the keyboard.
     pub(super) fn focus_body(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.snapshot.body, Some(DetachedBody::Browser(_))) {
+            keyboard_from_pages(window);
+        }
         match &self.snapshot.body {
             Some(DetachedBody::Chat(chat)) => {
                 let focus = chat.read(cx).input.read(cx).focus_handle(cx);
@@ -688,7 +691,10 @@ impl DetachedRoot {
     fn sync_zoom(&self, window: &mut Window, cx: &mut Context<Self>) {
         let zoom = self.snapshot.zoom;
         if (window.content_zoom() - zoom).abs() >= f32::EPSILON {
-            window.defer(cx, move |window, cx| window.set_content_zoom(zoom, cx));
+            window.defer(cx, move |window, cx| {
+                window.set_content_zoom(zoom, cx);
+                place_lights(window);
+            });
         }
     }
 
@@ -869,18 +875,31 @@ impl Render for DetachedRoot {
             .flex_shrink_0()
             .border_b_1()
             .border_color(crate::right_panel::stroke())
+            .flex()
             .child(self.slots.strip.probe())
+            .when(OWN_TITLE_BAR && !window.is_fullscreen(), |d| {
+                d.child(
+                    titlebar_drag_area()
+                        .flex_none()
+                        .w(px(lights_width(window.content_zoom()))),
+                )
+            })
             .child(
                 div()
                     .id("detached-strip-tabs")
-                    .size_full()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
                     .overflow_x_scroll()
                     .track_scroll(&self.scroll)
                     .flex()
                     .items_center()
                     .gap(px(2.))
                     .px(px(STRIP_LEAD))
-                    .children(tabs),
+                    .children(tabs)
+                    .when(OWN_TITLE_BAR, |d| {
+                        d.child(titlebar_drag_area().flex_1().min_w(px(STRIP_DRAG_ROOM)))
+                    }),
             );
         let root = div()
             .id("detached-window")
@@ -1200,8 +1219,17 @@ impl Shell {
         self.open(id, window, cx);
         self.fit_sidebar(cx);
         self.persist(cx);
-        window.activate_window();
+        self.come_forward(window);
         cx.notify();
+    }
+
+    /// Brings the main window forward, with the keyboard in its active tab.
+    fn come_forward(&self, window: &mut Window) {
+        if (self.workspace.active).is_none_or(|id| !self.workspace.browser_panes.contains_key(&id))
+        {
+            keyboard_from_pages(window);
+        }
+        window.activate_window();
     }
 
     /// The tabs go back to their projects without a change on the main
@@ -1388,7 +1416,7 @@ impl Shell {
         if self.workspace.window_of(id).is_some() {
             self.in_main_window(cx, move |shell, window, cx| {
                 shell.show_project_of(id, window, cx);
-                window.activate_window();
+                shell.come_forward(window);
             });
         }
     }
@@ -1613,7 +1641,7 @@ impl Shell {
             self.open(id, window, cx);
         }
         self.persist(cx);
-        window.activate_window();
+        self.come_forward(window);
         cx.notify();
     }
 }
@@ -1623,8 +1651,44 @@ fn under_pointer(at: Point<Pixels>) -> Point<Pixels> {
     at - point(px(DROP_OFFSET.0), px(DROP_OFFSET.1))
 }
 
+/// Takes the keyboard from a page that had it in `window`. GPUI tells a page
+/// that the focus left it only while its window is active, and a tab often
+/// arrives in one that is about to be: the page, hidden by then, would get
+/// what the user types.
+fn keyboard_from_pages(window: &Window) {
+    #[cfg(target_os = "macos")]
+    crate::traffic_lights::focus_content(window);
+    #[cfg(not(target_os = "macos"))]
+    let _ = window;
+}
+
 fn watch<V: 'static>(view: &Entity<V>, cx: &mut Context<Shell>) -> Subscription {
     cx.observe(view, |shell, _, cx| shell.schedule_detached_sync(cx))
+}
+
+/// The strip is the window's title bar, with the system's buttons in it, as
+/// in the main window: the system's own bar follows its light or dark look
+/// rather than the app's. Elsewhere the window keeps the system's bar.
+const OWN_TITLE_BAR: bool = cfg!(target_os = "macos");
+
+/// Empty room after the tabs to move the window by.
+const STRIP_DRAG_ROOM: f32 = 40.;
+
+/// The strip's room for the window buttons, which keep their size while the
+/// gaps around them follow the interface zoom (`traffic_lights::pin`).
+fn lights_width(zoom: f32) -> f32 {
+    3. * 14. / zoom + 2. * 6. + 12. + 6.
+}
+
+fn place_lights(window: &mut Window) {
+    #[cfg(target_os = "macos")]
+    {
+        let zoom = window.content_zoom();
+        window.set_traffic_light_position(crate::traffic_lights::position(zoom, STRIP_HEIGHT));
+        crate::traffic_lights::pin(window, STRIP_HEIGHT);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = window;
 }
 
 /// Opens, updates and closes detached windows until they match the
@@ -1682,13 +1746,15 @@ fn open_detached(
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(size(px(MIN_SIZE.0), px(MIN_SIZE.1))),
+        app_owns_titlebar_drag: OWN_TITLE_BAR,
         app_id: Some("dev.socode.desktop".into()),
         display_id,
         focus,
         show: true,
         titlebar: Some(TitlebarOptions {
             title: Some(snapshot.title()),
-            ..Default::default()
+            appears_transparent: OWN_TITLE_BAR,
+            traffic_light_position: None,
         }),
         window_background: window_backdrop(snapshot.glass),
         ..Default::default()
@@ -1697,6 +1763,7 @@ fn open_detached(
     let shared = slots.clone();
     let opened = cx.open_window(options, move |window, cx| {
         window.set_content_zoom(snapshot.zoom, cx);
+        place_lights(window);
         cx.new(|cx| DetachedRoot::new(weak, id, snapshot, shared, window, cx))
     });
     match opened {

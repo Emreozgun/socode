@@ -2104,11 +2104,54 @@ fn dev_window_input(
                     cx,
                 );
             }
+            // A left drag in window coordinates, which may end outside the
+            // window: `drag <x> <y> <to x> <to y>`.
+            "drag" => {
+                let at = (arg.split_whitespace())
+                    .map(|n| n.parse().map(px).map_err(|_| "not a number"))
+                    .collect::<Result<Vec<Pixels>, _>>()?;
+                let [x, y, to_x, to_y] = at[..] else {
+                    return Err("drag <x> <y> <to x> <to y>".into());
+                };
+                let modifiers = gpui::Modifiers::default();
+                let (from, to) = (gpui::point(x, y), gpui::point(to_x, to_y));
+                window.dispatch_event(
+                    gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                        position: from,
+                        modifiers,
+                        button: MouseButton::Left,
+                        click_count: 1,
+                        first_mouse: false,
+                    }),
+                    cx,
+                );
+                for step in 1..=10 {
+                    window.dispatch_event(
+                        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                            position: from + (to - from) * (step as f32 / 10.),
+                            modifiers,
+                            pressed_button: Some(MouseButton::Left),
+                        }),
+                        cx,
+                    );
+                    // The drag's own listeners are there once it is drawn.
+                    window.draw(cx).clear(cx);
+                }
+                window.dispatch_event(
+                    gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                        position: to,
+                        modifiers,
+                        button: MouseButton::Left,
+                        click_count: 1,
+                    }),
+                    cx,
+                );
+            }
             _ => {}
         }
         Ok(())
     };
-    matches!(verb, "keys" | "type" | "click").then(|| run(window, cx))
+    matches!(verb, "keys" | "type" | "click" | "drag").then(|| run(window, cx))
 }
 
 /// `[title](url)`, with the brackets in the title escaped.
@@ -2132,7 +2175,8 @@ impl Shell {
     /// moment), `shot <png>`, a picture of the window drawn off
     /// screen (Chromium's pages are not in it), and for setting up such
     /// pictures `project <folder>`, `keys <keystrokes>`, `type <text>`,
-    /// `click <x> <y>`, `size <width> <height>`, `detach` (the active tab
+    /// `click <x> <y>`, `drag <x> <y> <to x> <to y>`, `other <one of these
+    /// four>` (in the front detached window), `size <width> <height>`, `detach` (the active tab
     /// to a window of its own), `attach` (all back), `emulator-picker` and
     /// `emulator-pick <device id>`.
     pub(super) fn start_modes_dev_hook(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -2169,6 +2213,23 @@ impl Shell {
                         let result: Result<(), String> =
                             Err("build with --features selftest for pictures".into());
                         append(&log, &format!("shot {arg}: {result:?}"));
+                        continue;
+                    }
+                    // `other <command>`: input for the front detached window.
+                    if verb == "other" {
+                        let (verb, arg) = arg.split_once(' ').unwrap_or((&arg, ""));
+                        let done = cx.update(|_, cx| {
+                            let front = cx.window_stack().unwrap_or_else(|| cx.windows());
+                            let other = (front.into_iter())
+                                .find(|w| w.downcast::<super::DetachedRoot>().is_some())?;
+                            other
+                                .update(cx, |_, window, cx| dev_window_input(verb, arg, window, cx))
+                                .ok()?
+                        });
+                        append(&log, &format!("{line}: {done:?}"));
+                        cx.background_executor()
+                            .timer(Duration::from_millis(250))
+                            .await;
                         continue;
                     }
                     if let Ok(Some(done)) =

@@ -1,5 +1,5 @@
 //! Tabs in windows of their own (docs/native/tab-groups.md, "Windows").
-use super::detached_window::{DetachedBody, DetachedRoot};
+use super::detached_window::{DROP_OFFSET, DetachedBody, DetachedRoot};
 use super::*;
 use crate::shell::tests::window;
 use gpui::{EntityInputHandler, Modifiers, TestAppContext, VisualTestContext, WindowHandle, point};
@@ -395,7 +395,7 @@ fn dropping_outside_opens_a_window_there(cx: &mut TestAppContext) {
         assert_eq!((width, height), (900., 640.));
         assert_eq!(y, screen.y.as_f32() - 16.);
         // Pushed left so that all of it is on the 1920 point display.
-        assert_eq!(x, (screen.x.as_f32() - 60.).min(1920. - 900.));
+        assert_eq!(x, (screen.x.as_f32() - DROP_OFFSET.0).min(1920. - 900.));
     })
     .unwrap();
 }
