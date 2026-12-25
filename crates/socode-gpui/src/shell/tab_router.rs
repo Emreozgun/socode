@@ -294,6 +294,23 @@ impl Shell {
         })
     }
 
+    /// The pane `open_review_tab` just showed `tab` in: a detached window's,
+    /// else the main window's active one.
+    pub(super) fn opened_review(
+        &mut self,
+        tab: &ReviewTab,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<crate::review::ReviewPane>> {
+        let detached = (self.file_owner())
+            .and_then(|owner| self.pane_scope(owner, cx))
+            .and_then(|scope| self.review_pane_showing(tab, &scope, cx))
+            .filter(|pane| self.workspace.window_of(*pane).is_some());
+        match detached {
+            Some(pane) => self.review_for(pane, cx),
+            None => self.active_review(cx),
+        }
+    }
+
     /// Files, diffs, commits and session changes: each one is a file pane
     /// of its own, found again anywhere in the scope rather than opened
     /// twice. A preview takes over the group's previous preview in place.

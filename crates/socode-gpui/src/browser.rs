@@ -511,7 +511,19 @@ struct FindBar {
     /// Matches, and the selected one counting from 1; `None` until the page
     /// answers.
     result: Option<(i32, i32)>,
+    _keyboard: Subscription,
     _subscriptions: Vec<Subscription>,
+}
+
+/// A click into the find field after the page had the keyboard.
+fn find_keyboard(
+    field: &Entity<Input>,
+    window: &mut Window,
+    cx: &mut Context<BrowserPage>,
+) -> Subscription {
+    cx.on_focus_in(&field.focus_handle(cx), window, |this, window, _| {
+        this.take_keyboard(window)
+    })
 }
 
 /// "3 of 12", or nothing to say yet.
@@ -608,6 +620,8 @@ pub(crate) struct BrowserPage {
     /// field elsewhere, such as a chat's input; made with
     /// [`Self::address_keyboard`].
     keyboard_out: Option<Subscription>,
+    /// The window [`Self::address_keyboard`] and the others were made in.
+    listens_in: Option<WindowId>,
     /// Where the page last drew, to take GPUI focus when Chromium gets it.
     window: Option<AnyWindowHandle>,
     engine: Entity<Engine>,
@@ -764,6 +778,7 @@ impl BrowserPage {
             find: None,
             address_keyboard: None,
             keyboard_out: None,
+            listens_in: None,
             window: None,
             engine,
             profiles,
@@ -1225,10 +1240,6 @@ impl BrowserPage {
         if self.find.is_none() {
             let field = cx.new(|cx| Input::field("Find in page", "Find", content(0.35), cx));
             let subscriptions = vec![
-                // A click into the field after the page had the keyboard.
-                cx.on_focus_in(&field.focus_handle(cx), window, |this, window, _| {
-                    this.take_keyboard(window)
-                }),
                 cx.subscribe(&field, |this, _, _: &input::Changed, cx| {
                     this.search(true, false, cx)
                 }),
@@ -1237,6 +1248,7 @@ impl BrowserPage {
                 }),
             ];
             self.find = Some(FindBar {
+                _keyboard: find_keyboard(&field, window, cx),
                 field,
                 result: None,
                 _subscriptions: subscriptions,
@@ -2291,10 +2303,24 @@ impl BrowserPage {
     }
 }
 
+#[cfg(test)]
+impl BrowserPage {
+    pub(crate) fn address_focus_for_test(&self, cx: &App) -> gpui::FocusHandle {
+        self.address.focus_handle(cx)
+    }
+
+    pub(crate) fn address_has_keyboard_for_test(&self) -> bool {
+        self.suggest.focused
+    }
+}
+
 impl Render for BrowserPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.window = Some(window.window_handle());
-        if self.address_keyboard.is_none() {
+        // GPUI hears of focus per window: a tab that moved to another one
+        // listens there.
+        let id = window.window_handle().window_id();
+        if self.listens_in.replace(id) != Some(id) {
             let address = self.address.focus_handle(cx);
             self.address_keyboard = Some(cx.on_focus_in(&address, window, |this, window, _| {
                 this.suggest.focused = true;
@@ -2304,8 +2330,10 @@ impl Render for BrowserPage {
                 this.suggest.focused = false;
                 this.close_suggestions(cx);
             }));
-        }
-        if self.keyboard_out.is_none() {
+            self.suggest.focused = address.is_focused(window);
+            if let Some(find) = &mut self.find {
+                find._keyboard = find_keyboard(&find.field, window, cx);
+            }
             self.keyboard_out = Some(cx.on_focus_out(&self.focus, window, |this, _, window, _| {
                 // A window going to the back keeps its page's keyboard.
                 if window.is_window_active() {
@@ -2691,6 +2719,16 @@ impl BrowserPage {
             self.host.keep(true);
         }
         Ok(())
+    }
+
+    /// The window that drew the page closes while its tab goes to `window`,
+    /// in the background: no sweep would settle the page there.
+    pub(crate) fn leave_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.window = Some(window.window_handle());
+        self.host.leave_window(window, cx);
+        if let Some(webkit) = &self.webkit {
+            webkit.leave_window(window, cx);
+        }
     }
 
     /// While the lease lives, the page keeps drawing when its tab is not
@@ -3985,6 +4023,27 @@ impl<V: NativeView> Swept for Host<V> {
 }
 
 impl<V: NativeView> Host<V> {
+    /// Out of sight in `window`, as if its tab had been left there.
+    fn leave_window(&self, window: &mut Window, cx: &mut App) {
+        #[cfg(target_os = "macos")]
+        if let Some(hosted) = self.view.borrow().as_ref()
+            && let Some(parent) = mac::content_view(window)
+        {
+            parent.addSubview_positioned_relativeTo(
+                &hosted.clip,
+                objc2_app_kit::NSWindowOrderingMode::Above,
+                None,
+            );
+        }
+        self.painted.set(None);
+        let kept = self.shared.leases.get() > 0;
+        let next = shown(false, Bounds::default(), &[], kept);
+        let prev = self.shown.replace(next);
+        self.apply(prev, next);
+        self.follow_playback(prev, next, cx);
+        self.set_snapshot(None, Some(window), cx);
+    }
+
     /// At a tab switch: the view stays as it is for [`SWITCH_HOLD`], over
     /// the page coming in, then hides, unless it was shown again meanwhile.
     fn hold_then_hide(self: &Rc<Self>, cx: &mut App) {
@@ -4532,19 +4591,23 @@ mod mac {
     use objc2::{MainThreadOnly, define_class, runtime::NSObjectProtocol};
     use objc2_app_kit::NSView;
 
+    /// The AppKit view GPUI draws `window` in.
+    pub(super) fn content_view(window: &gpui::Window) -> Option<&NSView> {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let handle = HasWindowHandle::window_handle(window).ok()?;
+        let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+            return None;
+        };
+        // SAFETY: GPUI keeps its content view alive with the window.
+        Some(unsafe { &*handle.ns_view.as_ptr().cast::<NSView>() })
+    }
+
     /// Makes GPUI's own view AppKit's first responder, so typed keys reach a
     /// GPUI field instead of the Chromium page that had them.
     pub(super) fn make_gpui_first_responder(window: &gpui::Window) {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        let Ok(handle) = HasWindowHandle::window_handle(window) else {
-            return;
-        };
-        let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
-            return;
-        };
-        // SAFETY: GPUI keeps its content view alive with the window.
-        let view = unsafe { &*handle.ns_view.as_ptr().cast::<NSView>() };
-        if let Some(native) = view.window() {
+        if let Some(view) = content_view(window)
+            && let Some(native) = view.window()
+        {
             native.makeFirstResponder(Some(view));
         }
     }
@@ -5131,6 +5194,25 @@ mod tests {
         let host = Host::<NoView>::with_shared(Rc::default());
         host.keep(true);
         assert_eq!(host.shown.get(), Hidden);
+    }
+
+    #[gpui::test]
+    fn a_page_whose_window_closes_is_out_of_sight(cx: &mut gpui::TestAppContext) {
+        let host = Host::<NoView>::with_shared(Rc::default());
+        let window = cx.add_empty_window();
+        window.update(|window, cx| {
+            let id = window.window_handle().window_id();
+            host.painted.set(Some((id, 0, Bounds::default())));
+            host.shown.set(Placement::Shown);
+            host.leave_window(window, cx);
+            assert_eq!(host.shown.get(), Placement::Hidden);
+            assert_eq!(host.painted.get(), None, "no window settles it again");
+            // One an agent keeps drawing goes on, off screen.
+            host.shared.leases.set(1);
+            host.shown.set(Placement::Shown);
+            host.leave_window(window, cx);
+            assert_eq!(host.shown.get(), Placement::Away);
+        });
     }
 
     #[gpui::test]

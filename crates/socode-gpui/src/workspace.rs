@@ -1717,6 +1717,10 @@ impl Workspace {
     /// most recently used tab. Otherwise the leaf goes: a tab left empty
     /// closes, and the active session moves to a neighbouring pane.
     fn take_out(&mut self, id: i64) {
+        // One place for each tab: a detached one leaves its window.
+        if self.remove_detached(id) {
+            return;
+        }
         let Some(tab) = self.tab_of(id) else {
             return;
         };
@@ -2064,9 +2068,7 @@ impl Workspace {
     }
     /// Out of the main window's layout or its detached window.
     fn leave_place(&mut self, id: i64) {
-        if !self.remove_detached(id) {
-            self.take_out(id);
-        }
+        self.take_out(id);
     }
     /// A saved window keeps the tabs that still exist and are open nowhere
     /// else: the main window wins, then the first window listing them.

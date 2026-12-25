@@ -2132,7 +2132,8 @@ impl Shell {
     /// moment), `shot <png>`, a picture of the window drawn off
     /// screen (Chromium's pages are not in it), and for setting up such
     /// pictures `project <folder>`, `keys <keystrokes>`, `type <text>`,
-    /// `click <x> <y>`, `size <width> <height>`, `emulator-picker` and
+    /// `click <x> <y>`, `size <width> <height>`, `detach` (the active tab
+    /// to a window of its own), `attach` (all back), `emulator-picker` and
     /// `emulator-pick <device id>`.
     pub(super) fn start_modes_dev_hook(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Some(file) = std::env::var_os("SOCODE_MODES_DEV").filter(|f| !f.is_empty()) else {
@@ -2321,6 +2322,20 @@ impl Shell {
             }
             "group" => {
                 self.new_browser_pane(Some(arg.to_string()), window, cx);
+            }
+            // The active tab goes to a window of its own, and every detached
+            // one comes back.
+            "detach" => {
+                let id = self.workspace.active.ok_or("no tab")?;
+                self.move_to_new_window(id, None, window, cx);
+            }
+            "attach" => {
+                for id in (self.workspace.windows.iter())
+                    .flat_map(|window| window.tabs.clone())
+                    .collect::<Vec<_>>()
+                {
+                    self.move_to_main_window(id, window, cx);
+                }
             }
             // Browser users: `users` logs them; the rest take a user's index.
             "users" => {

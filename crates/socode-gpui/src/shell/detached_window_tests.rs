@@ -308,9 +308,16 @@ fn only_the_shown_tab_of_a_window_counts_as_seen(cx: &mut TestAppContext) {
     main.update(cx, |shell, w, cx| {
         let into = shell.workspace.window_of(c).unwrap();
         shell.leave_main_for_test(d, into, w, cx);
+        let into = shell.workspace.window_of(d).unwrap();
+        // Behind the main window, as a covered or minimized one is too.
+        shell.detached.active = None;
+        assert!(!shell.notice_session_visible(d, cx));
+        assert!(shell.notice_session_visible(b, cx));
+        // The user is in it: now the main window may be the covered one.
+        shell.detached.active = Some(into);
         assert!(shell.notice_session_visible(d, cx));
         assert!(!shell.notice_session_visible(c, cx));
-        assert!(shell.notice_session_visible(b, cx));
+        assert!(!shell.notice_session_visible(b, cx));
     })
     .unwrap();
 }
@@ -797,4 +804,180 @@ fn restart_reopens_detached_windows(cx: &mut TestAppContext) {
             assert!(matches!(root.snapshot.body, Some(DetachedBody::Chat(_))))
         })
         .unwrap();
+}
+
+// ---- One place for each tab, and what a detached tab asks of the main window ----
+
+#[gpui::test]
+fn a_detached_chat_dragged_from_the_sidebar_moves_into_the_main_window(cx: &mut TestAppContext) {
+    for on_strip in [false, true] {
+        let (main, _, b) = setup(cx);
+        let c = session(main, cx);
+        detach(main, c, cx);
+        main.update(cx, |shell, w, cx| {
+            let at = Point::default();
+            shell.pane_drag = Some(PaneDrag {
+                source: DragSource::Session(c),
+                start: at,
+                position: at,
+                active: true,
+                over: (!on_strip).then_some((b, Edge::Right)),
+                group: on_strip.then_some(GroupDrop::Strip { group: b, index: 1 }),
+            });
+            shell.finish_pane_drag(w, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(windows(main, cx), (vec![], Some(c)), "strip: {on_strip}");
+        main.update(cx, |shell, _, _| {
+            assert_eq!(shell.workspace.tab_of(c), shell.workspace.tab_of(b))
+        })
+        .unwrap();
+    }
+}
+
+#[gpui::test]
+fn a_line_of_a_detached_file_opens_in_that_file(cx: &mut TestAppContext) {
+    let (main, _, _) = setup(cx);
+    let folder = tempfile::tempdir().unwrap();
+    let cwd = folder.path().to_string_lossy().into_owned();
+    let open = |name: &str, at: Option<(usize, usize)>, cx: &mut TestAppContext| {
+        let path = folder.path().join(name).to_string_lossy().into_owned();
+        main.update(cx, |shell, w, cx| {
+            shell.open_file_at(cwd.clone(), path, at, w, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    let text = "line\n".repeat(20);
+    std::fs::write(folder.path().join("a.txt"), &text).unwrap();
+    std::fs::write(folder.path().join("b.txt"), &text).unwrap();
+    open("a.txt", None, cx);
+    let a = windows(main, cx).1.unwrap();
+    detach(main, a, cx);
+    open("b.txt", None, cx);
+    let b = windows(main, cx).1.unwrap();
+    let caret = |pane: i64, cx: &mut TestAppContext| {
+        main.update(cx, |shell, _, cx| {
+            let editor = shell.reviews[&pane].read(cx).active_editor().unwrap();
+            let input = editor.read(cx).input.clone();
+            input.read(cx).caret_for_test()
+        })
+        .unwrap()
+    };
+    let before = caret(b, cx);
+    open("a.txt", Some((12, 1)), cx);
+    assert_eq!(caret(b, cx), before, "the main window's file stays");
+    assert_eq!(caret(a, cx), 11 * "line\n".len());
+}
+
+/// Session `a`'s project detached, with the main window on `b`'s.
+fn detached_elsewhere(cx: &mut TestAppContext) -> (Main, i64, i64) {
+    let (main, a, b) = setup(cx);
+    main.update(cx, |shell, w, cx| shell.open(a, w, cx))
+        .unwrap();
+    cx.run_until_parked();
+    detach(main, a, cx);
+    main.update(cx, |shell, w, cx| {
+        shell.open(b, w, cx);
+        assert_eq!(shell.workspace.project, "/work/monocode");
+    })
+    .unwrap();
+    cx.run_until_parked();
+    (main, a, b)
+}
+
+#[gpui::test]
+fn a_detached_chats_agent_page_joins_its_own_project(cx: &mut TestAppContext) {
+    let (main, a, b) = detached_elsewhere(cx);
+    main.update(cx, |shell, _, cx| {
+        let page = shell.open_agent_browser_page(a, "about:blank".into(), false, cx);
+        assert!(shell.workspace.is_open(page));
+        assert!(!shell.workspace.group_tabs(b).contains(&page));
+        assert_ne!(shell.workspace.tab_of(page), shell.workspace.tab_of(b));
+        assert_eq!(shell.workspace.active, Some(b), "in the background");
+    })
+    .unwrap();
+}
+
+#[gpui::test]
+fn a_link_in_a_detached_chat_opens_in_its_project_in_front(cx: &mut TestAppContext) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let (main, a, _) = detached_elsewhere(cx);
+    let window = host(main, a, cx);
+    window
+        .update(cx, |_, w, cx| {
+            w.activate_window();
+            super::browser_links::open_link("http://localhost:3000/", false, w, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    main.update(cx, |shell, w, _| {
+        assert_eq!(shell.workspace.project, "/work/another-project");
+        let page = shell.workspace.active.unwrap();
+        let state = &shell.workspace.browser_panes[&page];
+        assert_eq!(state.url, "http://localhost:3000/");
+        assert!(w.is_window_active());
+    })
+    .unwrap();
+}
+
+#[gpui::test]
+fn what_a_detached_file_asks_of_the_main_window_brings_it_forward(cx: &mut TestAppContext) {
+    let (main, _, _) = setup(cx);
+    let pane = main
+        .update(cx, |shell, w, cx| {
+            shell.open_review(file("a.rs"), w, cx);
+            shell.workspace.active.unwrap()
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let window = detach(main, pane, cx);
+    window.update(cx, |_, w, _| w.activate_window()).unwrap();
+    main.update(cx, |shell, w, cx| {
+        assert!(!w.is_window_active());
+        shell.select_project("/work/another-project".into(), w, cx);
+        shell.reviews[&pane].update(cx, |_, cx| {
+            cx.emit(crate::review::ReviewEvent::ShowInExplorer(
+                "/work/monocode/a.rs".into(),
+            ))
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    main.update(cx, |shell, w, _| {
+        assert!(w.is_window_active());
+        assert_eq!(shell.workspace.project, "/work/monocode");
+    })
+    .unwrap();
+}
+
+#[gpui::test]
+fn a_page_hears_its_address_field_in_the_window_it_moved_to(cx: &mut TestAppContext) {
+    let (main, _, _) = setup(cx);
+    let pane = main
+        .update(cx, |shell, w, cx| {
+            shell.new_browser_pane(None, w, cx);
+            shell.workspace.active.unwrap()
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let page = main
+        .update(cx, |shell, _, cx| shell.browser_page(pane, cx).unwrap())
+        .unwrap();
+    let window = detach(main, pane, cx);
+    window
+        .update(cx, |root, w, cx| {
+            w.activate_window();
+            w.focus(&root.focus, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let address = page.read_with(cx, |page, cx| page.address_focus_for_test(cx));
+    page.read_with(cx, |page, _| assert!(!page.address_has_keyboard_for_test()));
+    window.update(cx, |_, w, cx| w.focus(&address, cx)).unwrap();
+    cx.run_until_parked();
+    page.read_with(cx, |page, _| assert!(page.address_has_keyboard_for_test()));
 }

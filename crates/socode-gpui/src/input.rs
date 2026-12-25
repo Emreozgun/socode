@@ -753,6 +753,10 @@ impl Input {
             && self.selection.is_empty()
             && self.selection.end == self.content.len()
     }
+    #[cfg(test)]
+    pub(crate) fn caret_for_test(&self) -> usize {
+        self.cursor()
+    }
     pub(crate) fn selection_dragging(&self) -> bool {
         self.selecting
     }

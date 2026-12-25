@@ -1211,6 +1211,9 @@ impl Shell {
             return;
         }
         let active = self.workspace.active;
+        let pages: Vec<i64> = (tabs.iter().copied())
+            .filter(|id| self.browser_pages.contains_key(id))
+            .collect();
         for id in tabs {
             self.workspace.remove_detached(id);
             let beside = (self.pane_scope(id, cx))
@@ -1226,6 +1229,15 @@ impl Shell {
         }
         let came = self.workspace.active;
         self.workspace.active = active;
+        // Their views leave with the window that goes; the main one draws
+        // only the tab it shows.
+        self.in_main_window(cx, move |shell, window, cx| {
+            for id in pages {
+                if let Some((page, _)) = shell.browser_pages.get(&id) {
+                    page.update(cx, |page, cx| page.leave_window(window, cx));
+                }
+            }
+        });
         // An empty workspace of the same project has room to show one.
         if active.is_none()
             && let Some(id) = came
@@ -1361,6 +1373,37 @@ impl Shell {
             }
             window.dispatch_action(action, cx);
         });
+    }
+
+    /// The tab `handle` shows, when it is one of the detached windows.
+    pub(super) fn shown_in(&self, handle: AnyWindowHandle) -> Option<i64> {
+        let (window, _) = (self.detached.open.iter())
+            .find(|(_, host)| AnyWindowHandle::from(host.handle) == handle)?;
+        Some(self.workspace.detached(*window)?.visible)
+    }
+
+    /// Something tab `id` asked for shows in the main window, on its next
+    /// frame: a detached tab's project and that window come forward.
+    pub(super) fn bring_main_for(&mut self, id: i64, cx: &mut Context<Self>) {
+        if self.workspace.window_of(id).is_some() {
+            self.in_main_window(cx, move |shell, window, cx| {
+                shell.show_project_of(id, window, cx);
+                window.activate_window();
+            });
+        }
+    }
+
+    /// Closes the detached terminals whose shells ended.
+    pub(super) fn close_exited_detached(&mut self, cx: &mut Context<Self>) {
+        let exited = |id: &i64| {
+            (self.terminal_pane_views.get(id))
+                .is_some_and(|view| self.exited_terminals.contains(&view.entity_id()))
+        };
+        if (self.workspace.windows.iter()).any(|window| window.tabs.iter().any(exited)) {
+            self.in_main_window(cx, |shell, window, cx| {
+                shell.close_exited_terminals(window, cx)
+            });
+        }
     }
 
     /// Switches the main window to the project of tab `id`.

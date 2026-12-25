@@ -398,10 +398,11 @@ impl Shell {
         }
     }
 
-    /// True when the user can actually see this session's chat right now.
+    /// True when the user can actually see this session's chat right now, in
+    /// the window they are in: another one may be covered or minimized.
     pub(super) fn notice_session_visible(&self, id: i64, cx: &App) -> bool {
-        if self.detached_visible().any(|visible| visible == id) {
-            return true;
+        if let Some(window) = self.detached.active {
+            return (self.workspace.detached(window)).is_some_and(|window| window.visible == id);
         }
         if self.settings_in_front() {
             return false;

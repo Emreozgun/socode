@@ -188,8 +188,17 @@ impl Shell {
         }
         let active = self.workspace.active;
         let chat = self.workspace.tab_of(session).map(|_| session);
-        let placed = agent_tab_anchor(chat, active)
-            .is_some_and(|anchor| self.workspace.add_to_group(pane, anchor, None, false));
+        // A chat in a window of its own: beside its project's tabs, which
+        // may not be the ones on screen.
+        let anchor = if self.workspace.window_of(session).is_some() {
+            (self.pane_scope(session, cx))
+                .and_then(|scope| self.scope_title_tab(&scope, cx))
+                .map(|tab| self.workspace.tab_focus(tab))
+        } else {
+            agent_tab_anchor(chat, active)
+        };
+        let placed =
+            anchor.is_some_and(|anchor| self.workspace.add_to_group(pane, anchor, None, false));
         if !placed {
             // Nothing open: the page starts the scope's title tab.
             self.place_or_open(pane, OpenIn::default(), cx);

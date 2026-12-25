@@ -1759,12 +1759,13 @@ impl Shell {
         self.observe_fork(&view, id, cx);
         self.observations.push(cx.subscribe(
             &view,
-            |this, view, event: &crate::conversation::MergeWorktree, cx| {
+            move |this, view, event: &crate::conversation::MergeWorktree, cx| {
                 // Merged on the next frame, which has the window the removal needs.
                 let project = view.read(cx).summary.cwd.clone();
                 this.worktree_ui
                     .pending_merges
                     .push((project, event.path.clone(), event.delete));
+                this.bring_main_for(id, cx);
                 cx.notify();
             },
         ));
@@ -1774,6 +1775,7 @@ impl Shell {
                 let tab = event.0.clone();
                 // The card's pane takes focus, so its review opens beside it.
                 this.pending_review = Some((id, tab));
+                this.bring_main_for(id, cx);
                 cx.notify();
             },
         ));
@@ -2412,16 +2414,12 @@ impl Shell {
             |this, _, event: &crate::explorer::OpenSearchMatch, window, cx| {
                 // A match in another open project opens in that project.
                 let cwd = this.switch_to_file_project(&event.matched.path, window, cx);
-                this.open_review_tab(
-                    crate::review::ReviewTab::File {
-                        cwd,
-                        path: event.matched.path.clone(),
-                    },
-                    OpenIn::preview(!event.pin),
-                    window,
-                    cx,
-                );
-                if let Some(pane) = this.active_review(cx) {
+                let tab = crate::review::ReviewTab::File {
+                    cwd,
+                    path: event.matched.path.clone(),
+                };
+                this.open_review_tab(tab.clone(), OpenIn::preview(!event.pin), window, cx);
+                if let Some(pane) = this.opened_review(&tab, cx) {
                     pane.update(cx, |pane, cx| {
                         pane.navigate_file(
                             event.matched.line as usize,
@@ -2893,16 +2891,21 @@ impl Shell {
                     }
                     ReviewEvent::ShowInExplorer(path) => {
                         this.pending_explorer_reveal = Some(path.clone());
+                        this.bring_main_for(id, cx);
                         cx.notify();
                     }
                     ReviewEvent::FileHistory { cwd, path, request } => {
                         this.pending_file_history =
                             Some((cwd.clone(), path.clone(), request.clone()));
+                        this.bring_main_for(id, cx);
                         cx.notify();
                     }
                     ReviewEvent::Comment(text) => {
                         let owner = this.workspace.session_for_pane(id);
                         this.add_to_chat(owner, text, cx);
+                        if this.workspace.window_of(owner).is_none() {
+                            this.bring_main_for(id, cx);
+                        }
                     }
                     ReviewEvent::SendToDatabase {
                         path,
@@ -2920,6 +2923,7 @@ impl Shell {
                                 lines: Some((*first_line, *last_line)),
                                 run: *run,
                             });
+                        this.bring_main_for(id, cx);
                         cx.notify();
                     }
                     ReviewEvent::Empty => this.close_review(id, cx),
@@ -3589,6 +3593,9 @@ impl Shell {
             |this, terminal, event: &TerminalEvent, cx| {
                 if matches!(event, TerminalEvent::Exited) {
                     this.exited_terminals.push(terminal.entity_id());
+                    // A window of its own is on screen while the main one,
+                    // whose next frame closes the rest, may not be drawn.
+                    this.close_exited_detached(cx);
                 }
                 cx.notify()
             },
@@ -4822,9 +4829,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_review(crate::review::ReviewTab::File { cwd, path }, window, cx);
+        let tab = crate::review::ReviewTab::File { cwd, path };
+        self.open_review(tab.clone(), window, cx);
         if let Some((line, column)) = location
-            && let Some(pane) = self.active_review(cx)
+            && let Some(pane) = self.opened_review(&tab, cx)
         {
             pane.update(cx, |pane, cx| pane.navigate_file(line, column, cx));
         }

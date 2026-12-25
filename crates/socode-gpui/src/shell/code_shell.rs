@@ -234,9 +234,9 @@ impl Shell {
         }
         let cwd = folder.unwrap_or_else(|| self.working_copy().to_owned());
         let tab = crate::review::ReviewTab::File { cwd, path };
-        self.open_review_tab(tab, OpenIn::PREVIEW, window, cx);
+        self.open_review_tab(tab.clone(), OpenIn::PREVIEW, window, cx);
         if let Some((line, column)) = at
-            && let Some(pane) = self.active_review(cx)
+            && let Some(pane) = self.opened_review(&tab, cx)
         {
             pane.update(cx, |pane, cx| pane.navigate_file(line, column, cx));
         }
