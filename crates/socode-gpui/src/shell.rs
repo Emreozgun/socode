@@ -44,6 +44,7 @@ mod database_ask;
 mod database_footer;
 mod database_send;
 mod detached_window;
+mod drag_ghost;
 pub(crate) use detached_window::DetachedRoot;
 #[cfg(test)]
 mod detached_window_tests;
@@ -1036,6 +1037,8 @@ pub(crate) struct Shell {
     pane_bounds: AnchorSlot,
     /// The visible Mono's view, a drop target for tabs and panes.
     pane_drag: Option<PaneDrag>,
+    /// The faint page a tab dragged off its strip shows by the pointer.
+    drag_ghost: Entity<drag_ghost::DragGhost>,
     pane_sash: Option<SashDrag>,
     pane_motion: Option<PaneMotion>,
     skip_session_click: bool,
@@ -1456,6 +1459,7 @@ impl Shell {
             review_focused: false,
             pane_bounds: AnchorSlot::default(),
             pane_drag: None,
+            drag_ghost: cx.new(|_| Default::default()),
             pane_sash: None,
             pane_motion: None,
             skip_session_click: false,
@@ -1596,8 +1600,10 @@ impl Shell {
             this.session_summaries.insert(summary.id, summary);
         }
         // A detached tab's title or mark changes with the shell's own state.
-        this.observations
-            .push(cx.observe_self(|this, cx| this.schedule_detached_sync(cx)));
+        this.observations.push(cx.observe_self(|this, cx| {
+            this.schedule_detached_sync(cx);
+            this.schedule_drag_ghost(cx);
+        }));
         this.migrate_tab_groups(cx);
         this.migrate_view_tabs(cx);
         // A Mono tab restored in front shows its page.
@@ -8288,8 +8294,26 @@ impl Shell {
         }
     }
     /// The dragged tab's mark and title, following the pointer.
-    fn drag_ghost(&self, cx: &App) -> Option<AnyElement> {
+    fn drag_ghost(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let drag = self.pane_drag.as_ref().filter(|d| d.active)?;
+        let (source, position) = (drag.source, drag.position);
+        if drag_ghost::GHOST_WINDOW && matches!(source, DragSource::Pane(_)) {
+            // A window of its own (`drag_ghost`). Browser pages still make
+            // room, for the drop hints under the pointer.
+            return Some(
+                div()
+                    .absolute()
+                    .left(position.x + px(14.))
+                    .top(position.y + px(10.))
+                    .w(px(240.))
+                    .h(px(32.))
+                    .child(crate::browser::cover_element())
+                    .into_any_element(),
+            );
+        }
+        if let Some(page) = self.ghost_of(source, None, cx) {
+            return Some(drag_ghost::ghost_in_window(&page, position));
+        }
         if let Some(title) = self.dragged_terminal_title(drag.source, cx) {
             return Some(terminal_drag_ghost(drag.position, title));
         }

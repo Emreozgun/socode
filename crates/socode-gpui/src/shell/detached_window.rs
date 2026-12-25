@@ -8,6 +8,8 @@
 //! [`DetachedRoot`] never touches the shell while it draws: it would redraw
 //! with every change anywhere in the app. It draws a [`DetachedSnapshot`]
 //! the shell hands it, and only when that differs from the last one.
+use super::app_views::AppView;
+use super::drag_ghost::{DragGhost, GHOST_WINDOW, GhostHint, GhostView, ghost_in_window};
 use super::group_strip::{STRIP_TAB_MIN_WIDTH, TabFace, face_tile, lit_plate};
 use super::shortcuts::{KeyHost, Shortcuts};
 use super::*;
@@ -40,6 +42,8 @@ pub(super) enum DetachedBody {
     Review(Entity<ReviewPane>),
     Terminal(Entity<Terminal>),
     Browser(Entity<BrowserPage>),
+    Database(Entity<crate::database::DatabaseView>),
+    Api(Entity<crate::api::ApiView>),
 }
 
 #[derive(Clone, PartialEq)]
@@ -156,6 +160,7 @@ pub(crate) struct DetachedRoot {
     shown: Option<i64>,
     hover: Option<i64>,
     drag: Option<TabDrag>,
+    pub(super) drag_ghost: Entity<DragGhost>,
     skip_click: bool,
     menu: Option<TabMenu>,
     lightbox: Option<(Entity<ImageLightbox>, [Subscription; 2])>,
@@ -184,7 +189,9 @@ impl DetachedRoot {
                 cx.observe_release_in(&shell, window, |_, _, window, _| window.remove_window()),
             );
         }
+        let handle = window.window_handle();
         observations.extend([
+            cx.observe_self(move |this, cx| this.schedule_drag_ghost(handle, cx)),
             cx.on_focus_lost(window, |this, window, cx| {
                 let target = window
                     .focus_lost_restore_target(cx)
@@ -215,6 +222,7 @@ impl DetachedRoot {
             shown: None,
             hover: None,
             drag: None,
+            drag_ghost: cx.new(|_| Default::default()),
             skip_click: false,
             menu: None,
             lightbox: None,
@@ -295,6 +303,14 @@ impl DetachedRoot {
                 window.focus(&focus, cx);
             }
             Some(DetachedBody::Browser(page)) => page.update(cx, |page, cx| page.focus(window, cx)),
+            Some(DetachedBody::Database(view)) => {
+                let focus = view.focus_handle(cx);
+                window.focus(&focus, cx);
+            }
+            Some(DetachedBody::Api(view)) => {
+                let focus = view.focus_handle(cx);
+                window.focus(&focus, cx);
+            }
             None => window.focus(&self.focus, cx),
         }
     }
@@ -424,6 +440,53 @@ impl DetachedRoot {
             |this, event, _, cx| this.move_drag(event, cx),
             |this, event, window, cx| this.drop_drag(event.position, window, cx),
         ))
+    }
+
+    /// Keeps the dragged tab's page by the pointer while it is off the
+    /// strip (`drag_ghost`).
+    fn schedule_drag_ghost(&mut self, handle: AnyWindowHandle, cx: &mut Context<Self>) {
+        let dragged = (self.drag.as_ref()).filter(|drag| drag.active);
+        if !GHOST_WINDOW || !(dragged.is_some() || self.drag_ghost.read(cx).is_shown()) {
+            return;
+        }
+        let drag = (dragged.filter(|_| self.insert_index().is_none()))
+            .map(|drag| (drag.id, drag.position));
+        let (shell, ghost) = (self.shell.clone(), self.drag_ghost.clone());
+        // The shell and this window may be what is being updated.
+        cx.defer(move |cx| {
+            let want = drag.and_then(|(id, position)| {
+                let (screen, inside) = handle
+                    .update(cx, |_, window, _| {
+                        let area = Bounds::new(Point::default(), window.viewport_size());
+                        (
+                            Frame::of(window).to_screen(position),
+                            area.contains(&position),
+                        )
+                    })
+                    .ok()?;
+                let outside = (!inside).then_some((screen, handle));
+                let source = DragSource::Pane(id);
+                let page =
+                    (shell.update(cx, |shell, cx| shell.ghost_of(source, outside, cx))).ok()??;
+                Some((page, screen))
+            });
+            DragGhost::follow(&ghost, want, cx);
+        });
+    }
+
+    /// The same page where it cannot be a window: drawn in this one.
+    fn ghost_here(&self) -> Option<AnyElement> {
+        let drag = self.drag.as_ref().filter(|drag| drag.active)?;
+        if GHOST_WINDOW || self.insert_index().is_some() {
+            return None;
+        }
+        let tab = self.snapshot.tabs.iter().find(|tab| tab.id == drag.id)?;
+        let page = super::drag_ghost::GhostPage {
+            face: tab.face.clone(),
+            hint: GhostHint::DragOut,
+            zoom: self.snapshot.zoom,
+        };
+        Some(ghost_in_window(&page, drag.position))
     }
 
     /// Where the dragged tab would land in this strip.
@@ -685,6 +748,8 @@ impl DetachedRoot {
             DetachedBody::Review(review) => review.clone().cached(full()).into_any_element(),
             DetachedBody::Terminal(terminal) => terminal.clone().cached(full()).into_any_element(),
             DetachedBody::Browser(page) => page.clone().into_any_element(),
+            DetachedBody::Database(view) => view.clone().cached(full()).into_any_element(),
+            DetachedBody::Api(view) => view.clone().cached(full()).into_any_element(),
         })
     }
 
@@ -930,6 +995,7 @@ impl Render for DetachedRoot {
                     .children(self.body(cx)),
             )
             .children(self.drag_watch(cx))
+            .children(self.ghost_here())
             .children(self.menu.as_ref().map(|open| {
                 menu_popover(&open.menu, open.anchor.clone(), cx)
                     .gap(0.)
@@ -1023,6 +1089,22 @@ impl Shell {
                 review.set_deferred(false, cx);
             });
             return Some(DetachedBody::Review(review));
+        }
+        if let Some(TitleTab::App(view)) = self.workspace.view_panes.get(&id) {
+            let body = match view {
+                AppView::Database => self.database.clone().map(DetachedBody::Database),
+                AppView::Api => self.api.clone().map(DetachedBody::Api),
+                _ => return None,
+            };
+            if body.is_none() {
+                // First shown after a restart. Its events go to the main
+                // window, so it is made there.
+                self.in_main_window(cx, move |shell, window, cx| {
+                    shell.ready_detached_view(id, window, cx);
+                    shell.schedule_detached_sync(cx);
+                });
+            }
+            return body;
         }
         let chat = self.ensure_session(id, cx)?;
         // A project's background picture stays the main window's.
@@ -1132,6 +1214,7 @@ impl Shell {
         let active = self.workspace.active;
         let scope = self.tab_scope();
         leave(self, cx);
+        self.ready_detached_view(id, window, cx);
         self.navigation_revision += 1;
         // The new window draws the view already: it cannot slide out here.
         self.pane_motion = None;
@@ -1214,6 +1297,15 @@ impl Shell {
         if self.workspace.mode != crate::modes::AppMode::Dev {
             self.set_mode(crate::modes::AppMode::Dev, window, cx);
         }
+        if self.view_of(id).is_some() {
+            // Opening a chat shows its project; a view has only its scope.
+            if let Some(project) = self.view_pane_project(id)
+                && project != self.workspace.project
+            {
+                self.select_project(project, window, cx);
+            }
+            self.workspace.view_scopes.insert(id, self.tab_scope());
+        }
         self.place_or_open(id, OpenIn::default(), cx);
         self.pane_motion = None;
         self.open(id, window, cx);
@@ -1281,12 +1373,15 @@ impl Shell {
         cx.notify();
     }
 
-    /// The detached tabs whose session is in the project at `path`.
+    /// The detached tabs of the project at `path`.
     pub(super) fn detached_of_project(&self, path: &str) -> Vec<i64> {
         let sessions: HashSet<i64> = self.project_sessions(path).into_iter().collect();
         (self.workspace.windows.iter())
             .flat_map(|window| window.tabs.iter().copied())
-            .filter(|id| sessions.contains(&self.workspace.session_for_pane(*id)))
+            .filter(|id| {
+                sessions.contains(&self.workspace.session_for_pane(*id))
+                    || self.view_pane_project(*id).as_deref() == Some(path)
+            })
             .collect()
     }
 
@@ -1421,6 +1516,11 @@ impl Shell {
         }
     }
 
+    /// The main window comes forward, on whatever it shows.
+    pub(super) fn main_comes_forward(&mut self, cx: &mut Context<Self>) {
+        self.in_main_window(cx, |shell, window, _| shell.come_forward(window));
+    }
+
     /// Closes the detached terminals whose shells ended.
     pub(super) fn close_exited_detached(&mut self, cx: &mut Context<Self>) {
         let exited = |id: &i64| {
@@ -1474,7 +1574,7 @@ impl Shell {
 
     /// What lies under `screen`, the frontmost window first. `source` is the
     /// window the drag came from, known not to be there.
-    fn window_drop_at(
+    pub(super) fn window_drop_at(
         &self,
         screen: Point<Pixels>,
         source: AnyWindowHandle,
@@ -1486,7 +1586,7 @@ impl Shell {
             front.into_iter().chain(rest).collect()
         });
         for handle in stack {
-            if handle == source {
+            if handle == source || handle.downcast::<GhostView>().is_some() {
                 continue;
             }
             let Ok(frame) = handle.update(cx, |_, window, _| Frame::of(window)) else {

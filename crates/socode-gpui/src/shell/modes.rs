@@ -2106,7 +2106,8 @@ fn dev_window_input(
             }
             // A left drag in window coordinates, which may end outside the
             // window: `drag <x> <y> <to x> <to y>`.
-            "drag" => {
+            // `pull` is the same without letting go.
+            "drag" | "pull" => {
                 let at = (arg.split_whitespace())
                     .map(|n| n.parse().map(px).map_err(|_| "not a number"))
                     .collect::<Result<Vec<Pixels>, _>>()?;
@@ -2137,6 +2138,9 @@ fn dev_window_input(
                     // The drag's own listeners are there once it is drawn.
                     window.draw(cx).clear(cx);
                 }
+                if verb == "pull" {
+                    return Ok(());
+                }
                 window.dispatch_event(
                     gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
                         position: to,
@@ -2151,7 +2155,7 @@ fn dev_window_input(
         }
         Ok(())
     };
-    matches!(verb, "keys" | "type" | "click" | "drag").then(|| run(window, cx))
+    matches!(verb, "keys" | "type" | "click" | "drag" | "pull").then(|| run(window, cx))
 }
 
 /// `[title](url)`, with the brackets in the title escaped.
@@ -2176,7 +2180,7 @@ impl Shell {
     /// screen (Chromium's pages are not in it), and for setting up such
     /// pictures `project <folder>`, `keys <keystrokes>`, `type <text>`,
     /// `click <x> <y>`, `drag <x> <y> <to x> <to y>`, `other <one of these
-    /// four>` (in the front detached window), `size <width> <height>`, `detach` (the active tab
+    /// four>`, `pull` as `drag` but still held (in the front detached window), `size <width> <height>`, `detach` (the active tab
     /// to a window of its own), `attach` (all back), `emulator-picker` and
     /// `emulator-pick <device id>`.
     pub(super) fn start_modes_dev_hook(&mut self, window: &Window, cx: &mut Context<Self>) {

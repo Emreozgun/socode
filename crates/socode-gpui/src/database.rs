@@ -3513,6 +3513,11 @@ impl DatabaseView {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub(crate) fn dialog_focus_for_test(&self, cx: &gpui::App) -> Option<FocusHandle> {
+        Some(self.dialog.as_ref()?.0.focus_handle(cx))
+    }
+
     fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dialog = None;
         window.focus(&self.focus_handle(cx), cx);

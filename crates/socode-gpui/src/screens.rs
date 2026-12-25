@@ -132,6 +132,17 @@ pub(crate) fn saved_bounds(window: &Window) -> [f32; 4] {
     ]
 }
 
+/// Puts `window`'s outer corner at `corner`, on any display.
+pub(crate) fn move_to(window: &Window, corner: Point<Pixels>) {
+    native::move_to(window, corner);
+}
+
+/// Makes `window` a picture over the others: no buttons, no shadow, and
+/// the pointer goes to what is under it.
+pub(crate) fn pass_through(window: &Window) {
+    native::pass_through(window);
+}
+
 fn content_bounds(window: &Window) -> Bounds<Pixels> {
     let outer = native::frame(window).unwrap_or_else(|| window.bounds());
     let (viewport, zoom) = (window.viewport_size(), window.content_zoom());
@@ -151,7 +162,7 @@ fn display_origin(id: DisplayId) -> Option<Point<Pixels>> {
 #[cfg(all(target_os = "macos", not(test)))]
 mod native {
     use gpui::{Bounds, DisplayId, Pixels, Point, Window, point, px, size};
-    use objc2_foundation::NSRect;
+    use objc2_foundation::{NSPoint, NSRect};
 
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
@@ -180,6 +191,36 @@ mod native {
             size(px(frame.size.width as f32), px(frame.size.height as f32)),
         ))
     }
+
+    pub(super) fn move_to(window: &Window, corner: Point<Pixels>) {
+        let Some(window) = crate::traffic_lights::ns_window(window) else {
+            return;
+        };
+        // SAFETY: as in `frame`.
+        let primary = unsafe { CGDisplayBounds(CGMainDisplayID()) };
+        window.setFrameTopLeftPoint(NSPoint::new(
+            f64::from(corner.x.as_f32()),
+            primary.size.height - f64::from(corner.y.as_f32()),
+        ));
+    }
+
+    pub(super) fn pass_through(window: &Window) {
+        use objc2_app_kit::NSWindowButton;
+        let Some(window) = crate::traffic_lights::ns_window(window) else {
+            return;
+        };
+        for kind in [
+            NSWindowButton::CloseButton,
+            NSWindowButton::MiniaturizeButton,
+            NSWindowButton::ZoomButton,
+        ] {
+            if let Some(button) = window.standardWindowButton(kind) {
+                button.setHidden(true);
+            }
+        }
+        window.setIgnoresMouseEvents(true);
+        window.setHasShadow(false);
+    }
 }
 
 /// Elsewhere GPUI's bounds already share one space.
@@ -193,6 +234,8 @@ mod native {
     pub(super) fn frame(_: &Window) -> Option<Bounds<Pixels>> {
         None
     }
+    pub(super) fn move_to(_: &Window, _: Point<Pixels>) {}
+    pub(super) fn pass_through(_: &Window) {}
 }
 
 #[cfg(test)]

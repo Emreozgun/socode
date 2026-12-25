@@ -148,10 +148,10 @@ session marks with their working animation, `tab_label`).
 
 ## Windows (`shell/detached_window.rs`)
 
-A chat, terminal, file, diff, commit or browser tab can live in a window of
-its own: drop it outside the window, or pick "Move to New Window" from its
-menu. The window has a tab strip and the content, nothing else. App views,
-Monos, plugin tabs and the emulator stay in the main window.
+A chat, terminal, file, diff, commit, browser, Database or API tab can live in
+a window of its own: drop it outside the window, or pick "Move to New Window"
+from its menu. The window has a tab strip and the content, nothing else. The
+other app views, Monos, plugin tabs and the emulator stay in the main window.
 
 - The tab keeps its view, so a running agent, shell, unsaved text and a page's
   state go with it. It leaves the main window's groups: `Workspace::tab_of`
@@ -161,6 +161,12 @@ Monos, plugin tabs and the emulator stay in the main window.
   compared in one space for every display (`screens.rs`), because GPUI's
   window bounds are relative to the window's own display. Wayland does not
   let an application place its windows, so the compositor picks the spot.
+- A tab dragged off its strip shows a faint page by the pointer, inside the
+  window and past its edge, with what letting go would do ("Release to open in
+  a new window"; "This tab stays in its window" for one that cannot leave). On
+  macOS it is a window that ignores the mouse (`shell/drag_ghost.rs`); it is
+  drawn when its words change and only moved in between. Elsewhere it is drawn
+  in the window the drag started in.
 - Closing the window, or "Move Back to Main Window", returns the tabs to
   their project. A tab's × and ⌘W close the tab, as in the main window; the
   window closes with its last tab. A detached chat closes without the archive
@@ -168,6 +174,11 @@ Monos, plugin tabs and the emulator stay in the main window.
 - Opening something that is already detached brings its window forward. What a
   detached tab opens (a file from a chat, a popup from a page) opens in the
   main window. Switching projects leaves detached windows alone.
+- The app has one Database view and one API view, which every project's tab of
+  them shares, and two windows must never draw one view. While it is detached
+  it is the app's only tab of its kind: the other projects' tabs of it close,
+  and opening it from a project brings its window forward turned to that
+  project.
 - `windows` is saved with the workspace: tabs, the visible one and the bounds.
   A window whose display is gone opens on the primary one. Detached windows
   do not keep the app open; they close with the main window and come back at

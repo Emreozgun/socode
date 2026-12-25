@@ -1811,6 +1811,30 @@ fn the_new_source_dialog_floats_and_saves_the_password_by_default(cx: &mut TestA
     assert!(saves, "a new source keeps its password across restarts");
 }
 
+#[gpui::test]
+fn the_source_dialog_fits_a_small_window(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open(cx, dir.path());
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_resize(gpui::size(px(640.), px(420.)));
+    window
+        .update(visual, |view, window, cx| {
+            view.set_scope(None, vec!["/a".into(), "/b".into()], cx);
+            view.open_dialog(None, window, cx)
+        })
+        .unwrap();
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    visual.run_until_parked();
+    let card = visual.debug_bounds("database-dialog-body").expect("dialog");
+    assert!(
+        card.top() >= px(0.) && card.bottom() <= px(420.),
+        "{card:?}"
+    );
+    let save = visual.debug_bounds("database-dialog-save").expect("save");
+    assert!(save.bottom() <= card.bottom(), "{save:?} in {card:?}");
+}
+
 fn mongo_source(name: &str, read_only: bool) -> DataSource {
     let mut source = DataSource::new_of(DbKind::MongoDb, name);
     source.database = "shop".into();

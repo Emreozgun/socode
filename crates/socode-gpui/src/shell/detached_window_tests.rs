@@ -1,5 +1,7 @@
 //! Tabs in windows of their own (docs/native/tab-groups.md, "Windows").
+use super::app_views::AppView;
 use super::detached_window::{DROP_OFFSET, DetachedBody, DetachedRoot};
+use super::drag_ghost::GhostHint;
 use super::*;
 use crate::shell::tests::window;
 use gpui::{EntityInputHandler, Modifiers, TestAppContext, VisualTestContext, WindowHandle, point};
@@ -208,6 +210,10 @@ fn the_menu_offers_only_tabs_that_can_move(cx: &mut TestAppContext) {
         let inbox = shell.workspace.active.unwrap();
         assert!(shell.workspace.view_panes.contains_key(&inbox));
         assert!(!offers(shell, inbox, cx));
+        shell.open_database(w, cx);
+        assert!(offers(shell, shell.workspace.active.unwrap(), cx));
+        shell.open_api(w, cx);
+        assert!(offers(shell, shell.workspace.active.unwrap(), cx));
     })
     .unwrap();
 }
@@ -552,6 +558,111 @@ fn escape_cancels_a_drag_outside(cx: &mut TestAppContext) {
     visual.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
     visual.run_until_parked();
     assert_eq!(windows(main, visual), (vec![], Some(c)));
+}
+
+/// The dragged tab's page: its title and what it says.
+fn ghost(
+    owner: &Entity<super::drag_ghost::DragGhost>,
+    cx: &mut TestAppContext,
+) -> Option<(String, GhostHint, Point<Pixels>)> {
+    owner.read_with(cx, |ghost, _| ghost.shown_for_test())
+}
+
+#[gpui::test]
+fn a_dragged_tabs_page_follows_the_pointer_and_says_what_a_drop_does(cx: &mut TestAppContext) {
+    if !super::drag_ghost::GHOST_WINDOW {
+        return;
+    }
+    let (main, _, _) = setup(cx);
+    let c = session(main, cx);
+    let inbox = main
+        .update(cx, |shell, w, cx| {
+            shell.open_inbox(w, cx);
+            shell.workspace.active.unwrap()
+        })
+        .unwrap();
+    small_main(main, cx);
+    let frame = frame_of(main, cx);
+    let page = main
+        .update(cx, |shell, _, _| shell.drag_ghost.clone())
+        .unwrap();
+    let count = cx.windows().len();
+    let visual = &mut VisualTestContext::from_window(main.into(), cx);
+    let (none, left) = (Modifiers::default(), MouseButton::Left);
+    let from = centre(visual, format!("group-tab-{c}"));
+    visual.simulate_mouse_down(from, left, none);
+    visual.simulate_mouse_move(point(from.x + px(12.), from.y), left, none);
+    visual.run_until_parked();
+    assert!(ghost(&page, visual).is_none(), "sorting its strip");
+    let inside = point(px(500.), px(400.));
+    visual.simulate_mouse_move(inside, left, none);
+    visual.run_until_parked();
+    let (_, hint, at) = ghost(&page, visual).unwrap();
+    assert_eq!((hint, at), (GhostHint::DragOut, frame.to_screen(inside)));
+    let outside = point(px(1200.), px(300.));
+    visual.simulate_mouse_move(outside, left, none);
+    visual.run_until_parked();
+    let (_, hint, at) = ghost(&page, visual).unwrap();
+    assert_eq!((hint, at), (GhostHint::NewWindow, frame.to_screen(outside)));
+    assert_eq!(visual.windows().len(), count + 1);
+    visual.simulate_mouse_up(outside, left, none);
+    visual.run_until_parked();
+    assert!(ghost(&page, visual).is_none());
+    assert_eq!(visual.windows().len(), count + 1, "the tab's own window");
+    // A tab that cannot leave says so, and escape takes the page away.
+    visual.update(|_, cx| bind_keys(cx));
+    let from = centre(visual, format!("group-tab-{inbox}"));
+    visual.simulate_mouse_down(from, left, none);
+    visual.simulate_mouse_move(outside, left, none);
+    visual.run_until_parked();
+    assert_eq!(ghost(&page, visual).unwrap().1, GhostHint::Stays);
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    assert!(ghost(&page, visual).is_none());
+    assert_eq!(visual.windows().len(), count + 1);
+}
+
+#[gpui::test]
+fn a_detached_tabs_page_names_the_window_under_it(cx: &mut TestAppContext) {
+    if !super::drag_ghost::GHOST_WINDOW {
+        return;
+    }
+    let (main, _, _) = setup(cx);
+    let c = session(main, cx);
+    small_main(main, cx);
+    main.update(cx, |shell, w, cx| {
+        shell.move_to_new_window(c, Some(point(px(1010.), px(100.))), w, cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let window = host(main, c, cx);
+    let (here, there) = (frame_of(main, cx), frame_of(window, cx));
+    let page = window
+        .update(cx, |root, _, _| root.drag_ghost.clone())
+        .unwrap();
+    let count = cx.windows().len();
+    let over_main = there.to_window(here.to_screen(point(px(300.), px(400.))));
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    let (none, left) = (Modifiers::default(), MouseButton::Left);
+    let from = centre(visual, format!("detached-tab-{c}"));
+    visual.simulate_mouse_down(from, left, none);
+    visual.simulate_mouse_move(point(from.x + px(12.), from.y), left, none);
+    visual.run_until_parked();
+    assert!(ghost(&page, visual).is_none(), "on its strip");
+    for (at, hint) in [
+        (point(px(400.), px(400.)), GhostHint::DragOut),
+        (over_main, GhostHint::MainWindow),
+    ] {
+        visual.simulate_mouse_move(at, left, none);
+        visual.run_until_parked();
+        assert_eq!(ghost(&page, visual).unwrap().1, hint);
+    }
+    // The window goes in the middle of the drag: its page goes too.
+    main.update(visual, |shell, w, cx| shell.move_to_main_window(c, w, cx))
+        .unwrap();
+    drop(page);
+    visual.run_until_parked();
+    assert_eq!(visual.windows().len(), count - 1);
 }
 
 // ---- Closing, keys and restart ----
@@ -980,4 +1091,238 @@ fn a_page_hears_its_address_field_in_the_window_it_moved_to(cx: &mut TestAppCont
     window.update(cx, |_, w, cx| w.focus(&address, cx)).unwrap();
     cx.run_until_parked();
     page.read_with(cx, |page, _| assert!(page.address_has_keyboard_for_test()));
+}
+
+// ---- The Database and API views: one of each in the whole app ----
+
+/// The Database and API views read their files from folders of the test's.
+fn tool_dirs(main: Main, cx: &mut TestAppContext) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    main.update(cx, |shell, _, _| {
+        shell.database_dir = dir.path().join("db");
+        shell.api_state_dir = dir.path().join("api");
+    })
+    .unwrap();
+    dir
+}
+
+fn tool(main: Main, view: AppView, cx: &mut TestAppContext) -> i64 {
+    let pane = main
+        .update(cx, |shell, w, cx| {
+            shell.open_app(view, w, cx);
+            shell.workspace.active.unwrap()
+        })
+        .unwrap();
+    cx.run_until_parked();
+    pane
+}
+
+#[gpui::test]
+fn the_database_and_api_move_with_their_view_and_keyboard(cx: &mut TestAppContext) {
+    let (main, _, b) = setup(cx);
+    let _dir = tool_dirs(main, cx);
+    for view in [AppView::Database, AppView::Api] {
+        let pane = tool(main, view, cx);
+        let (before, focus) = main
+            .update(cx, |shell, _, cx| {
+                let focus = match view {
+                    AppView::Database => shell.database.as_ref().unwrap().focus_handle(cx),
+                    _ => shell.api.as_ref().unwrap().focus_handle(cx),
+                };
+                (shell.app_view_handle(view).unwrap().entity_id(), focus)
+            })
+            .unwrap();
+        let window = detach(main, pane, cx);
+        window
+            .update(cx, |root, w, cx| {
+                let shown = match &root.snapshot.body {
+                    Some(DetachedBody::Database(view)) => view.entity_id(),
+                    Some(DetachedBody::Api(view)) => view.entity_id(),
+                    _ => panic!("the view's body"),
+                };
+                assert_eq!(shown, before);
+                assert_eq!(root.snapshot.tabs[0].face.title, view.label());
+                assert!(focus.contains_focused(w, cx));
+            })
+            .unwrap();
+        main.update(cx, |shell, _, _| {
+            assert_eq!(shell.workspace.active, Some(b));
+            assert_eq!(shell.workspace.tab_of(pane), None);
+        })
+        .unwrap();
+    }
+}
+
+#[gpui::test]
+fn opening_a_detached_database_turns_it_to_the_project_in_front(cx: &mut TestAppContext) {
+    let (main, a, b) = setup(cx);
+    let _dir = tool_dirs(main, cx);
+    main.update(cx, |shell, w, cx| shell.open(a, w, cx))
+        .unwrap();
+    let other = tool(main, AppView::Database, cx);
+    main.update(cx, |shell, w, cx| shell.open(b, w, cx))
+        .unwrap();
+    let pane = tool(main, AppView::Database, cx);
+    assert_ne!(pane, other, "each project had a tab of its own");
+    detach(main, pane, cx);
+    main.update(cx, |shell, w, cx| {
+        assert!(!shell.workspace.view_panes.contains_key(&other));
+        assert!(shell.workspace.tab_of(a).is_some());
+        shell.open(a, w, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    main.update(cx, |shell, _, _| {
+        assert_ne!(
+            shell.view_pane_scope(pane),
+            Some(shell.tab_scope()),
+            "switching projects leaves it alone"
+        );
+    })
+    .unwrap();
+    main.update(cx, |shell, w, cx| shell.open_database(w, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(windows(main, cx), (vec![vec![pane]], Some(a)));
+    main.update(cx, |shell, _, _| {
+        assert_eq!(shell.view_pane_scope(pane), Some(shell.tab_scope()));
+    })
+    .unwrap();
+    host(main, pane, cx)
+        .update(cx, |_, w, _| assert!(w.is_window_active()))
+        .unwrap();
+}
+
+#[gpui::test]
+fn a_database_moved_back_shows_in_its_own_project(cx: &mut TestAppContext) {
+    let (main, a, b) = setup(cx);
+    let _dir = tool_dirs(main, cx);
+    let pane = tool(main, AppView::Database, cx);
+    let window = detach(main, pane, cx);
+    main.update(cx, |shell, w, cx| shell.open(a, w, cx))
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |root, w, cx| root.run_menu(pane, "main-window", w, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(windows(main, cx), (vec![], Some(pane)));
+    main.update(cx, |shell, _, _| {
+        assert_eq!(shell.workspace.project, "/work/monocode");
+        assert_eq!(shell.view_pane_scope(pane), Some(shell.tab_scope()));
+        assert!(shell.workspace.group_tabs(b).contains(&pane));
+    })
+    .unwrap();
+}
+
+#[gpui::test]
+fn a_detached_database_closes_itself_and_its_dialog_opens_there(cx: &mut TestAppContext) {
+    let (main, _, _) = setup(cx);
+    let _dir = tool_dirs(main, cx);
+    let pane = tool(main, AppView::Database, cx);
+    let window = detach(main, pane, cx);
+    main.update(cx, |shell, w, cx| shell.run_databases_menu("add", w, cx))
+        .unwrap();
+    cx.run_until_parked();
+    let dialog = main
+        .update(cx, |shell, _, cx| {
+            let view = shell.database.clone().unwrap();
+            view.read(cx).dialog_focus_for_test(cx).expect("the dialog")
+        })
+        .unwrap();
+    window
+        .update(cx, |_, w, cx| assert!(dialog.contains_focused(w, cx)))
+        .unwrap();
+    main.update(cx, |shell, _, cx| {
+        let view = shell.database.clone().unwrap();
+        view.update(cx, |_, cx| cx.emit(crate::database::Event::Close));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(windows(main, cx).0.is_empty());
+    main.update(cx, |shell, _, _| {
+        assert_eq!(shell.workspace.tab_of(pane), None)
+    })
+    .unwrap();
+}
+
+#[gpui::test]
+fn a_chat_asked_for_in_the_detached_api_shows_in_front(cx: &mut TestAppContext) {
+    let (main, _, _) = setup(cx);
+    let _dir = tool_dirs(main, cx);
+    let project = tempfile::tempdir().unwrap();
+    let pane = tool(main, AppView::Api, cx);
+    detach(main, pane, cx);
+    main.update(cx, |shell, w, cx| {
+        assert!(!w.is_window_active());
+        shell.api.clone().unwrap().update(cx, |_, cx| {
+            cx.emit(crate::api::Event::AskAgent {
+                project: project.path().to_string_lossy().into_owned(),
+                title: "API: GET one".into(),
+                prompt: "why".into(),
+            })
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    main.update(cx, |shell, w, _| {
+        assert!(w.is_window_active());
+        let chat = shell.workspace.active.unwrap();
+        assert_eq!(shell.session_summaries[&chat].title, "API: GET one");
+    })
+    .unwrap();
+}
+
+#[gpui::test]
+fn sleeping_a_project_brings_its_database_back(cx: &mut TestAppContext) {
+    let (main, a, _) = setup(cx);
+    let _dir = tool_dirs(main, cx);
+    let pane = tool(main, AppView::Database, cx);
+    detach(main, pane, cx);
+    main.update(cx, |shell, w, cx| {
+        shell.open(a, w, cx);
+        shell.sleep_projects(vec!["/work/monocode".into()], 0, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(windows(main, cx), (vec![], Some(a)));
+}
+
+#[gpui::test]
+fn restart_reopens_a_detached_database(cx: &mut TestAppContext) {
+    let (main, _, _) = setup(cx);
+    let _dir = tool_dirs(main, cx);
+    let pane = tool(main, AppView::Database, cx);
+    detach(main, pane, cx);
+    let (store, saved, summaries, dir) = main
+        .update(cx, |shell, _, cx| {
+            shell.persist(cx);
+            (
+                shell.store.clone(),
+                shell.workspace.saved_json(),
+                shell.session_summaries.values().cloned().collect(),
+                shell.database_dir.clone(),
+            )
+        })
+        .unwrap();
+    let again = cx.update(|cx| {
+        cx.open_window(Default::default(), |_, cx| {
+            cx.new(|cx| {
+                let project = "/work/monocode".into();
+                let mut shell = Shell::new(store, summaries, project, Some(saved), cx);
+                shell.database_dir = dir;
+                shell
+            })
+        })
+        .unwrap()
+    });
+    cx.run_until_parked();
+    host(again, pane, cx)
+        .update(cx, |root, _, _| {
+            assert!(matches!(
+                root.snapshot.body,
+                Some(DetachedBody::Database(_))
+            ))
+        })
+        .unwrap();
 }

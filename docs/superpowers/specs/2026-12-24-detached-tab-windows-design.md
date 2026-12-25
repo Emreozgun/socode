@@ -41,7 +41,7 @@ screens.
 ## Non-goals
 
 Splits, sidebars or the terminal dock in a detached window; detaching app
-views (Inbox, Database, Notes, API, Search), Monos or plugin tabs; Browser and
+views other than Database and API (Inbox, Notes, Search), Monos or plugin tabs; Browser and
 Sprint mode; changing the emulator's own window.
 
 ## Approaches
